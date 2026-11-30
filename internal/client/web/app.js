@@ -3443,6 +3443,7 @@
     let authed = false;       // received auth_ok
     let agentLive = false;    // agent is currently connected on the relay
     let lastSeq = 0;          // highest seq we've received from agent
+    let typeDiag = null;      // ?typediag=1: the typing readout (see "typing diagnostics")
     // While nonzero (a deadline), this viewer is owed a fresh snapshot paint —
     // set on any fresh attach / refresh, cleared when a wipe-signature frame
     // lands. Gates the stale-tag dedup bypass in the data handler.
@@ -6367,6 +6368,7 @@
       let total = 0;
       for (const c of pendingChunks) total += c.byteLength;
       if (total === 0) { pendingChunks.length = 0; return; }
+      if (typeDiag) typeDiag.drew();
       const merged = new Uint8Array(total);
       let off = 0;
       for (const c of pendingChunks) {
@@ -6449,7 +6451,7 @@
           const { n, direct } = termNumber();
           if (n) {
             msg.seq = n;
-            if (direct) { try { rtcTerm.send(JSON.stringify({ s: termStream, n, data: msg.data })); } catch (_) {} }
+            if (direct) { try { rtcTerm.send(JSON.stringify({ s: termStream, n, data: msg.data })); if (typeDiag) typeDiag.sent('direct'); } catch (_) {} }
           }
         } else {
           const payload = JSON.stringify({ cols: msg.cols, rows: msg.rows, viewer: viewerId, ...(msg.away ? { away: true } : {}) });
@@ -6458,6 +6460,7 @@
         if (ws !== sock || sock.readyState !== WebSocket.OPEN) return;
       }
       sock.send(JSON.stringify(msg));
+      if (typeDiag && msg.type === 'data') typeDiag.sent('ws');
     }
 
     // iOS (incl. iPadOS, which reports as "MacIntel" + touch) is the only
@@ -7342,6 +7345,54 @@
     function noteKeySent(n) {
       unechoed += n;
       if (!echoWatch && !probe) echoWatch = setTimeout(() => { echoWatch = 0; probeSocket('no echo'); }, probeDeadline());
+    }
+    // Typing diagnostics (?typediag=1): a small strip over the page that
+    // says, live, where typing is: the keyboard's last events, the keys the
+    // page took, what went out on the relay's socket and on the direct
+    // channel, what came back on each, and what was drawn. Counts, lengths
+    // and times only: never a character typed or shown. For a phone whose
+    // typing shows late: one screenshot says where the text stopped.
+    if (/[?&]typediag=1/.test(location.search)) {
+      const t0 = performance.now();
+      const ms = () => Math.round(performance.now() - t0);
+      const ago = (at) => (at ? (ms() - at) + 'ms ago' : '-');
+      const d = typeDiag = {
+        ev: [], keys: 0, keyAt: 0,
+        out: { ws: { n: 0, at: 0 }, direct: { n: 0, at: 0 } },
+        in: { relay: { seq: 0, at: 0 }, term: { seq: 0, at: 0 } },
+        drawnAt: 0,
+        key(n) { d.keys += n; d.keyAt = ms(); },
+        sent(path) { const p = d.out[path]; p.n++; p.at = ms(); },
+        got(path, seq) { const p = d.in[path]; p.seq = seq; p.at = ms(); },
+        drew() { d.drawnAt = ms(); },
+      };
+      // The hidden field's events: their kind and length only.
+      // A key is named by its kind, never by which key it is.
+      const keyKind = (k) => (k === 229 ? 'ime' : k === 13 ? 'enter' : k === 8 ? 'backspace' : 'key');
+      const onEvent = (e) => {
+        if (!e.target || !e.target.classList || !e.target.classList.contains('xterm-helper-textarea')) return;
+        d.ev.push(e.type + (e.inputType ? ':' + e.inputType : '') + (e.type === 'keydown' ? ' ' + keyKind(e.keyCode) : '') + ' ' + ((e.data || '').length) + 'c @' + ms());
+        if (d.ev.length > 4) d.ev.shift();
+      };
+      for (const k of ['keydown', 'beforeinput', 'input', 'compositionstart', 'compositionupdate', 'compositionend']) document.addEventListener(k, onEvent, true);
+      const box = document.createElement('div');
+      box.style.cssText = 'position:fixed;left:0;top:0;z-index:99999;pointer-events:none;background:rgba(0,0,0,.85);color:#8f8;font:10px/1.3 ui-monospace,monospace;padding:2px 4px;white-space:pre;max-width:100vw;overflow:hidden';
+      document.body.appendChild(box);
+      const STATES = ['connecting', 'open', 'closing', 'closed'];
+      setInterval(() => {
+        box.textContent = [
+          'now ' + ms() + ' | socket ' + (ws ? STATES[ws.readyState] + ' buffered ' + ws.bufferedAmount : 'none') +
+            ' | live ' + inputLive() + ' held ' + heldInput.length + ' unechoed ' + unechoed,
+          'direct ' + (rtcTerm ? rtcTerm.readyState + ' buffered ' + rtcTerm.bufferedAmount : 'none') +
+            ' | numbered ' + (termLive ? 'yes' : 'no') + ' n ' + termN,
+          'typed ' + d.keys + 'c ' + ago(d.keyAt) + ' | out socket ' + d.out.ws.n + ' ' + ago(d.out.ws.at) +
+            ', direct ' + d.out.direct.n + ' ' + ago(d.out.direct.at),
+          'in relay #' + d.in.relay.seq + ' ' + ago(d.in.relay.at) + ', direct #' + d.in.term.seq + ' ' + ago(d.in.term.at) +
+            ' | drawn #' + lastSeq + ' ' + ago(d.drawnAt) +
+            (awaitingSnapshotUntil > Date.now() ? ' | screen owed' : '') + (snapAsm ? ' | gathering' : ''),
+          ...d.ev,
+        ].join('\n');
+      }, 250);
     }
     function socketDead(why) {
       dbg('socket silent past ' + probeDeadline() + 'ms (' + why + ') — dialling again');
@@ -8301,6 +8352,7 @@
           break;
         case 'data': {
           if (!cryptoKey) break;
+          if (typeDiag && typeof msg.seq === 'number') typeDiag.got('relay', msg.seq);
           // Dedup by seq to drop accidental duplicates (orphaned WS races
           // on reconnect, late-joiner replay overlapping live stream).
           // BUT: a hot-restart of the source agent rebuilds the seq
@@ -8726,6 +8778,7 @@
 
     async function sendInput(data, opts) {
       const now = performance.now();
+      if (typeDiag) typeDiag.key(data.length);
       // iOS field-mirror invalidation: input that didn't come through the
       // mirror (keybar keys, Paste button, an upload's auto-pasted path)
       // changes the shell line behind the mirror's back. Drop the model —
@@ -12269,6 +12322,7 @@
     // the channel brings is drawn in the order it came.
     function onTermData(o) {
       if (!o || typeof o.seq !== 'number' || typeof o.data !== 'string') return;
+      if (typeDiag) typeDiag.got('term', o.seq);
       if (!cryptoKey || snapAsm || awaitingSnapshotUntil || !lastSeq) return;
       if (o.seq !== lastSeq + 1 || o.seq <= wsDataStarted) return;
       let bytes;
