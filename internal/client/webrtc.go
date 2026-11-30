@@ -424,6 +424,11 @@ type rtcSDPMsg struct {
 	Peer string          `json:"peer"`
 	SDP  string          `json:"sdp"`
 	ICE  []iceServerJSON `json:"ice,omitempty"` // agent→viewer on the offer only
+	// TermLink, on the offer: this machine takes TypeTermLink, and keeps a
+	// lone viewer's peers through a relay reconnect (rtcViewerGrace). A
+	// viewer links its new stream only to a machine that says so: one that
+	// does not drops the unknown sealed type unheard.
+	TermLink bool `json:"termLink,omitempty"`
 }
 type rtcICEMsg struct {
 	Peer      string  `json:"peer"`
@@ -585,7 +590,7 @@ func (a *Agent) handleWebRTCHello(conn *websocket.Conn, encData string) {
 		}
 	})
 
-	a.sendWindowMsg(conn, protocol.TypeWebRTCOffer, rtcSDPMsg{Peer: hello.Peer, SDP: offer.SDP, ICE: viewerICE})
+	a.sendWindowMsg(conn, protocol.TypeWebRTCOffer, rtcSDPMsg{Peer: hello.Peer, SDP: offer.SDP, ICE: viewerICE, TermLink: true})
 }
 
 // handleWebRTCAnswer applies the viewer's answer to the matching connection and
@@ -681,6 +686,38 @@ func (a *Agent) dropRTCPeer(id string, p *rtcPeer) {
 	}
 	a.rtcMu.Unlock()
 	_ = p.pc.Close()
+}
+
+// rtcViewerGrace is how long the peers are kept after the last viewer's
+// relay socket closed. A lone viewer whose socket is reconnecting (dropped,
+// or closed by the page for being slow) is "the last viewer gone" until its
+// new socket is in, and its direct channel, still open, goes on carrying its
+// terminal meanwhile. Bounded: a channel kept with no viewer on the relay
+// longer than this is closed.
+var rtcViewerGrace = 60 * time.Second
+
+// viewerCame calls off a close of the peers waiting out its grace: a viewer
+// is on the relay again (TypeConnected).
+func (a *Agent) viewerCame() { a.rtcGrace.Add(1) }
+
+// closeRTCPeersAfterGrace closes every peer once rtcViewerGrace has passed,
+// unless a viewer came (or the last one left again) meanwhile. The close
+// runs off the reader (pion takes seconds to close a peer whose ICE never
+// finished).
+func (a *Agent) closeRTCPeersAfterGrace() {
+	gen := a.rtcGrace.Add(1)
+	time.AfterFunc(rtcViewerGrace, func() {
+		if a.rtcGrace.Load() != gen {
+			return
+		}
+		a.viewerSizeMu.Lock()
+		n := a.viewerCount
+		a.viewerSizeMu.Unlock()
+		if n > 0 {
+			return
+		}
+		a.closeAllRTCPeers()
+	})
 }
 
 // closeAllRTCPeers tears down every peer connection (e.g. last viewer left).

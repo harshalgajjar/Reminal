@@ -60,10 +60,51 @@ type termOutMsg struct {
 	Data string `json:"data"`
 }
 
-// termOrder is the newest numbered input typed, by handshake stream.
+// termOrder is the newest numbered input typed, by count. A count is a
+// handshake stream's own, or the one a later stream of the same viewer was
+// linked to (link): a viewer whose relay socket reconnected handshakes
+// again and gets a new stream, and its input goes on with the count it had,
+// so a piece numbered on the old stream (its channel copy, or a relay copy
+// sent before the reconnect) and the same piece on the new one are one
+// piece, typed once and in order.
 type termOrder struct {
 	mu   sync.Mutex
 	last map[uint32]uint64
+	// root maps a linked stream to the stream whose count it goes on with.
+	root map[uint32]uint32
+}
+
+// count is the stream whose count stream's input is numbered on.
+func (o *termOrder) count(stream uint32) uint32 {
+	if r, ok := o.root[stream]; ok {
+		return r
+	}
+	return stream
+}
+
+// link makes stream go on with from's count. Only a stream that has typed
+// nothing of its own is linked (a count is never merged into another
+// mid-way), and never to itself; several streams may go on with one count
+// (a viewer with two relay sockets for a moment, make-before-break).
+func (o *termOrder) link(stream, from uint32) bool {
+	if stream == from || stream == 0 || from == 0 {
+		return false
+	}
+	if _, typed := o.last[stream]; typed {
+		return false
+	}
+	if _, linked := o.root[stream]; linked {
+		return false
+	}
+	r := o.count(from)
+	if r == stream {
+		return false
+	}
+	if o.root == nil {
+		o.root = map[uint32]uint32{}
+	}
+	o.root[stream] = r
+	return true
 }
 
 // take reports whether input n of stream is to be typed now, and counts it
@@ -75,17 +116,45 @@ func (o *termOrder) take(stream uint32, n uint64, direct bool) bool {
 	if o.last == nil {
 		o.last = map[uint32]uint64{}
 	}
+	stream = o.count(stream)
 	last, known := o.last[stream]
 	if n <= last || (direct && n != last+1) {
 		return false
 	}
 	if !known && len(o.last) >= termStreamsKept {
-		// Viewers long gone: forgotten together. One still typing starts
-		// again from the number it is at (its relay copy is typed).
+		// Viewers long gone: forgotten together, with their links. One still
+		// typing starts again from the number it is at (its relay copy is
+		// typed).
 		o.last = map[uint32]uint64{}
+		o.root = nil
 	}
 	o.last[stream] = n
 	return true
+}
+
+// linkTermInput takes a viewer's TypeTermLink (sealed, on its new stream):
+// the new stream goes on with the input count of the stream it names. Both
+// must be streams a handshake of this agent issued: the new one is proven
+// by the sealed frame it came in, and naming the old one grants nothing a
+// holder of the session key could not do by sealing on it, so what the
+// handshake proves is unchanged.
+func (a *Agent) linkTermInput(stream uint32, data string) {
+	if stream == 0 {
+		return // not sealed: only a sealed frame names its stream
+	}
+	raw := []byte(data)
+	if pt, err := a.box.Decrypt(data); err == nil {
+		raw = pt
+	}
+	var m struct {
+		From uint32 `json:"from"`
+	}
+	if json.Unmarshal(raw, &m) != nil || !a.streamKnown(m.From) || !a.streamKnown(stream) {
+		return
+	}
+	a.termIn.mu.Lock()
+	a.termIn.link(stream, m.From)
+	a.termIn.mu.Unlock()
 }
 
 // typeTermInput types one numbered piece of input, from the relay (direct

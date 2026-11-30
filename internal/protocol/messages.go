@@ -33,6 +33,12 @@ const (
 	TypePong      MessageType = "pong"
 	TypeClosed    MessageType = "closed"
 	TypeResume    MessageType = "resume"
+	// TypeTermLink is viewer→agent, sealed only: a viewer that handshook again
+	// (its relay socket reconnected) asks that its new stream go on with the
+	// terminal-input count of the stream it had (client/termchannel.go).
+	// Data = {"from": <that stream>}. Answered by nothing; a machine that
+	// offers it says so on its WebRTC offer (rtcSDPMsg.TermLink).
+	TypeTermLink MessageType = "term_link"
 	// TypeSnapshotPart is agent→viewer: one part of a joining viewer's
 	// snapshot, gzip-compressed and split (client/snapshot_parts.go), sent
 	// only when a viewer's resume asked for it (Snap). Data = encrypted

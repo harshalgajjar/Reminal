@@ -656,6 +656,10 @@ type Agent struct {
 	// its PeerConnection state; guarded by rtcMu. See webrtc.go.
 	rtcMu    sync.Mutex
 	rtcPeers map[string]*rtcPeer
+	// rtcGrace counts the times the last viewer left or a viewer came: a
+	// peers' close waiting out its grace runs only if neither happened since
+	// (closeRTCPeersAfterGrace).
+	rtcGrace atomic.Uint64
 }
 
 // AgentOptions configures startup behaviour. Zero-value runs the
@@ -3458,6 +3462,9 @@ func (a *Agent) runReader(conn *websocket.Conn, cursorCh chan uint64) error {
 			a.goGuarded("dir sleep", func() { a.handleDirSleep(conn, msg.Data) })
 		case protocol.TypeDirIntegrate:
 			a.goGuarded("dir integrate", func() { a.handleDirIntegrate(conn, msg.Data) })
+		case protocol.TypeTermLink:
+			// A viewer that handshook again goes on with its input count.
+			a.linkTermInput(msg.Stream, msg.Data)
 		case protocol.TypeData:
 			// Numbered by its viewer: it is on the direct channel too, and
 			// whichever copy comes first is typed (termchannel.go).
@@ -3627,6 +3634,9 @@ func (a *Agent) runReader(conn *websocket.Conn, cursorCh chan uint64) error {
 				agentNotify("  [%s] Remote viewer connected\n",
 					time.Now().Format("15:04:05"))
 			}
+			// A viewer came: a close of the peers waiting out its grace is
+			// called off (closeRTCPeersAfterGrace).
+			a.viewerCame()
 			a.updateActiveViewers(msg.Count)
 			a.syncViewerList(msg.Count, true)
 			if msg.Count == 0 {
@@ -3688,10 +3698,12 @@ func (a *Agent) runReader(conn *websocket.Conn, cursorCh chan uint64) error {
 				// connect as an owner" for a device that owns the machine. The
 				// peers are already out of the table under rtcMu, so a new
 				// viewer's peers are untouched by the close in flight.
-				go func() {
-					a.stopWindowStream("")
-					a.closeAllRTCPeers()
-				}()
+				// The window streams stop now; the peers are kept for a grace
+				// (closeRTCPeersAfterGrace): a lone viewer whose relay socket
+				// is reconnecting is "the last viewer gone" for that moment,
+				// and its direct channel goes on carrying its terminal.
+				go a.stopWindowStream("")
+				a.closeRTCPeersAfterGrace()
 				// Must not be dropped: a drag that filled winOps and left a button
 				// held is exactly when this fires, and a lost release strands the
 				// host's desktop in a grab. Guaranteed-delivery, off the reader.

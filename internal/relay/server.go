@@ -168,7 +168,7 @@ func (s *Server) HandleSessionWS(w http.ResponseWriter, r *http.Request, session
 // hide until someone tests locally). Everything here is ciphertext or already
 // end-to-end authenticated; the relay never inspects the contents.
 var forwardableTypes = map[protocol.MessageType]bool{
-	protocol.TypeData: true, protocol.TypeResize: true, protocol.TypeResume: true,
+	protocol.TypeData: true, protocol.TypeResize: true, protocol.TypeResume: true, protocol.TypeTermLink: true,
 	protocol.TypeSnapshotPart: true, protocol.TypeSnapshotAck: true,
 	protocol.TypeKexInit: true, protocol.TypeKexResp: true,
 	protocol.TypePakeInit: true, protocol.TypePakeResp: true, protocol.TypePakeBusy: true,
