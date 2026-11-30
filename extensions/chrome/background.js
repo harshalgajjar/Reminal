@@ -729,11 +729,11 @@ chrome.tabs.onRemoved.addListener((tabId) => { attached.delete(tabId); canceled.
 // from what the browser says of the tab, never by asking the page. The tab
 // is not brought to the front: the person is using the window.
 const NO_SIZE = 50;
-const NO_SIZE_SAYS = 'This tab has no size yet: the browser has not shown it since it was loaded, so there is nothing in it to see, read or click. Show it with browser_tabs_select, or open a new tab with browser_tabs_create.';
+const NO_SIZE_SAYS = 'No picture of this tab: it has no size yet, the browser has not shown it since it was loaded. Its page can still be read and acted on: browser_read_page, browser_find, browser_click with a ref. For a picture, give it a size with browser_resize. Only if the person is not using that window, browser_tabs_select shows the tab.';
 // A page laid out this way can be read and acted on, but where the browser
 // draws nothing for a tab it has not shown, a picture asked of it never
 // comes: the agent is told, in place of waiting or of an empty image.
-const NO_PICTURE_SAYS = 'No picture of this tab: the browser has not shown it since it was loaded, and draws nothing for it until it has. Its page can still be read and acted on (browser_read_page, browser_find, browser_click with a ref). For a screenshot, show the tab with browser_tabs_select first.';
+const NO_PICTURE_SAYS = 'No picture of this tab: the browser has not shown it since it was loaded, and draws nothing for it yet. Its page can still be read and acted on: browser_read_page, browser_find, browser_click with a ref. For a picture, try browser_resize to a size. Only if the person is not using that window, browser_tabs_select shows the tab.';
 const NO_PICTURE_WAIT = 8000;
 // capture: a picture from the browser. Of a tab it has given no size, waited
 // for only so long.
@@ -768,13 +768,19 @@ async function sized(c) {
     const win = await chrome.windows.get(t.windowId).catch(() => null);
     w = win ? win.width : 0; h = win ? win.height : 0;
   }
-  if (!(w >= NO_SIZE && h >= NO_SIZE)) throw new Error(NO_SIZE_SAYS);
+  // A window with no size itself (minimized): left as it is. What needs no
+  // layout goes on; a picture says there is none (screenshot).
+  if (!(w >= NO_SIZE && h >= NO_SIZE)) return;
   await cdp(c, 'Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 0, mobile: false });
   laidOut.set(c.tabId, at);
 }
+// Shown, a tab has the window's own size. Sent whether or not this run of
+// the worker laid it out (one that slept since has forgotten that it did):
+// refused by the browser where the debugger is not on the tab. A size the
+// agent set itself stays.
 chrome.tabs.onActivated.addListener(({ tabId }) => {
-  if (!laidOut.has(tabId)) return;
-  laidOut.delete(tabId);
+  if (ownSize.has(tabId)) return;
+  laidOut.delete(tabId); looked.delete(tabId);
   chrome.debugger.sendCommand({ tabId }, 'Emulation.clearDeviceMetricsOverride', {}).catch(() => {});
 });
 
