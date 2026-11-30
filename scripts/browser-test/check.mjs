@@ -175,6 +175,66 @@ if (!process.env.POLICY) {
   process.exit(fails.length ? 1 : 0);
 }
 
+// MODE=bgtab: a session's tab the browser set aside to save memory while it
+// was behind another, then sent to a page. It is loaded again without being
+// shown, and the browser gives it no size: its page is laid out in nothing
+// (a list that draws the rows it has room for draws none). The session's
+// tools lay it out at the window's size; the tab in front stays in front.
+if (process.env.MODE === 'bgtab') {
+  let r = await call('browser_tabs_create', { url: `${PAGES}/rows.html` });
+  const tid = JSON.parse(r.text).tabId;
+  const person = await ctx.newPage();
+  await person.goto(`${PAGES}/tools.html`);
+  await person.bringToFront();
+  await pause(500);
+  const says = (id) => inSW((id) => chrome.tabs.get(id).then((t) => chrome.tabs.query({ windowId: t.windowId, active: true }).then((q) => ({ active: t.active, w: t.width, h: t.height, title: t.title, front: q[0].url, fw: q[0].width, fh: q[0].height }))), id);
+  const laid = (id) => inSW((id) => Promise.race([new Promise((r) => setTimeout(() => r('no answer'), 8000)), chrome.debugger.sendCommand({ tabId: id }, 'Page.getLayoutMetrics', {}).then((m) => m.cssLayoutViewport.clientWidth + 'x' + m.cssLayoutViewport.clientHeight, (e) => e.message)]), id);
+  // The control: a tab behind another that has its size needs nothing.
+  let t = await says(tid);
+  r = await call('browser_screenshot');
+  check(!t.active && t.h > 50 && r.content.some((c) => c.type === 'image'), `control: the session's tab behind the person's, with its size, gives a screenshot (${r.err || r.text})`);
+  r = await call('browser_find', { query: 'row 3' });
+  check(!r.err && /button "Row 3"/.test(r.text), `control: and its rows are found (${(r.err || r.text).split('\n').pop()})`);
+  // Set aside by the browser, then sent to a page of another site.
+  const did = await inSW(async (id) => { await chrome.debugger.detach({ tabId: id }).catch(() => {}); const d = await chrome.tabs.discard(id); return d.id; }, tid);
+  r = await call('browser_navigate', { url: 'http://localhost:8088/rows.html', tabId: did });
+  t = await says(did);
+  check(!r.err && !t.active && t.w === 0 && t.h === 0, `the tab the browser set aside loads the page without being shown, and the browser gives it no size (${r.err || t.w + 'x' + t.h})`);
+  r = await call('browser_find', { query: 'row 3', tabId: did });
+  check(!r.err && /button "Row 3"/.test(r.text), `its rows are found: the page is laid out (${(r.err || r.text).split('\n').pop()})`);
+  const at = await laid(did);
+  check(at === `${t.fw}x${t.fh}`, `at the size of the tab showing in its window (${at}, the window's tab ${t.fw}x${t.fh})`);
+  r = await call('browser_read_page', { tabId: did });
+  const ref = ((r.text || '').match(/button "Row 2" \[(ref_\d+)\]/) || [])[1];
+  check(!!ref, `read_page gives its rows (${ref || r.err || (r.text || '').slice(0, 120)})`);
+  r = await call('browser_get_page_text', { tabId: did });
+  check(!r.err && /Row 2/.test(r.text), `get_page_text too (${r.err || 'read'})`);
+  r = await call('browser_click', { ref, tabId: did });
+  t = await says(did);
+  check(!r.err && t.title === 'Pressed row 2', `a click lands on the row (${r.err || t.title})`);
+  // A picture: given, or (the browser draws nothing for a tab it has not
+  // shown) refused in plain words, soon. Never an empty image, never a wait
+  // until the browser is given up on.
+  const t0 = Date.now();
+  r = await call('browser_screenshot', { tabId: did });
+  const ms = Date.now() - t0;
+  const img = r.content.find((c) => c.type === 'image');
+  check((img ? img.data.length > 1000 : /^Error: No picture of this tab: /.test(r.err || '') || /^No picture of this tab: /.test(r.err || '')) && ms < 20000, `a screenshot is a picture or a plain refusal, in ${ms} ms (${img ? 'a picture, ' + r.text : r.err})`);
+  t = await says(did);
+  check(!t.active && /tools\.html/.test(t.front), `the person's tab stayed in front throughout (${t.front})`);
+  // Shown (the agent's own browser_tabs_select): the window's own size, and
+  // a picture.
+  r = await call('browser_tabs_select', { tabId: did });
+  await pause(500);
+  t = await says(did);
+  r = await call('browser_screenshot', { tabId: did });
+  const now = await laid(did);
+  check(t.active && t.h > 50 && r.content.some((c) => c.type === 'image' && c.data.length > 1000) && now === `${t.w}x${t.h}`, `shown, it has the window's own size again and gives a picture (${r.err || r.text}; laid out ${now}, the tab ${t.w}x${t.h})`);
+  await ctx.close();
+  console.log(fails.length ? `${fails.length} failed` : 'all ok');
+  process.exit(fails.length ? 1 : 0);
+}
+
 // 1. The control: the switch in the button off. Every request is refused,
 // saying so, and nothing is done.
 {

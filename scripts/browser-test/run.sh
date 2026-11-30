@@ -7,6 +7,8 @@
 #   GIF=1  record the run to $SHOTS/browser.gif (SHOTS defaults to ./out)
 #   POLICY=1  only the checks of a managed browser: an administrator's policy
 #             starts three switches on (the full run is its control: no policy)
+#   MODE=bgtab  only the checks of a session's tab the browser set aside while
+#             it was behind another, then loaded again without showing it
 #   MODE=upgrade  reminal upgraded in place (upgrade.sh): the release before
 #             is used in a profile, then the browser starts again on this
 #             tree's files at the same path. release.yml runs it before

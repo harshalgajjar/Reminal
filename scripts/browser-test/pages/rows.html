@@ -1,0 +1,19 @@
+<!doctype html>
+<title>Rows</title>
+<!-- A list that shows its rows only in a window with room for them, as a long
+     list of mail draws only the rows that fit: in a window of no height it
+     shows none. -->
+<style>
+body { margin: 0 }
+button { display: block; height: 40px; width: 200px }
+@media (max-height: 49px) { #list { display: none } }
+</style>
+<div id="list"></div>
+<script>
+for (let i = 1; i <= 8; i++) {
+  const b = document.createElement('button');
+  b.textContent = 'Row ' + i;
+  b.onclick = () => { document.title = 'Pressed row ' + i; };
+  document.getElementById('list').appendChild(b);
+}
+</script>

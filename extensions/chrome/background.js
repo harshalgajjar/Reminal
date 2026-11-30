@@ -426,6 +426,7 @@ async function handle(m) {
   if (dialogs.has(tabId)) throw new Error(dialogSays(tabId));
   if (m.tool === 'tabs_select') return tabsSelect(k, c);
   await indicate(tabId, name, true);
+  if (m.tool !== 'resize' && m.tool !== 'navigate') await sized(c);
   const was = ACTS.has(m.tool) ? (await chrome.tabs.get(tabId)).url : null;
   const began = Date.now();
   try {
@@ -605,6 +606,11 @@ async function navigate(c, url) {
   else if (url === 'forward') await chrome.tabs.goForward(c.tabId);
   else if (url === 'reload') await chrome.tabs.reload(c.tabId);
   else await chrome.tabs.update(c.tabId, { url: allowedURL(url) });
+  // A tab with no size is given one as its page starts to load, so the page
+  // is laid out in it from its first line (sized, below: a page already
+  // loaded in nothing is laid out again, but hears of no resize until the
+  // browser draws it).
+  await sized(c).catch(() => {});
   await loaded(c.tabId);
   const t = await chrome.tabs.get(c.tabId);
   visit(c.name, t.url);
@@ -714,6 +720,55 @@ chrome.debugger.onDetach.addListener((src, reason) => {
 });
 chrome.tabs.onRemoved.addListener((tabId) => { attached.delete(tabId); canceled.delete(tabId); forget(tabId); });
 
+// sized: a tab the browser has given no size (one it set aside to save
+// memory while it was behind another, then loaded again without showing it)
+// lays its page out in nothing: no rows to read, nothing to click, an empty
+// picture. Such a tab's page is laid out at the size of the tab showing in
+// its window, in this tab only, until the tab is shown (it then has the
+// window's own size) or the agent sets a size itself (browser_resize). Told
+// from what the browser says of the tab, never by asking the page. The tab
+// is not brought to the front: the person is using the window.
+const NO_SIZE = 50;
+const NO_SIZE_SAYS = 'This tab has no size yet: the browser has not shown it since it was loaded, so there is nothing in it to see, read or click. Show it with browser_tabs_select, or open a new tab with browser_tabs_create.';
+// A page laid out this way can be read and acted on, but where the browser
+// draws nothing for a tab it has not shown, a picture asked of it never
+// comes: the agent is told, in place of waiting or of an empty image.
+const NO_PICTURE_SAYS = 'No picture of this tab: the browser has not shown it since it was loaded, and draws nothing for it until it has. Its page can still be read and acted on (browser_read_page, browser_find, browser_click with a ref). For a screenshot, show the tab with browser_tabs_select first.';
+const NO_PICTURE_WAIT = 8000;
+// capture: a picture from the browser. Of a tab it has given no size, waited
+// for only so long.
+async function capture(c, params) {
+  const t = await chrome.tabs.get(c.tabId).catch(() => null);
+  const taken = cdp(c, 'Page.captureScreenshot', params);
+  if (!t || t.active || (t.width >= NO_SIZE && t.height >= NO_SIZE)) return taken;
+  taken.catch(() => {});
+  let timer;
+  const shot = await Promise.race([taken, new Promise((r) => { timer = setTimeout(r, NO_PICTURE_WAIT); })]).finally(() => clearTimeout(timer));
+  if (!shot || !shot.data || imageWidth(shot.data) < 2) throw new Error(NO_PICTURE_SAYS);
+  return shot;
+}
+const laidOut = new Map(), ownSize = new Set();
+async function sized(c) {
+  const t = await chrome.tabs.get(c.tabId).catch(() => null);
+  if (!t || t.active || t.discarded || t.status === 'unloaded' || ownSize.has(c.tabId) || (t.width >= NO_SIZE && t.height >= NO_SIZE)) return;
+  const at = navAt.get(c.tabId) || 0;
+  if (laidOut.get(c.tabId) === at) return;
+  const [front] = await chrome.tabs.query({ windowId: t.windowId, active: true }).catch(() => []);
+  let w = front ? front.width : 0, h = front ? front.height : 0;
+  if (!(w >= NO_SIZE && h >= NO_SIZE)) {
+    const win = await chrome.windows.get(t.windowId).catch(() => null);
+    w = win ? win.width : 0; h = win ? win.height : 0;
+  }
+  if (!(w >= NO_SIZE && h >= NO_SIZE)) throw new Error(NO_SIZE_SAYS);
+  await cdp(c, 'Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 0, mobile: false });
+  laidOut.set(c.tabId, at);
+}
+chrome.tabs.onActivated.addListener(({ tabId }) => {
+  if (!laidOut.has(tabId)) return;
+  laidOut.delete(tabId);
+  chrome.debugger.sendCommand({ tabId }, 'Emulation.clearDeviceMetricsOverride', {}).catch(() => {});
+});
+
 const FULL_PAGE_MAX = 12000;
 // firstFrame: a page that has drawn nothing yet gives a blank image, with
 // nothing to say so (a screenshot asked for straight after a click took the
@@ -733,7 +788,7 @@ async function firstFrame(c) {
     painted = !r || r.result !== false;
   } catch (_) {}
   if (!painted) {
-    await cdp(c, 'Page.captureScreenshot', { format: 'jpeg', quality: 1, clip: { x: 0, y: 0, width: 16, height: 16, scale: 1 } }).catch(() => {});
+    await capture(c, { format: 'jpeg', quality: 1, clip: { x: 0, y: 0, width: 16, height: 16, scale: 1 } }).catch((e) => { if (e && e.message === NO_PICTURE_SAYS) throw e; });
     await new Promise((r) => setTimeout(r, 60));
   }
   framed.set(c.tabId, navAt.get(c.tabId) || 0);
@@ -804,6 +859,7 @@ async function screenshot(c, a = {}) {
   const m = await cdp(c, 'Page.getLayoutMetrics');
   const vp = m.cssVisualViewport || m.visualViewport;
   const w = Math.round(vp.clientWidth), h = Math.round(vp.clientHeight);
+  if (w < 1 || h < 1) throw new Error(NO_SIZE_SAYS);
   if (a.ref) {
     // One element, as it is drawn.
     // Cut out of the page by where it is scrolled to: read again and taken
@@ -812,7 +868,7 @@ async function screenshot(c, a = {}) {
     for (let i = 0, at = vp; i < 4; i++) {
       r = await inPage(c, page.rect, a.ref);
       if (r.error) throw new Error(r.error);
-      shot = await cdp(c, 'Page.captureScreenshot', { ...fmt, clip: { x: at.pageX + r.x, y: at.pageY + r.y, width: Math.max(1, r.w), height: Math.max(1, r.h), scale: 1 } });
+      shot = await capture(c, { ...fmt, clip: { x: at.pageX + r.x, y: at.pageY + r.y, width: Math.max(1, r.w), height: Math.max(1, r.h), scale: 1 } });
       const now = await cdp(c, 'Page.getLayoutMetrics');
       const then = at; at = now.cssVisualViewport || now.visualViewport;
       if (at.pageX === then.pageX && at.pageY === then.pageY) break;
@@ -824,7 +880,7 @@ async function screenshot(c, a = {}) {
     // The whole page, top to bottom (cut at FULL_PAGE_MAX pixels high).
     const cs = m.cssContentSize || m.contentSize;
     const fw = Math.round(cs.width), fh = Math.min(Math.round(cs.height), FULL_PAGE_MAX);
-    const shot = await cdp(c, 'Page.captureScreenshot', { ...fmt, captureBeyondViewport: true, clip: { x: 0, y: 0, width: fw, height: fh, scale: 1 } });
+    const shot = await capture(c, { ...fmt, captureBeyondViewport: true, clip: { x: 0, y: 0, width: fw, height: fh, scale: 1 } });
     const full = await cssSized(c, shot.data, mimeType, fw, fh);
     return { image: full.data, mimeType, note: `The whole page, ${fw}x${fh} pixels${fh < Math.round(cs.height) ? ' (cut: the page is ' + Math.round(cs.height) + ' high)' : ''}. Not for click coordinates: those are in a screenshot of the visible part.${full.note}` };
   }
@@ -833,7 +889,7 @@ async function screenshot(c, a = {}) {
   // before: a page still moving (opened at a part far down, its pictures
   // still coming in) has scrolled on by then, and the cut comes out as the
   // page drawn at an offset, white above it, or all white.
-  const shot = await cdp(c, 'Page.captureScreenshot', { ...fmt });
+  const shot = await capture(c, { ...fmt });
   const seen = await cssSized(c, shot.data, mimeType, w, h);
   return { image: seen.data, mimeType, note: `${w}x${h} pixels; click at x, y in these pixels.${seen.note}` };
 }
@@ -1107,7 +1163,7 @@ async function loadedCheck(tabId) {
 }
 const kept = (map, tabId) => { if (!map.has(tabId)) map.set(tabId, []); return map.get(tabId); };
 const push = (map, tabId, v) => { const l = kept(map, tabId); l.push(v); if (l.length > KEPT) l.splice(0, l.length - KEPT); };
-function forget(tabId) { for (const m of [logs, reqs, drags, dialogs, dialogWaiters, choosers, dls, guards, navAt, mainFrame, framed]) m.delete(tabId); }
+function forget(tabId) { for (const m of [logs, reqs, drags, dialogs, dialogWaiters, choosers, dls, guards, navAt, mainFrame, framed, laidOut, ownSize]) m.delete(tabId); }
 const argText = (o) => (o.value !== undefined ? (typeof o.value === 'string' ? o.value : JSON.stringify(o.value)) : (o.description || o.unserializableValue || o.type || ''));
 chrome.debugger.onEvent.addListener((src, method, p) => {
   const tabId = src.tabId;
@@ -1484,9 +1540,11 @@ async function find(c, query) {
 // window keeps its size). No width and height: back to the window's own.
 async function resize(c, a) {
   const w = Math.round(Number(a.width) || 0), h = Math.round(Number(a.height) || 0);
-  if (!w && !h) { await cdp(c, 'Emulation.clearDeviceMetricsOverride'); return 'The page is back at the window\'s own size.'; }
+  laidOut.delete(c.tabId);
+  if (!w && !h) { ownSize.delete(c.tabId); await cdp(c, 'Emulation.clearDeviceMetricsOverride'); await sized(c); return 'The page is back at the window\'s own size.'; }
   if (w < 200 || h < 200 || w > 4000 || h > 4000) throw new Error('width and height are between 200 and 4000.');
   await cdp(c, 'Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 0, mobile: false });
+  ownSize.add(c.tabId);
   return `The page is laid out at ${w}x${h}.`;
 }
 
