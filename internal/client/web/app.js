@@ -2942,6 +2942,140 @@
     // anywhere else sends each key once, and a key repeated — held down, or
     // typed fast — is meant.
     const ANDROID = /Android/i.test(navigator.userAgent);
+    // Android: what the keyboard composes goes to the session AS it is
+    // composed ("live"). xterm sends a composition only when it ends, and a
+    // phone's keyboard may hold one open a long while (Gboard on a foldable:
+    // a whole sentence), so the typing showed nowhere but in xterm's
+    // composition box, drawn at whatever row the terminal's cursor was left
+    // on, and then reached the session all at once.
+    //   - Each update sends what changed since the last: a DEL for each
+    //     character no longer there, then the new ones (liveSendTo). A word
+    //     the keyboard re-opens (backspacing into it, a correction) is the
+    //     session's already: what the composition starts with is counted as
+    //     sent (compositionstart's data), so only the change goes.
+    //   - xterm's own send of a composition the session has is dropped, once:
+    //     each live composition arms one expectation (liveIme.expect) when it
+    //     ends, or when a real key finalizes it first (xterm then sends it at
+    //     once, in its keydown). It lasts only until xterm's send is due (two
+    //     timer turns), so it can never take a key typed later. Only that
+    //     send is dropped: the composed text as xterm read it, or the start
+    //     of it; never a key, an escape or a paste. When xterm read more (a
+    //     space or a stop the keyboard put in the field before xterm's timer
+    //     ran), only what follows the word goes, unless xterm sent it on its
+    //     own meanwhile.
+    //   - Anything else sent in the middle of a live composition (a keybar
+    //     arrow, Tab, a tap that moves the cursor) ends the live sending of
+    //     it: what was sent stays, and what is still missing goes when it
+    //     ends, if it still begins with what was sent. If the keyboard
+    //     rewrote it from its first letters, the rewrite replaces what was
+    //     sent only when nothing sent in between moved the cursor or wrote
+    //     on the line (LIVE_STILL: a redraw, a focus report); else xterm's
+    //     send of it goes, as before.
+    //   - Only on the normal screen: an editor or a full-screen program
+    //     (the alternate screen) gets a word when it is committed, as before.
+    //   - The IME's own rewrite of a committed word (inSuspiciousComposition,
+    //     below) is never sent, and one found to be so midway is taken back.
+    //   - Live only for a composition at the end of the field: a fresh one,
+    //     or a re-opened word the browser names (compositionstart's data)
+    //     that ends at the caret. One that only looks like a re-opened word
+    //     (no data, its first update overlapping the word before the caret)
+    //     is not live. Whatever shape cannot be told for sure is sent when it
+    //     is committed, as before.
+    // A character is counted as a line editor deletes it: a letter with its
+    // combining marks, or an emoji made of several code points, is one (code
+    // points where the browser cannot tell). ?liveime=0 turns it all off.
+    const LIVE_IME = ANDROID && !APPLE_MOBILE && !/[?&]liveime=0/.test(location.search);
+    const LIVE_STILL = /^(\x0c|\x1b\[[IO])$/;  // sends that neither move the cursor nor write on the line
+    const liveIme = {
+      on: false,     // the current composition is being sent as it is composed
+      first: false,  // its first update is still to come
+      base: [],      // what it started with (a re-opened word): the session's already
+      sent: [],      // its characters the session has
+      cut: null,     // something else was sent in its middle: { moved }
+      start: 0,      // the helper field's length when it began, as xterm counts it
+      key229At: -Infinity,  // the last IME keydown (keyCode 229)
+      expect: [],    // xterm's sends to drop: [{ text, seen }]
+    };
+    // liveBox: xterm's composition box, kept empty to the eye while the text
+    // is on the line where the session draws it (it still places the
+    // keyboard's suggestions); shown as always otherwise.
+    function liveBox(on) {
+      const box = term.element && term.element.querySelector('.composition-view');
+      if (!box) return;
+      if (on) box.style.setProperty('opacity', '0', 'important');
+      else box.style.removeProperty('opacity');
+    }
+    const liveSplit = (typeof Intl !== 'undefined' && Intl.Segmenter)
+      ? ((seg) => (t) => Array.from(seg.segment(t), (x) => x.segment))(new Intl.Segmenter(undefined, { granularity: 'grapheme' }))
+      : (t) => Array.from(t);
+    // liveSendTo brings what the session has of the composition to text.
+    function liveSendTo(text) {
+      const next = liveSplit(text || '');
+      const had = liveIme.sent;
+      let common = 0;
+      const min = Math.min(had.length, next.length);
+      while (common < min && had[common] === next[common]) common++;
+      const out = '\x7f'.repeat(had.length - common) + next.slice(common).join('');
+      liveIme.sent = next;
+      if (out) sendInput(out, { live: true });
+    }
+    // liveExpect: xterm is about to send the composition, read as xterm
+    // reads it: the helper field from the length it had when the composition
+    // began (a re-opened word lies before that, so only what follows it).
+    // Nothing to read, nothing expected.
+    // Kept until xterm's send is due: in its keydown just after (a real key
+    // ended the composition), or in its timer, set in its compositionend
+    // listener, which runs after this page's (capture) one: a timer set now
+    // runs before it, one set from that runs after it.
+    function liveExpect() {
+      const text = helperTA ? helperTA.value.substring(liveIme.start) : '';
+      if (!text) return;
+      const x = { text, seen: '' };
+      liveIme.expect.push(x);
+      setTimeout(() => setTimeout(() => {
+        const i = liveIme.expect.indexOf(x);
+        if (i >= 0) liveIme.expect.splice(i, 1);
+      }, 0), 0);
+    }
+    // oneKeyFrom: b is the non-empty word a changed by one key at its end (one
+    // character taken off, added, or replaced).
+    function oneKeyFrom(a, b) {
+      if (!a) return false;
+      return b === a.slice(0, -1) || (b.length === a.length + 1 && b.startsWith(a)) ||
+        (b.length === a.length && b.slice(0, -1) === a.slice(0, -1));
+    }
+    // liveExpected: whether data (sent by xterm) is its send of a live
+    // composition, taken once. null: it is not; else what is still to go
+    // in its place ('' for nothing). Its text, or the start of it (xterm
+    // reads up to where the field ended at the last update, which a real key
+    // ending the composition can beat), after any backspaces xterm puts
+    // before it. Or its text and more: what follows the word, unless xterm
+    // sent that on its own in between (seen).
+    function liveExpected(data) {
+      if (!liveIme.expect.length || !data) return null;
+      const bs = /^[\x08\x7f]*/.exec(data)[0];
+      const body = data.slice(bs.length);
+      if (body && !/[\x00-\x1f\x7f]/.test(body)) {
+        for (const [i, x] of liveIme.expect.entries()) {
+          let tail = null;
+          if (body === x.text || (!bs && body.length > 1 && x.text.startsWith(body))) tail = '';
+          else if (body.startsWith(x.text)) tail = body.slice(x.text.length);
+          if (tail === null) continue;
+          liveIme.expect.splice(i, 1);
+          return tail.startsWith(x.seen) ? tail.slice(x.seen.length) : tail;
+        }
+      }
+      for (const x of liveIme.expect) x.seen += data;
+      return null;
+    }
+    // liveLooksReopened: the first update of a composition the browser
+    // named no word for overlaps the word before the caret: a word re-opened
+    // all the same (as a keyboard may, by its composing region).
+    function liveLooksReopened(d) {
+      if (!helperTA || !d || d.length < 2) return false;
+      const w = (/\S+$/.exec(helperTA.value.slice(0, helperTA.selectionStart)) || [''])[0];
+      return !!w && (w.startsWith(d) || d.startsWith(w) || oneKeyFrom(w, d));
+    }
     if (helperTA) {
       const isAppleMobile = APPLE_MOBILE;
       helperTA.setAttribute('autocorrect', 'off');
@@ -3050,6 +3184,15 @@
 
       document.addEventListener('keydown', (e) => {
         if (!isHelperTarget(e)) return;
+        // A real key (Enter, Tab, an arrow, a hardware keyboard's) in the
+        // middle of a live composition: xterm ends the composition in its
+        // own keydown, just after this, and sends it whole at once. The
+        // session has it: that send is the one expected.
+        if (e.keyCode === 229) liveIme.key229At = performance.now();
+        if (LIVE_IME && liveIme.on && e.keyCode !== 229 && e.keyCode !== 16 && e.keyCode !== 17 && e.keyCode !== 18) {
+          liveIme.on = false;
+          liveExpect();
+        }
         if (isAppleMobile) {
           // While a CJK composition is live, Enter CONFIRMS the composition and
           // Backspace edits it — neither is ours to touch. Clearing the field
@@ -3341,6 +3484,20 @@
         // user starting fresh: a new word, a paste, or a voice dictation. Never
         // suppress it, whatever shape its data takes.
         compositionStartedCold = dt >= AUTOCORRECT_ACTIVE_TYPING_MS;
+        if (LIVE_IME) {
+          // A re-opened word starts the composition: the session has it.
+          // Live only when it is the end of the field, the caret after it
+          // (else the DELs would land on what follows it, a space).
+          const v = helperTA.value, d = e.data || '';
+          const atEnd = !d || (v.endsWith(d) && helperTA.selectionEnd === v.length);
+          liveIme.base = liveSplit(d);
+          liveIme.sent = liveIme.base;
+          liveIme.cut = null;
+          liveIme.first = true;
+          liveIme.start = v.length;
+          liveIme.on = !inSuspiciousComposition && atEnd && term.buffer.active.type === 'normal';
+          liveBox(liveIme.on);
+        }
       }, true);
 
       // Pattern that real English almost never has — 3+ consecutive
@@ -3360,8 +3517,15 @@
         if (!compositionFirstUpdateSeen) {
           compositionFirstUpdateSeen = true;
           // Real typing: first update is 1 char ("d"). Autocorrect:
-          // first update arrives multi-char ("--dang", "you're").
-          if ((e.data || '').length > 1) inSuspiciousComposition = true;
+          // first update arrives multi-char ("--dang", "you're"). A word
+          // the keyboard re-opened and the browser named (LIVE_IME:
+          // compositionstart's data), when its first update is that word
+          // with its last letter deleted ("hello" to "hell"), or changed by
+          // the IME key just pressed, is typing too.
+          const d = e.data || '', was = liveIme.base.join('');
+          const typed = LIVE_IME && liveIme.on && was &&
+            (d === was.slice(0, -1) || (performance.now() - liveIme.key229At < 100 && oneKeyFrom(was, d)));
+          if (d.length > 1 && !typed) inSuspiciousComposition = true;
         }
         // Repeated-char pattern check on every update — catches Samsung
         // growing a normal-looking composition with hallucinated chars
@@ -3370,9 +3534,51 @@
           inSuspiciousComposition = true;
         }
       }, true);
+      // After the checks above (which return early for a cold start, a
+      // dictation, which is sent all the same).
+      document.addEventListener('compositionupdate', (e) => {
+        if (!isHelperTarget(e) || !LIVE_IME || !liveIme.on) return;
+        // A word re-opened that the browser did not name: not live (sent
+        // when it is committed). Nothing has been sent of it yet.
+        if (liveIme.first) {
+          liveIme.first = false;
+          if (!liveIme.base.length && liveLooksReopened(e.data)) { liveIme.on = false; liveBox(false); return; }
+        }
+        // Found to be the IME's rewrite: taken back to what it started with.
+        if (inSuspiciousComposition) { liveSendTo(liveIme.base.join('')); liveIme.on = false; return; }
+        liveSendTo(e.data);
+      }, true);
 
       document.addEventListener('compositionend', (e) => {
         if (!isHelperTarget(e)) return;
+        if (LIVE_IME && liveIme.on) {
+          // What was committed, against what the session has: the rest, or
+          // backspaces for a composition taken back (e.data empty). xterm
+          // sends it as well, a moment later: that send is the one expected.
+          liveIme.on = false;
+          if (inSuspiciousComposition) liveSendTo(liveIme.base.join(''));
+          else {
+            liveSendTo(e.data);
+            liveExpect();
+            // The session's moments see the word, not its letters one by one
+            // (a lone "y" of "yes" is not an answer: sendInput keeps live
+            // sends from them).
+            if (window.reminalMoments && e.data) try { reminalMoments.input(sessionId, e.data); } catch (_) {}
+          }
+        } else if (LIVE_IME && liveIme.cut) {
+          // Sent live until something else was sent in its middle: what is
+          // still missing goes now, if the word still begins with what the
+          // session has. A word the keyboard rewrote from its first letters
+          // replaces what was sent (DELs, then the word) only if what came
+          // in between left the cursor right after it; else xterm's send of
+          // it goes, as before.
+          const text = e.data || '';
+          if (text.startsWith(liveIme.sent.join('')) || !liveIme.cut.moved) {
+            liveSendTo(text);
+            liveExpect();
+          }
+        }
+        liveIme.cut = null;
         if (inSuspiciousComposition && e.data) {
           // beforeinput insertCompositionText events are non-cancelable
           // per spec, so we can't block at the event layer. xterm
@@ -8738,38 +8944,60 @@
         imeField = '';
         if (helperTA) { helperTA.value = ''; }
       }
-      if (data === lastSendInputData && (now - lastSendInputAt) < 5 && inputEventSerial === lastSendInputSerial) {
-        return;
-      }
-      lastSendInputData = data;
-      lastSendInputAt = now;
-      lastSendInputSerial = inputEventSerial;
-      // Time-windowed multi-char drop. Real user typing arrives one
-      // char at a time; autocorrect-spawned composition commits arrive
-      // as multi-char strings or backspace-and-replace sequences. If a
-      // suspicious compositionend just fired, anything multi-char in
-      // the next 100ms is autocorrect noise.
-      if (now < suppressMultiCharUntil && data.length > 1) {
-        return;
-      }
-      if (suppressNextDataChunk !== null && data === suppressNextDataChunk) {
-        suppressNextDataChunk = null;
-        clearTimeout(suppressTimer);
-        return;
-      }
-      if (data === '\x7f' || data === '\x08') {
-        if (realBackspacesPending > 0) {
-          realBackspacesPending--;
-        } else {
-          return; // phantom IME-driven backspace; drop
+      // A composition's own live send (Android): the edit as the keyboard
+      // made it, already reduced to what changed. None of the filters below
+      // is for it: they are for xterm's sends of IME events.
+      const live = !!(opts && opts.live);
+      // xterm's own send (term.onData, opts.xterm) of a composition the
+      // session already has (LIVE_IME). The key bar and Paste call sendInput
+      // themselves, so they are never taken for it.
+      if (!live && opts && opts.xterm) {
+        const rest = liveExpected(data);
+        if (rest !== null) {
+          if (!rest) return;
+          data = rest;
         }
+      }
+      if (!live) {
+        if (data === lastSendInputData && (now - lastSendInputAt) < 5 && inputEventSerial === lastSendInputSerial) {
+          return;
+        }
+        lastSendInputData = data;
+        lastSendInputAt = now;
+        lastSendInputSerial = inputEventSerial;
+        // Time-windowed multi-char drop. Real user typing arrives one
+        // char at a time; autocorrect-spawned composition commits arrive
+        // as multi-char strings or backspace-and-replace sequences. If a
+        // suspicious compositionend just fired, anything multi-char in
+        // the next 100ms is autocorrect noise.
+        if (now < suppressMultiCharUntil && data.length > 1) {
+          return;
+        }
+        if (suppressNextDataChunk !== null && data === suppressNextDataChunk) {
+          suppressNextDataChunk = null;
+          clearTimeout(suppressTimer);
+          return;
+        }
+        if (data === '\x7f' || data === '\x08') {
+          if (realBackspacesPending > 0) {
+            realBackspacesPending--;
+          } else {
+            return; // phantom IME-driven backspace; drop
+          }
+        }
+        // Sent in the middle of a live composition (a key bar arrow, Tab, a
+        // tap that moves the cursor): the composition is no longer sent as
+        // it is composed; what it sent stays (its end, liveIme.cut).
+        if (liveIme.on) { liveIme.on = false; liveIme.cut = { moved: !LIVE_STILL.test(data) }; }
+        else if (liveIme.cut && !LIVE_STILL.test(data)) liveIme.cut.moved = true;
       }
       // Not live yet (the terminal is shown while it connects, its session
       // is still starting, the agent is away or its handshake is being
       // redone): held, and sent once it is. Dropped here, the keys vanished
       // with nothing to say so. Behind keys already held, so nothing typed
-      // overtakes them.
-      if (window.reminalMoments) try { reminalMoments.input(sessionId, data); } catch (_) {}
+      // overtakes them. A live composition's letters are told to the
+      // session's moments as one word, when it ends.
+      if (window.reminalMoments && !live) try { reminalMoments.input(sessionId, data); } catch (_) {}
       const n = ++inputSerial;
       if (!inputLive() || heldInput.length) {
         holdInput(data, n);
@@ -8795,7 +9023,7 @@
       predictLocalEcho(data);
       return deliverInput(data, n);
     }
-    term.onData(sendInput);
+    term.onData((data) => sendInput(data, { xterm: true }));
 
     // Keys typed while the session is not live: held (in the order typed, at
     // most INPUT_HOLD_BYTES) and sent when it is — unless they waited longer

@@ -77,6 +77,17 @@ jobs:
       - name: A tab loaded again without being shown
         run: MODE=bgtab scripts/browser-test/run.sh
 
+  # A phone keyboard's typing (scripts/phone-ime-test): a browser as an
+  # Android phone composes words, a sentence, a correction, and the shell has
+  # to get exactly what was typed, each letter on the line as it is composed.
+  phone-typing:
+    if: github.repository == 'harshalgajjar/Reminal'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Typing from a phone keyboard
+        run: scripts/phone-ime-test/run.sh
+
   # Releases build one platform per job, so a break on a platform this machine
   # is not gets found at tag time, when the fix costs a re-tag. Compile them all
   # on every push instead.
