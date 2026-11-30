@@ -98,6 +98,9 @@ var loginRowCases = []loginRowCase{
 	{prog: "amp", row: "Your session has expired. You need to log in again.", bottom: true},
 	{prog: "amp", row: "Access token expired. Run 'amp login' to refresh."},
 	{prog: "amp", row: "Invalid or missing API key. Run 'amp login' to authenticate."},
+	// Signed in as another account than the one asked for.
+	{prog: "amp", row: "The Amp CLI is signed in as dana@example.com, not sam@example.net. Run amp login with that account and try again."},
+	{prog: "amp", row: "The Amp CLI is signed in as dana, not acme-ops. Run `amp login` with that account and try again."},
 
 	{prog: "claude", row: " ✢ Opening browser to sign in…"},
 	{prog: "claude", row: " Browser didn't open? Use the url below to sign in (c to copy)"},
@@ -1144,6 +1147,66 @@ func TestKirosNewerAgentSignInRows(t *testing.T) {
 			}
 			if harnessProblemIn(" "+text+"\n\n> ", "claude") {
 				t.Errorf("read as Claude Code's: %q", text)
+			}
+		}
+	}
+}
+
+// Amp signed in as another account than the one it was asked to use says
+// both, and to sign in with that one: read as needing the person wherever
+// its rows break, also where a row ends on the first sentence's full stop.
+// Quoted in a sentence, typed at a prompt, carried on, or its line about a
+// thread that could not be brought in (which stops nothing), it is not that.
+func TestAmpsOtherAccountNotice(t *testing.T) {
+	for _, notice := range []string{
+		"The Amp CLI is signed in as dana@example.com, not sam@example.net. Run amp login with that account and try again.",
+		"The Amp CLI is signed in as dana, not acme-ops. Run `amp login` with that account and try again.",
+		"The Amp CLI is signed in as Dana Scully, not Acme Ops Team. Run 'amp login' with that account and try again.",
+	} {
+		ends := false
+		for width := 30; width <= 200; width++ {
+			drawn := kiroWrap(notice, width)
+			ends = ends || strings.Contains(drawn, ".\n Run")
+			for _, under := range []string{"", "\n\n$ ", loginRowFrame} {
+				for _, prog := range []string{"amp", ""} {
+					if screen := "$ amp --no-tui\n" + drawn + under; !harnessProblemIn(screen, prog) {
+						t.Errorf("at %d columns (program %q), not read as needing the person:\n%s", width, prog, screen)
+					}
+				}
+			}
+		}
+		if !ends {
+			t.Errorf("no width broke a row on the first sentence's full stop: %q", notice)
+		}
+		for _, c := range []struct{ what, screen string }{
+			{"quoted mid-sentence", " It printed " + notice + " and then stopped."},
+			{"quoted mid-sentence, wrapped", kiroWrap("Earlier the tool printed "+notice+" and then went on.", 70)},
+			{"with an agent's words after it", " " + notice + " That is what it printed, so I stopped."},
+			{"the same, wrapped", kiroWrap(notice+" That is what it printed, so I stopped.", 70)},
+			{"typed at a prompt", "> " + notice},
+			{"typed at a prompt, wrapped", "> " + strings.TrimSpace(kiroWrap(notice, 70))},
+			{"in quotes", " \"" + notice + "\""},
+			{"in a list", " - " + notice},
+			{"its first sentence alone", " " + strings.SplitAfter(notice, ". Run")[0][:len(strings.SplitAfter(notice, ". Run")[0])-4]},
+		} {
+			for _, prog := range []string{"amp", ""} {
+				if harnessProblemIn("● Done.\n\n"+c.screen+"\n\n> ", prog) {
+					t.Errorf("%s (program %q): read as Amp's notice:\n%s", c.what, prog, c.screen)
+				}
+			}
+		}
+		if harnessProblemIn(" "+notice+"\n\n> ", "claude") {
+			t.Errorf("read as Claude Code's: %q", notice)
+		}
+	}
+	for _, row := range []string{
+		" The Amp CLI is signed in as a different account than the expected account. Run `amp login` with that account and try again.",
+		" The Amp CLI is signed in as dana, not as an admin, so run amp login with that account and try again.",
+		" The Amp CLI is signed in as dana, not ops. Run amp login with that account and try again, or ask an admin.",
+	} {
+		for _, prog := range []string{"amp", ""} {
+			if harnessProblemIn(row+"\n\n> ", prog) {
+				t.Errorf("(program %q) read as Amp's notice: %q", prog, row)
 			}
 		}
 	}

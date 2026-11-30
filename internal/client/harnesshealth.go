@@ -261,7 +261,17 @@ var harnessLoginScreens = map[string][]loginRow{
 		`invalidormissingapikey\.run.?amplogin.?toauthenticate`,
 	), loginBottom(
 		`yoursessionhasexpired\.youneedtologinagain`,
-	)),
+	),
+		// Signed in as another account than the one it was asked to use: it
+		// names both, and says to sign in with that one. Two sentences, so
+		// read as its whole paragraph and nothing after it; each name is short
+		// and the first has no comma. (Its line about a thread that could not
+		// be brought in, "... signed in as a different account than the
+		// expected account ...", stops nothing: not read. From Amp's own
+		// strings; no screen recorded.)
+		loginParagraphs("", "theampcli",
+			`theampcliissignedinas[^,·]{1,96}?,not[^·]{1,96}?\.run.?amplogin.?withthataccountandtryagain`,
+		)),
 	// Codex: its sign-in menu (its heading, and its first item with the next
 	// below it: "› 1. Sign in with ChatGPT", "2. Sign in with Device Code"),
 	// the page of its other ways to sign in and its page asking for an API
