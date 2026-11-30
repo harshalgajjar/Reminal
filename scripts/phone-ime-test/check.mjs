@@ -55,6 +55,26 @@ const CASES = [
   // ?liveime=0: as before.
   { name: '?liveime=0', want: '@:pls go:@', live: false, query: 'liveime=0',
     steps: [...grow('pls'), { commit: 'pls ' }, ...grow('go'), { commit: 'go' }] },
+  // The keyboard puts a space in the field right after the word, before
+  // xterm's timer has read it (a busy phone: its timers 40 ms late, CPU 6x
+  // slower, output streaming): xterm sends "word " in one piece.
+  { name: 'a space in the field before xterm reads the word', want: '@:word next:@', live: true, throttle: 6, stream: true, slowTimers: true,
+    steps: [...grow('word'), { commit: 'word', then: ' ' }, ...grow('next'), { commit: 'next' }] },
+  // The same short word typed again at once: never taken for xterm's send.
+  { name: '"a a" typed fast', want: '@:a a:@', live: true,
+    steps: [{ comp: 'a', wait: 60 }, { commit: 'a', wait: 60 }, { text: ' ', wait: 60 }, { comp: 'a', wait: 60 }, { commit: 'a' }] },
+  { name: '"no no" typed fast', want: '@:no no:@', live: true,
+    steps: [{ comp: 'n', wait: 60 }, { comp: 'no', wait: 60 }, { commit: 'no', wait: 60 }, { text: ' ', wait: 60 }, { comp: 'n', wait: 60 }, { comp: 'no', wait: 60 }, { commit: 'no' }] },
+  { name: 'a letter as a key right after the same letter composed', want: '@:aa:@', live: true,
+    steps: [{ comp: 'a', wait: 60 }, { commit: 'a', wait: 80 }, { text: 'a' }] },
+  // Rewritten from its first letters after a key bar key that leaves the
+  // cursor where it was (Ctrl-L, a redraw): the rewrite replaces what was sent.
+  { name: 'a rewrite after a key bar key', want: '@:the:@', live: true,
+    steps: [...grow('tge'), { input: '\x0c' }, { comp: 'the' }, { commit: 'the' }] },
+  // A re-opened word that does not end at the caret (a space after it): not
+  // sent live; what the shell gets is as it was before live typing.
+  { name: 'a word re-opened before a space', want: null, first: 'h', live: true,
+    steps: [...grow('hello'), { commit: 'hello ' }, { reopen: 'hello', before: 1, comp: 'hell' }, { comp: 'help' }, { commit: 'help' }] },
 ];
 const DESKTOP = new Set(['words, committed at each space', 'a whole sentence in one composition', 'an autocorrect rewriting the word', 'a backspace inside the composition']);
 
@@ -98,7 +118,9 @@ async function run(dev, c, v) {
   await page.evaluate(({ first, lead }) => {
     const t = window.__term; window.__first = null; window.__t0 = 0; window.__commit = null;
     const d = t.onWriteParsed(() => { const b = t.buffer.active; let on = false; for (let y = 0; y < t.rows && !on; y++) { const l = b.getLine(b.baseY + y); on = !!l && l.translateToString(true).includes(lead + first); } if (window.__t0 && window.__first == null && on) { window.__first = performance.now() - window.__t0; d.dispose(); } });
-  }, { first: c.want.replace(/^@:/, '')[0], lead });
+  }, { first: c.first ?? c.want.replace(/^@:/, '')[0], lead });
+  // A busy phone: timers set for "now" run 40 ms late.
+  if (c.slowTimers) await page.evaluate(() => { const st = window.setTimeout; window.__st = st; window.setTimeout = (f, ms, ...a) => st(f, (ms || 0) < 1 ? 40 : ms, ...a); });
   let box = '';
   for (const [i, s] of c.steps.entries()) {
     if (i === 0) await page.evaluate(() => { window.__t0 = performance.now(); });
@@ -106,15 +128,22 @@ async function run(dev, c, v) {
     if (s.reopen) {
       // The word before, re-opened: the composition replaces it in the field.
       const len = await page.evaluate(() => document.querySelector('.xterm-helper-textarea').value.length);
-      await cdp.send('Input.imeSetComposition', { text: s.comp, selectionStart: s.comp.length, selectionEnd: s.comp.length, replacementStart: Math.max(0, len - s.reopen.length), replacementEnd: len });
+      const end = len - (s.before || 0);
+      await cdp.send('Input.imeSetComposition', { text: s.comp, selectionStart: s.comp.length, selectionEnd: s.comp.length, replacementStart: Math.max(0, end - s.reopen.length), replacementEnd: end });
     } else if ('comp' in s) await cdp.send('Input.imeSetComposition', { text: s.comp, selectionStart: s.comp.length, selectionEnd: s.comp.length });
-    else if ('commit' in s) { await atCommit(); await cdp.send('Input.insertText', { text: s.commit }); }
+    else if ('commit' in s) {
+      await atCommit();
+      await cdp.send('Input.insertText', { text: s.commit });
+      // More put in the field at once, before xterm reads the word.
+      if (s.then) await cdp.send('Input.insertText', { text: s.then });
+    } else if ('text' in s) await cdp.send('Input.insertText', { text: s.text });
     else if (s.key) { if (s.key === 'Enter') await atCommit(); await page.keyboard.press(s.key); }
     else if (s.input) await page.evaluate((d) => window.__term.input(d, true), s.input);
     else if (s.paste) await page.evaluate((d) => window.__term.paste(d), s.paste);
     if (i === Math.floor(c.steps.length / 2)) box = await page.evaluate(() => { const v = document.querySelector('.composition-view'); if (!v || !v.classList.contains('active')) return 'not shown'; return getComputedStyle(v).opacity === '0' ? 'kept empty to the eye' : 'shown'; });
-    await page.waitForTimeout(110);
+    await page.waitForTimeout(s.wait ?? 110);
   }
+  if (c.slowTimers) await page.evaluate(() => { window.setTimeout = window.__st; });
   if (c.throttle) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
   await page.waitForTimeout(c.stream ? 3000 : 600);
   if (c.alt) {
@@ -133,8 +162,9 @@ async function run(dev, c, v) {
   const out = r.rows.filter((x) => x.startsWith('@:'));
   const got = out.length ? out[out.length - 1].trimEnd() : '(nothing printed)';
   const first = r.first == null ? 'not before it' : `${Math.round(r.first)} ms`;
-  check(got === c.want, `${dev}, ${c.name}: the shell got ${JSON.stringify(got)} (want ${JSON.stringify(c.want)}); first letter ${first}, first commit at ${Math.round(r.commit)} ms; the composition box ${box}`);
-  if (got !== c.want) console.log('     the screen ended: ' + JSON.stringify(r.rows.filter((x) => x.trim()).slice(-4)));
+  if (c.want === null) console.log(`info ${dev}, ${c.name}: the shell got ${JSON.stringify(got)}; first letter ${first}`);
+  else check(got === c.want, `${dev}, ${c.name}: the shell got ${JSON.stringify(got)} (want ${JSON.stringify(c.want)}); first letter ${first}, first commit at ${Math.round(r.commit)} ms; the composition box ${box}`);
+  if (c.want !== null && got !== c.want) console.log('     the screen ended: ' + JSON.stringify(r.rows.filter((x) => x.trim()).slice(-4)));
   if (dev === 'android') {
     const early = r.first != null && r.first < r.commit;
     check(early === c.live, `${dev}, ${c.name}: the first letter is on the line ${c.live ? 'before' : 'only when'} the keyboard commits it`);
