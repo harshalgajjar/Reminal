@@ -72,6 +72,10 @@ jobs:
           fetch-depth: 0 # the release before is found by its tag
       - name: Upgrade in place, from the release before
         run: MODE=upgrade scripts/browser-test/run.sh
+      # A session's tab the browser set aside while it was behind another,
+      # then sent to a page: laid out at the window's size, never empty.
+      - name: A tab loaded again without being shown
+        run: MODE=bgtab scripts/browser-test/run.sh
 
   # Releases build one platform per job, so a break on a platform this machine
   # is not gets found at tag time, when the fix costs a re-tag. Compile them all
