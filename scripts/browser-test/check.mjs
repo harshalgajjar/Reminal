@@ -195,6 +195,19 @@ if (process.env.MODE === 'bgtab') {
   check(!t.active && t.h > 50 && r.content.some((c) => c.type === 'image'), `control: the session's tab behind the person's, with its size, gives a screenshot (${r.err || r.text})`);
   r = await call('browser_find', { query: 'row 3' });
   check(!r.err && /button "Row 3"/.test(r.text), `control: and its rows are found (${(r.err || r.text).split('\n').pop()})`);
+  // The browser says the tab has its size, but its page is laid out in next
+  // to nothing (stood in for here by a layout of 16 by 1 set from outside
+  // the session's tools): read from the layout itself, and laid out again.
+  {
+    const set = await inSW((id) => chrome.debugger.sendCommand({ tabId: id }, 'Emulation.setDeviceMetricsOverride', { width: 16, height: 1, deviceScaleFactor: 0, mobile: false }).then(() => 'set', (e) => e.message), tid);
+    r = await call('browser_navigate', { url: `${PAGES}/rows.html?again` });
+    t = await says(tid);
+    r = await call('browser_find', { query: 'row 3' });
+    const at = await laid(tid);
+    check(set === 'set' && !t.active && t.h > 50 && !r.err && /button "Row 3"/.test(r.text) && at === `${t.fw}x${t.fh}`, `a tab the browser says has its size (${t.w}x${t.h}) with a page laid out in 16 by 1: laid out at the window's size, its rows found (${at}; ${(r.err || r.text).split('\n').pop()})`);
+    r = await call('browser_screenshot');
+    check(r.content.some((c) => c.type === 'image' && c.data.length > 1000) && r.text.startsWith(`${t.fw}x${t.fh} `), `and a screenshot of it is a picture of that size (${r.err || r.text})`);
+  }
   // Set aside by the browser, then sent to a page of another site.
   const did = await inSW(async (id) => { await chrome.debugger.detach({ tabId: id }).catch(() => {}); const d = await chrome.tabs.discard(id); return d.id; }, tid);
   r = await call('browser_navigate', { url: 'http://localhost:8088/rows.html', tabId: did });

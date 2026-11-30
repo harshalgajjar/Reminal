@@ -747,12 +747,21 @@ async function capture(c, params) {
   if (!shot || !shot.data || imageWidth(shot.data) < 2) throw new Error(NO_PICTURE_SAYS);
   return shot;
 }
-const laidOut = new Map(), ownSize = new Set();
+const laidOut = new Map(), looked = new Map(), ownSize = new Set();
 async function sized(c) {
   const t = await chrome.tabs.get(c.tabId).catch(() => null);
-  if (!t || t.active || t.discarded || t.status === 'unloaded' || ownSize.has(c.tabId) || (t.width >= NO_SIZE && t.height >= NO_SIZE)) return;
+  if (!t || t.active || t.discarded || t.status === 'unloaded' || ownSize.has(c.tabId)) return;
   const at = navAt.get(c.tabId) || 0;
-  if (laidOut.get(c.tabId) === at) return;
+  if (laidOut.get(c.tabId) === at || looked.get(c.tabId) === at) return;
+  if (t.width >= NO_SIZE && t.height >= NO_SIZE) {
+    // The browser can say a tab has its size while the page in it is laid
+    // out in next to nothing (16 by 0 was seen): so the layout itself is
+    // read too, from the browser's debugger, once for each page.
+    const m = await cdp(c, 'Page.getLayoutMetrics').catch(() => null);
+    if (!m) return;
+    const small = (v) => !!v && (v.clientWidth < NO_SIZE || v.clientHeight < NO_SIZE);
+    if (!small(m.cssLayoutViewport) && !small(m.cssVisualViewport)) { looked.set(c.tabId, at); return; }
+  }
   const [front] = await chrome.tabs.query({ windowId: t.windowId, active: true }).catch(() => []);
   let w = front ? front.width : 0, h = front ? front.height : 0;
   if (!(w >= NO_SIZE && h >= NO_SIZE)) {
@@ -1163,7 +1172,7 @@ async function loadedCheck(tabId) {
 }
 const kept = (map, tabId) => { if (!map.has(tabId)) map.set(tabId, []); return map.get(tabId); };
 const push = (map, tabId, v) => { const l = kept(map, tabId); l.push(v); if (l.length > KEPT) l.splice(0, l.length - KEPT); };
-function forget(tabId) { for (const m of [logs, reqs, drags, dialogs, dialogWaiters, choosers, dls, guards, navAt, mainFrame, framed, laidOut, ownSize]) m.delete(tabId); }
+function forget(tabId) { for (const m of [logs, reqs, drags, dialogs, dialogWaiters, choosers, dls, guards, navAt, mainFrame, framed, laidOut, looked, ownSize]) m.delete(tabId); }
 const argText = (o) => (o.value !== undefined ? (typeof o.value === 'string' ? o.value : JSON.stringify(o.value)) : (o.description || o.unserializableValue || o.type || ''));
 chrome.debugger.onEvent.addListener((src, method, p) => {
   const tabId = src.tabId;
@@ -1540,7 +1549,7 @@ async function find(c, query) {
 // window keeps its size). No width and height: back to the window's own.
 async function resize(c, a) {
   const w = Math.round(Number(a.width) || 0), h = Math.round(Number(a.height) || 0);
-  laidOut.delete(c.tabId);
+  laidOut.delete(c.tabId); looked.delete(c.tabId);
   if (!w && !h) { ownSize.delete(c.tabId); await cdp(c, 'Emulation.clearDeviceMetricsOverride'); await sized(c); return 'The page is back at the window\'s own size.'; }
   if (w < 200 || h < 200 || w > 4000 || h > 4000) throw new Error('width and height are between 200 and 4000.');
   await cdp(c, 'Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 0, mobile: false });
