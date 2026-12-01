@@ -126,6 +126,21 @@ var loginRowCases = []loginRowCase{
 	{prog: "claude", row: "  ⎿  You have an organization sign-in (not a claude.ai login). This computer's managed settings did not name the organization of that sign-in when Claude Code started. So Claude Code uses none of these: that organization's cloud provider, your Anthropic API key, or your claude.ai login. To use a claude.ai login, run /login in an interactive session, or `claude auth login` at your shell prompt. Choose the account or organization that has your Claude subscription. That login replaces the organization sign-in. Or run `claude auth logout`, which signs you out of every account. Then start Claude Code again with your API key, or sign in. Or ask your IT administrator to add the organization to forceLoginOrgUUID in this computer's managed settings, if it isn't there yet. Then start Claude Code again with no API key set, because that setting refuses one."},
 	{prog: "claude", row: "  ⎿  The organization sign-in changed while you were signing in to the gateway. Run /login in Claude Code and choose the organization that your administrators manage in Anthropic's Enterprise Admin Console. Then sign in to its gateway."},
 	{prog: "claude", row: "  ⎿  By this computer's clock, the token from your organization's identity provider has expired or is about to expire. Check the date and time on this computer. Then sign in again."},
+	// Claude Code 2.1.333: a session that cannot go on with the sign-in
+	// there is now, a conversation its organization keeps to itself, the
+	// organization's settings not loaded for a refused sign-in, and a
+	// gateway that did not accept a new one (printed as it exits, with no
+	// mark).
+	{prog: "claude", row: "  ⎿  Nothing was sent: this session can't continue on your current sign-in. To continue it here, sign in again with the account or API key it began with. To keep your current sign-in, start a new session"},
+	{prog: "claude", row: "  ⎿  Nothing was sent: this session can't continue on your current sign-in. ANTHROPIC_PROFILE or a workload identity sets that sign-in, so a claude.ai login won't take its place. To continue this session, change ANTHROPIC_PROFILE or the workload identity. To keep your current sign-in, start a new session"},
+	{prog: "claude", row: "  ⎿  Nothing was sent: this session has held a conversation from an organization whose policy disables using it outside that organization. To go on, you can sign in to that organization with no API key or token set in its place, or restart Claude Code."},
+	{prog: "claude", row: "  ⎿  Claude Code couldn't load your organization's settings because your sign-in was refused, so this session didn't start. Sign in again, or ask an admin of your organization."},
+	{prog: "claude", row: "  ⎿  Cloud gateway https://gw.example.com did not accept the new sign-in. Start `claude` to try /login again, or contact your administrator."},
+	{prog: "claude", row: "  ⎿  This conversation is from an organization whose policy disables using it outside that organization. To resume it, you can sign in to that organization with no API key or token set in its place, or start a new conversation."},
+	{prog: "claude", row: "Claude Code couldn't load your organization's settings because your sign-in was refused, so this session didn't start. Sign in again, or ask an admin of your organization."},
+	{prog: "claude", row: "Cloud gateway https://gw.example.com did not accept the new sign-in. Start `claude` to try /login again, or contact your administrator."},
+	{prog: "claude", row: "Cloud gateway http://10.0.0.7:8443/v1 did not accept the new sign-in. Start claude to try /login again, or contact your administrator."},
+	{prog: "claude", row: "  This conversation is from an organization whose policy disables using it outside that organization. To resume it, you can sign in to that organization with no API key or token set in its place, or start a new conversation."},
 	// Claude Code 2.1.317–318: a login that
 	// reached the end of its time, the Cloud gateway's own, and the sign-in
 	// step's new words.
@@ -980,6 +995,27 @@ func TestClaudesLongSignInNoticesWrappedAndQuoted(t *testing.T) {
 			}
 		}
 	}
+	// Claude Code 2.1.333's, the same way: carried on, a first sentence
+	// alone, quoted, typed at the prompt; and its notices beside them that
+	// are no sign-in to make again.
+	for _, screen := range []string{
+		"● Nothing was sent: this session can't continue on your current sign-in.",
+		"● Nothing was sent: this session can't continue on your current sign-in. To continue it here, sign in again with the account or API key it began with. To keep your current sign-in, start a new session, which is what I did.",
+		"  ⎿  Nothing was sent: this session has held a conversation from an organization whose policy disables using it outside that organization. To go on, you can sign in to that organization with no API key or token set in its place, or restart Claude Code. I restarted it.",
+		"● Claude Code couldn't load your organization's settings because your sign-in was refused, so this session didn't start. Sign in again, or ask an admin of your organization, is what the log shows.",
+		"  ⎿  Claude Code couldn't load your organization's settings, so this session didn't start. Try again; if this persists, contact your admin.\n❯ ",
+		"Cloud gateway https://gw.example.com did not accept the new sign-in. Start `claude` to try /login again, or contact your administrator before Friday's release.",
+		"● It exits with \"Cloud gateway https://gw.example.com did not accept the new sign-in. Start `claude` to try /login again, or contact your administrator.\"",
+		"❯ Cloud gateway https://gw.example.com did not accept the new sign-in. Start `claude` to try /login again, or contact your administrator.",
+		"  This conversation is from an organization whose policy disables using it outside that organization. To resume it, you can sign in to that organization with no API key or token set in its place, or start a new conversation, so I started one.",
+		"  ⎿  Remote Control is off: this session has held a conversation from an organization whose policy disables using it outside that organization. To go on, you can sign in to that organization with no API key or token set in its place, or restart Claude Code.\n❯ ",
+	} {
+		for _, prog := range []string{"claude", ""} {
+			if harnessProblemIn(screen, prog) {
+				t.Errorf("as %q: read as a sign-in problem:\n%s", prog, screen)
+			}
+		}
+	}
 }
 
 // wrapAt is text as a terminal of width columns draws it under Claude
@@ -1010,13 +1046,13 @@ func TestClaudesSignInParagraphsAtEveryWidth(t *testing.T) {
 		if c.prog != "claude" || !marked {
 			continue
 		}
-		for _, start := range []string{"Nothing was sent:", "You are not signed in to your organization", "Your sign-in to your organization", "The request to renew", "Your organization's gateway did not accept", "Claude Code did not send this request.", "You have an organization sign-in", "By this computer's clock", "The organization sign-in changed"} {
+		for _, start := range []string{"Nothing was sent:", "You are not signed in to your organization", "Your sign-in to your organization", "The request to renew", "Your organization's gateway did not accept", "Claude Code did not send this request.", "You have an organization sign-in", "By this computer's clock", "The organization sign-in changed", "Claude Code couldn't load your organization's settings because", "Cloud gateway ", "This conversation is from"} {
 			if strings.HasPrefix(text, start) {
 				signIn = append(signIn, text)
 			}
 		}
 	}
-	if len(signIn) != 14 {
+	if len(signIn) != 20 {
 		t.Fatalf("only %d long sign-in notices found in the table", len(signIn))
 	}
 	for _, text := range signIn {
@@ -1032,6 +1068,8 @@ func TestClaudesSignInParagraphsAtEveryWidth(t *testing.T) {
 	}
 	for _, text := range []string{
 		"Nothing was sent: this session's sign-in couldn't be confirmed. Try again. If this continues, start a new session.",
+		"Claude Code couldn't load your organization's settings, so this session didn't start. Try again; if this persists, contact your admin.",
+		"Remote Control is off: this session has held a conversation from an organization whose policy disables using it outside that organization. To go on, you can sign in to that organization with no API key or token set in its place, or restart Claude Code.",
 		"Nothing was sent: a key, token, or provider set since this session began would replace its sign-in. It may come from the \"env\" block of a settings file (/status shows what is in use, but not a key set in ANTHROPIC_CUSTOM_HEADERS). Remove it, then send again. If this session still sends nothing, exit and run claude --resume. A new session would use it too, so remove it before you reopen this session.",
 		"Nothing was sent: ANTHROPIC_BASE_URL was changed from what Claude Code was started with, so this session and its sign-in would go to another address. It usually comes from the \"env\" block of a settings file (/status shows the address in use). Remove it there, then exit and run claude --resume. If you reopen this session before removing it, the session may go to that address.",
 		"Nothing was sent: this background session can't use its API key, token or workload identity here. To go on, stop it, then run claude --resume in a terminal that has it.",

@@ -309,7 +309,8 @@ var harnessLimitNotices = map[string][]limitNotice{
 		// time is, and going on by itself (not "Fable limit reached ·
 		// continuing on Opus …", which goes on now, on another model).
 		onGlyph("⎿", asLast(wholeNotices(
-			`outofusagecredits`,
+			// Claude Code 2.1.333 may go on to say who can add them.
+			`outofusagecredits(?:·whoevermanagesbillingcanaddcredits)?`,
 			// (2.1.330 words the going on "set to continue automatically",
 			// with no "esc to cancel" after it.)
 			`usagelimitreached(?:again)?(?:·continuingautomatically(?:at`+limitWhen+`|in`+limitWait+`)?·esctocancel|·settocontinueautomatically(?:at`+limitWhen+`|in`+limitWait+`)?)?`,
@@ -318,7 +319,9 @@ var harnessLimitNotices = map[string][]limitNotice{
 			// organization's — words an answer may say too (review).
 			`you.?reoutofextrausage`,
 			`you.?vereachedyour(?:session|weekly|daily|monthly|opus|sonnet|fable|usage)?limit`,
-			`yourorganizationisoutofusagecredits(?:\.contactyouradmintoaddmore)?`,
+			// (2.1.333 may end it on what to do instead: add credits, or
+			// ask the billing team to.)
+			`yourorganizationisoutofusagecredits(?:\.contactyouradmintoaddmore|·addcredits|·askyourbillingteamtoaddcredits)?`,
 			// Claude Code 2.1.319: an organization whose usage is paused,
 			// and a goal paused by it.
 			`usageispausedforyourorganization(?:\.forhelp,pleasecontactsupport\.?)?`,

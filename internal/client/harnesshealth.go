@@ -528,7 +528,7 @@ var harnessLoginScreens = map[string][]loginRow{
 		// Remote Control's sign-in on this machine, expired or no longer
 		// trusted, by its code (after the session's name when it has one).
 		`(?:[^·:()"]{1,64}\()?(?:session_stale_relogin\)?:thesign-inonthismachinehasexpired|untrusted_device\)?:theservernolongeracceptsthismachine.?sdeviceproof)\.signinagainonthismachine,thenopenthesessionagain`,
-	), claudeNothingSent, claudeGatewaySignIn),
+	), claudeNothingSent, claudeGatewaySignIn, claudeSignInRefused),
 }
 
 // opencodeGitLabKeyMissing is the same from OpenCode's GitLab provider, which

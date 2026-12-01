@@ -151,6 +151,13 @@ var limitScreens = []struct {
 	{"claude", "  ⎿  Your organization is out of usage credits.\n\n❯ ", time.Time{}},
 	{"claude", "  ⎿  Your organization is out of usage credits. Contact your admin to add more.\n\n❯ ", time.Time{}},
 	{"claude", "  ⎿  Stopped: the spending limit was reached\n\n❯ ", time.Time{}},
+	// Claude Code 2.1.333: an organization out of usage credits,
+	// in three more wordings, each ending on who can add them; one wrapped.
+	{"claude", "  ⎿  Your organization is out of usage credits · Add credits\n\n❯ ", time.Time{}},
+	{"claude", "  ⎿  Your organization is out of usage credits · Ask your billing team to add credits\n\n❯ ", time.Time{}},
+	{"claude", "  ⎿  Out of usage credits · Whoever manages billing can add credits\n\n❯ ", time.Time{}},
+	{"claude", "  ⎿  Your organization is out of usage credits · Ask your billing\n     team to add credits\n\n❯ ", time.Time{}},
+	{"claude", "  ⎿  Out of usage credits · Whoever manages billing can\n     add credits\n\n❯ ", time.Time{}},
 	// Claude Code 2.1.323 (source): the API's credit balance too low, on
 	// one row; narrower than it, the row is clipped before the link.
 	{"claude", "  ⎿  Credit balance too low · Add funds: https://platform.claude.com/settings/billing\n\n❯ ", time.Time{}},
@@ -316,6 +323,14 @@ func TestHarnessLimitIsNotConversation(t *testing.T) {
 		{"claude", "● Your organization is out of usage credits. Contact your admin to add more, the banner said, and I did.", "a 2.1.330 notice carried on"},
 		{"claude", "● Stopped: the spending limit was reached once before, so I set a lower cap this time.", "a 2.1.330 notice carried on"},
 		{"claude", "  ⎿  Usage limit reached · set to continue automatically at 3pm, then it resumed and finished.", "a 2.1.330 notice carried on"},
+		// Claude Code 2.1.333's wordings, carried on, with no notice mark,
+		// and in an answer.
+		{"claude", "  ⎿  Out of usage credits · Whoever manages billing can add credits, so ask them before the demo", "a 2.1.333 notice carried on"},
+		{"claude", "  ⎿  Your organization is out of usage credits · Add credits to the team plan first, then rerun it", "a 2.1.333 notice carried on"},
+		{"claude", "  ⎿  Your organization is out of usage credits · Ask your billing team to add credits and tell me when", "a 2.1.333 notice carried on"},
+		{"claude", "  Out of usage credits · Whoever manages billing can add credits", "a 2.1.333 notice with no mark"},
+		{"claude", "● Your organization is out of usage credits · Add credits", "a 2.1.333 notice as an answer"},
+		{"claude", "● It shows \"Your organization is out of usage credits · Ask your billing team to add credits\" then.", "a 2.1.333 notice quoted"},
 		{"claude", "● You've hit your session limit · resets 3pm, and the next window\n  opens then.", "a sentence that wraps on"},
 		// Claude Code 2.1.312: rows that leave the agent working, and its
 		// notices quoted in answers that go on.
@@ -1112,6 +1127,10 @@ func TestHarnessLimitNewWordingsAreWholeRows(t *testing.T) {
 		{"claude", "⎿  ", "You're out of extra usage", false},
 		{"claude", "⎿  ", "You've reached your Fable limit.", false},
 		{"claude", "⎿  ", "Your organization is out of usage credits. Contact your admin to add more.", false},
+		// Claude Code 2.1.333: who can add an organization's credits.
+		{"claude", "⎿  ", "Your organization is out of usage credits · Add credits", true},
+		{"claude", "⎿  ", "Your organization is out of usage credits · Ask your billing team to add credits", true},
+		{"claude", "⎿  ", "Out of usage credits · Whoever manages billing can add credits", true},
 		{"claude", "⎿  ", "You've hit your monthly limit · run /usage-credits to adjust", false},
 		{"claude", "⎿  ", "Fable limit reached", true},
 		{"claude", "⎿  ", "Usage limit reached · continuing automatically at 3pm · esc to cancel", true},
