@@ -3,7 +3,8 @@
 //
 // typediag-init.js: an init script (Playwright addInitScript / CDP
 // Page.addScriptToEvaluateOnNewDocument) for the deployed, unmodified viewer
-// page. It records what ?typediag=1 would show, without changing what the
+// page. It records what the Typing debug readout (Settings, Typing debug)
+// would show, without changing what the
 // page does. Only times, paths, lengths, message types and sequence numbers
 // are recorded, never content (no typed or drawn text, no keys).
 //
