@@ -750,6 +750,20 @@ func (a *Agent) peersEnterGrace() int {
 	return len(started)
 }
 
+// viewerCountDrop says what the relay's viewer count going from prev to
+// count calls for: on every drop, a grace for every peer (the relay does not
+// say whose socket closed); and whenever anyone is left, asking them all to
+// re-publish their size (the cols=0 sentinel), which is how each tab still
+// there is seen again (peerViewerSeen) and its peer's grace ends at once.
+// With no one left there is no one to ask: a tab coming back reports its
+// size by itself.
+func viewerCountDrop(prev, count int) (grace, askSizes bool) {
+	if count >= prev {
+		return false, false
+	}
+	return true, count > 0
+}
+
 // endGrace closes a peer whose grace ran out with its viewer not seen again.
 func (a *Agent) endGrace(id string, p *rtcPeer) {
 	p.mu.Lock()

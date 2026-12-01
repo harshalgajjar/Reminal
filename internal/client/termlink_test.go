@@ -339,3 +339,27 @@ func TestTerminalInputAcksAreOwedOnlyToViewersThatAsk(t *testing.T) {
 	a.termAck.owed = nil
 	a.termAck.mu.Unlock()
 }
+
+// Every drop in the relay's viewer count starts the peers' graces, and,
+// whenever anyone is left, asks them all to re-publish their size: that is
+// how each tab still there is seen again and its peer goes on at once, so
+// one viewer leaving never stalls the others' windows for a grace.
+func TestViewerCountDropAsksTheRestForTheirSize(t *testing.T) {
+	for _, c := range []struct {
+		prev, count int
+		grace, ask  bool
+	}{
+		{3, 2, true, true},  // one of three left: the two left are asked
+		{2, 1, true, true},  // one of two left
+		{1, 0, true, false}, // the last left: no one to ask; a tab coming back reports by itself
+		{5, 1, true, true},  // several at once
+		{1, 2, false, false},
+		{2, 2, false, false},
+		{0, 0, false, false},
+	} {
+		grace, ask := viewerCountDrop(c.prev, c.count)
+		if grace != c.grace || ask != c.ask {
+			t.Errorf("viewers %d -> %d: grace %v ask %v, want grace %v ask %v", c.prev, c.count, grace, ask, c.grace, c.ask)
+		}
+	}
+}

@@ -3721,7 +3721,7 @@ func (a *Agent) runReader(conn *websocket.Conn, cursorCh chan uint64) error {
 			// relay only sends a count). Drop every stored wrap and
 			// ask whoever is still here to re-publish, so a departed
 			// phone's keyboard-open height cannot keep pinning the PTY.
-			rebroadcast := msg.Count > 0 && msg.Count < prevCount
+			grace, rebroadcast := viewerCountDrop(prevCount, msg.Count)
 			a.viewerSizeMu.Unlock()
 			if rebroadcast || msg.Count == 0 {
 				// Who is away is forgotten with the sizes, and reported
@@ -3741,7 +3741,7 @@ func (a *Agent) runReader(conn *websocket.Conn, cursorCh chan uint64) error {
 			// only if its own viewer is seen again within it (its size, asked
 			// for just below, or reported when it comes back). Meanwhile it
 			// carries only the input its viewer already holds.
-			if msg.Count < prevCount {
+			if grace {
 				if n := a.peersEnterGrace(); n > 0 {
 					agentNotify("  [%s] %d viewer direct channel(s) still open; closing in %ds unless that viewer comes back\n",
 						time.Now().Format("15:04:05"), n, int(rtcViewerGrace/time.Second))

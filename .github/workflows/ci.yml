@@ -43,6 +43,11 @@ jobs:
       - name: Test
         run: go test ./...
 
+      # The direct channel's terminal rules (scripts/term-channel-test/
+      # mutations.sh): each one undone in a copy has to make its test fail.
+      - name: Each terminal-channel rule is caught by its test
+        run: sh scripts/term-channel-test/mutations.sh
+
       # The window mirror carries state shared between the capture loop, the
       # daemon's per-connection goroutines and a geometry probe, so races here
       # are the kind that surface as a frozen picture rather than a crash.
