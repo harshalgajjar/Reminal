@@ -77,6 +77,36 @@ jobs:
       - name: A tab loaded again without being shown
         run: MODE=bgtab scripts/browser-test/run.sh
 
+  # Typing while the viewer's socket to the relay freezes
+  # (scripts/typing-stall-test): every key on screen once and in order; with
+  # the direct channel healthy, no key over 1 s and no socket opened anew; a
+  # line typed just before a restart runs once.
+  typing-stall:
+    if: github.repository == 'harshalgajjar/Reminal'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Typing through a freezing relay socket
+        run: EVERY=8000 FOR=4500 CASES=stall,flap,p2p0 scripts/typing-stall-test/run.sh
+      - name: A socket that dies holding keys
+        if: always()
+        run: DROP=1 EVERY=12000 FOR=5000 CASES=replace scripts/typing-stall-test/run.sh
+      - name: What may not have reached the session is said
+        if: always()
+        run: CASES=chip scripts/typing-stall-test/run.sh
+      - name: Held keys keep their order and are never let go unsaid
+        if: always()
+        run: CASES=late,rehold scripts/typing-stall-test/run.sh
+      - name: A lost socket's keys come before the next ones, and only to the machine that had them
+        if: always()
+        run: CASES=order,scope scripts/typing-stall-test/run.sh
+      - name: Two tabs, the machine restarted while one tab's socket was dead
+        if: always()
+        run: CASES=twoviewers scripts/typing-stall-test/run.sh
+      - name: A restart just after typing
+        if: always()
+        run: SCRIPT=restart.mjs scripts/typing-stall-test/run.sh
+
   # Releases build one platform per job, so a break on a platform this machine
   # is not gets found at tag time, when the fix costs a re-tag. Compile them all
   # on every push instead.
