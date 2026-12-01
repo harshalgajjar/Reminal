@@ -30,7 +30,11 @@
 //      says how many, and what is on screen is in the exact order typed;
 //   i  (page-level) five undelivered groups (one of keys held too long), merged past
 //      the cap, then an ack covering them all and the channel reopened: nothing
-//      is sent, and the chip's count does not change (only Send or Discard).
+//      is sent, and the chip's count does not change (only Send or Discard);
+//   j  (run with EVERY/FOR: the relay freezing) relay only, typing through a 4 s
+//      freeze: the chip says "typed, not shown yet" after about a second, and
+//      clears when the echo comes; every key once;
+//   k  a normal link: no chip at all while typing; every key once.
 // The page is reached through its own top-level names (sealState, termCaps,
 // rtcTerm, typedLedger), as mbb.mjs does.
 import { chromium, devices } from 'playwright';
@@ -305,7 +309,41 @@ async function caseI() {
   await ctx.close();
 }
 
-const only = process.env.CASES || 'a,b,c,d,e,f,g,h,i';
+// j, k: the chip's "not shown yet" count. A page with no direct channel
+// (?p2p=0 for j: the relay alone carries the echo and the acks), typing a key
+// every 200 ms, the chip looked at every 250 ms.
+async function openPlain(query) {
+  const ctx = await browser.newContext({ ...devices['Pixel 7'] });
+  await ctx.addInitScript({ path: '/e2e/td.js' });
+  const page = await ctx.newPage();
+  await page.goto(query ? url.replace('?', '?' + query + '&') : url);
+  await page.waitForFunction(() => window.__term && (() => { const b = window.__term.buffer.active; for (let i = 0; i < b.length; i++) if (b.getLine(i).translateToString(true).trim()) return true; return false; })(), null, { timeout: 60000 });
+  await page.getByText('Skip', { exact: true }).click({ timeout: 2000 }).catch(() => {});
+  await page.waitForTimeout(3000);
+  await page.evaluate(() => { const t = window.__term; t.input('\x15', true); for (const c of 'clear\r') t.input(c, true); });
+  await page.waitForTimeout(1500);
+  return { ctx, page };
+}
+async function chipCount(freeze) {
+  const { ctx, page } = await openPlain(freeze ? 'p2p=0' : '');
+  const r = await page.evaluate(async ({ TEXT }) => {
+    const t = window.__term, looks = [];
+    const chip = () => { const c = document.getElementById('held-chip'); return c && !c.hidden ? document.getElementById('held-chip-text').textContent : ''; };
+    const iv = setInterval(() => looks.push(chip()), 250);
+    for (let i = 0; i < TEXT.length; i++) { t.input(TEXT[i], true); await new Promise((res) => setTimeout(res, 200)); }
+    await new Promise((res) => setTimeout(res, 8000));
+    clearInterval(iv);
+    const b = t.buffer.active; let s = ''; for (let y = 0; y < b.length; y++) { const l = b.getLine(y); if (l) s += l.translateToString(true); }
+    const shown = looks.filter((x) => /typed, not shown yet/.test(x));
+    return { once: s.split(TEXT).length - 1, shown: shown.length, sample: shown[0] || '', other: looks.filter((x) => x && !/typed, not shown yet/.test(x)).length, last: chip(), tail: [] };
+  }, { TEXT });
+  const ok = r.once === 1 && (freeze ? r.shown > 0 && !r.last : r.shown === 0 && r.other === 0);
+  console.log(`${label} | ${(freeze ? 'j: relay freezing, the chip counts what is not shown' : 'k: a normal link, no chip').padEnd(44)} | ${ok ? 'OK  ' : 'FAIL'} | on screen once: ${r.once === 1 ? 'yes' : 'NO (' + r.once + ')'} | "not shown yet" seen ${r.shown}x${r.sample ? ' ("' + r.sample + '")' : ''} | other chip ${r.other}x | chip at the end ${r.last ? '"' + r.last + '"' : 'none'}`);
+  if (!ok) missed++;
+  await ctx.close();
+}
+
+const only = process.env.CASES || 'a,b,c,d,e,f,g,h,i,k';
 if (only.includes('a')) await caseA();
 if (only.includes('b')) await caseB();
 if (only.includes('c')) await caseC();
@@ -315,5 +353,7 @@ if (only.includes('f')) await caseF();
 if (only.includes('g')) await caseG();
 if (only.includes('h')) await caseH();
 if (only.includes('i')) await caseI();
+if (only.includes('j')) await chipCount(true);
+if (only.includes('k')) await chipCount(false);
 await browser.close();
 process.exit(missed ? 1 : 0);
