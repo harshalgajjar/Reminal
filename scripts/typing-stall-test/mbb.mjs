@@ -140,6 +140,59 @@ async function sendPath(kind) {
   if (!ok) console.log('     screen: ' + JSON.stringify(after.tail));
   await ctx.close();
 }
+// Orphans of a lost socket (page-level checks, against a live session; the
+// injected group is what liveLost leaves):
+// order: once they are sent again on the relay, the next key goes on the
+// relay alone (no channel copy), and the one after it on the channel again;
+// the line typed stays in order.
+// scope: they are never sent again for a handshake that did not show its
+// machine numbers input, nor to another machine process (a stream number
+// not past theirs): kept as undelivered.
+async function orphans(kind) {
+  const ctx = await browser.newContext({ ...devices['Pixel 7'] });
+  await ctx.addInitScript({ path: '/e2e/td.js' });
+  const page = await ctx.newPage();
+  await page.goto(url);
+  await page.waitForFunction(() => window.__term && window.__term.buffer.active.getLine(0).translateToString(true).trim(), null, { timeout: 60000 });
+  await page.getByText('Skip', { exact: true }).click({ timeout: 2000 }).catch(() => {});
+  await page.waitForFunction(() => { try { return rtcTerm && rtcTerm.readyState === 'open'; } catch (_) { return false; } }, null, { timeout: 20000 }).catch(() => {});
+  await page.waitForTimeout(1500);
+  await page.evaluate(() => { const t = window.__term; t.input('\x15', true); for (const c of 'echo ') t.input(c, true); });
+  await page.waitForTimeout(800);
+  let ok = false, line = '';
+  if (kind === 'order') {
+    const r = await page.evaluate(async () => {
+      const fake = Object.assign({}, sealState, { stream: 0, outCtr: 0, numbers: true, termSent: [] });
+      liveOrphans.push({ st: fake, sid: sessionId, pieces: [{ n: 5, at: Date.now(), data: '', plain: '' }], unconf: [], at: Date.now(), state: 'pending' });
+      liveOrphansFlush();
+      const flagged = !!sealState.relayFirst, mark = window.__td.log.length;
+      sendInput('o'); await new Promise((r) => setTimeout(r, 400));
+      const afterFirst = window.__td.log.length;
+      sendInput('k'); await new Promise((r) => setTimeout(r, 400));
+      const L = window.__td.log;
+      const direct = (a, b) => L.slice(a, b).filter((x) => x.k === 'dc-out' && x.label === 'term').length;
+      return { flagged, firstDirect: direct(mark, afterFirst), secondDirect: direct(afterFirst, L.length), state: liveOrphans[liveOrphans.length - 1].state };
+    });
+    await page.evaluate(() => window.__term.input('\r', true));
+    await page.waitForTimeout(1200);
+    const printed = await page.evaluate(() => { const b = window.__term.buffer.active; const rows = []; for (let i = 0; i < b.length; i++) rows.push(b.getLine(i).translateToString(true).trim()); return rows.filter((x) => x === 'ok').length; });
+    ok = r.flagged && r.firstDirect === 0 && r.secondDirect >= 1 && r.state === 'resent' && printed === 1;
+    line = `resent and relay-first set: ${r.flagged} | next key on the channel: ${r.firstDirect} (want 0) | the key after: ${r.secondDirect} (want 1) | "ok" printed ${printed}x (want 1)`;
+  } else {
+    const r = await page.evaluate(() => {
+      const mk = (over) => ({ st: Object.assign({}, sealState, over), sid: sessionId, pieces: [{ n: 5, at: Date.now(), data: '', plain: btoa('zz') }], unconf: [{ n: 5, at: Date.now(), plain: btoa('zz') }], at: Date.now(), state: 'pending' });
+      const notProven = mk({ stream: 0, numbers: false }), otherProcess = mk({ stream: sealState.stream, numbers: true });
+      liveOrphans.push(notProven, otherProcess);
+      liveOrphansFlush();
+      return { notProven: notProven.state, otherProcess: otherProcess.state, chip: document.getElementById('held-chip-text').textContent };
+    });
+    ok = r.notProven === 'undelivered' && r.otherProcess === 'undelivered' && /^4 characters typed may not/.test(r.chip);
+    line = `handshake that never showed numbering: ${r.notProven} | same or lower stream (another process): ${r.otherProcess} | chip "${r.chip}"`;
+  }
+  if (!ok) missed++;
+  console.log(`${label} | orphans: ${kind} | ${line} | ${ok ? 'OK' : 'FAIL'}`);
+  await ctx.close();
+}
 const only = process.env.CASES || 'stall,flap,p2p0';
 if (only.includes('stall')) await run('relay freezes, channel healthy', '', false);
 if (only.includes('flap')) await run('relay freezes + channel closing', '', true);
@@ -147,6 +200,8 @@ if (only.includes('p2p0')) await run('relay freezes, ?p2p=0', 'p2p=0', false);
 if (only.includes('replace')) await run('socket dies holding keys, channel gone', '', false, true);
 if (only.includes('chip')) await chip();
 if (only.includes('late')) await sendPath('late');
+if (only.includes('order')) await orphans('order');
+if (only.includes('scope')) await orphans('scope');
 if (only.includes('rehold')) await sendPath('rehold');
 await browser.close();
 process.exit(missed ? 1 : 0);

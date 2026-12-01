@@ -97,6 +97,9 @@ jobs:
       - name: Held keys keep their order and are never let go unsaid
         if: always()
         run: CASES=late,rehold scripts/typing-stall-test/run.sh
+      - name: A lost socket's keys come before the next ones, and only to the machine that had them
+        if: always()
+        run: CASES=order,scope scripts/typing-stall-test/run.sh
       - name: A restart just after typing
         if: always()
         run: SCRIPT=restart.mjs scripts/typing-stall-test/run.sh

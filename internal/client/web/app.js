@@ -8975,9 +8975,11 @@
       // (typedLedger's undelivered): said, with Send and Discard, never
       // shown as text (it may have been typed at a password prompt).
       const lost = k ? 0 : undeliveredChars();
-      const text = !k ? (lost ? heldChars(lost) + ' typed may not have reached the session' : heldOverflow ? 'A paste too large to hold was not sent' : '') : late
+      // A Return in it is said: sent, it would run what is on the line.
+      const withReturn = lost && undeliveredHasReturn() ? ', including a Return,' : '';
+      const text = !k ? (lost ? heldChars(lost) + withReturn + ' typed may not have reached the session' : heldOverflow ? 'A paste too large to hold was not sent' : '') : late
         ? heldChars(k) + ' typed while it was not connected: kept, to send or discard once it connects'
-        : heldChars(k) + (wakeSlow() ? ' typed, held: it is taking long to wake' : wakeGate ? ' typed, waiting for it to wake' : ' typed, waiting for it to connect') + (heldOverflow ? ' (some too many to hold will not be sent)' : '');
+        : heldChars(k) + (wakeSlow() ? ' typed, held: it is taking long to wake' : wakeGate ? ' typed, waiting for it to wake' : inputLive() ? ' typed, not sent yet' : ' typed, waiting for it to connect') + (heldOverflow ? ' (some too many to hold will not be sent)' : '');
       document.getElementById('held-chip-text').textContent = text;
       // Waiting on a woken agent that may never be back (its resume refused,
       // it is gone, it went back to the shell): sending what is held into
@@ -9048,6 +9050,9 @@
         // Behind a key held again (its frame did not go out): held too, so
         // none overtakes it.
         if (!inputLive() || heldInput.length) { holdInput(data, n); return; }
+        // A lost socket's pieces not yet sent again go first, whatever path
+        // made the page live (liveOrphansFlush queues them ahead on the socket).
+        if (liveOrphans.some((g) => g.state === 'pending' && g.sid === sessionId)) liveOrphansFlush();
         const bytes = new TextEncoder().encode(data);
         let binary = '';
         bytes.forEach(b => binary += String.fromCharCode(b));
@@ -12459,7 +12464,13 @@
       termStream = st.stream;
       termLive = true;
       termN = ++st.termN;
-      return { n: termN, direct: !!(rtcTerm && rtcTerm.readyState === 'open'), st };
+      // Right after a lost socket's pieces were sent again on the relay
+      // (liveOrphansFlush): this piece goes on the relay alone, behind them.
+      // The ones after it may go on the channel: the machine types a channel
+      // copy only when it is next, so none can pass this one.
+      const after = !!st.relayFirst;
+      st.relayFirst = false;
+      return { n: termN, direct: !after && !!(rtcTerm && rtcTerm.readyState === 'open'), st };
     }
     // The pieces sent lately (this stream's), so a channel that opens, or
     // reopens, can carry those the relay may still be holding: sent on it in
@@ -12493,18 +12504,23 @@
     }
     // A socket the page loses (dropped as dead, or closed under it) may have
     // taken pieces with it that never reached the machine. They are never let
-    // go unsaid (Harshal: typing is never lost; what cannot be delivered is
-    // shown). Its handshake's pieces are kept as orphans, and on the next
+    // go unsaid (typing is never lost; what cannot be delivered is shown). Its handshake's pieces are kept as orphans, and on the next
     // socket, once its handshake is done and before anything else is sent on
     // it, they are sent again sealed on the OLD stream with their old numbers
     // (ws.sendAs). The machine types a relay copy only past the last it typed
     // on that stream, so what arrived before is dropped and what did not is
     // typed, in order, before the new socket's own. Only to a machine that
-    // numbers input (it opened the direct terminal channel to this page:
-    // machineNumbers): an older one would type them twice. Otherwise, or for
-    // a run that begins at piece 1, they stay in typedLedger as undelivered,
-    // for the person to send or discard.
-    let machineNumbers = false;   // the machine has shown it types numbered input once
+    // numbers input: it opened the direct terminal channel on that very
+    // handshake (st.numbers; never a page-wide flag, which would hold for an
+    // older machine switched to later, and it would type them twice). And
+    // only to the same machine process: a process that restarted issues its
+    // streams from 1 again and has no count for the old one, so it would drop
+    // them unseen; there, as for a run that begins at piece 1, they stay in
+    // typedLedger as undelivered, for the person to send or discard.
+    // Sent again on the relay only, so the new stream's next piece goes on
+    // the relay alone too (st.relayFirst, termNumber): behind them in the
+    // relay's order, and the machine types a channel copy only when it is
+    // next, so nothing new is typed before them.
     let liveOrphans = [];         // [{ st, pieces, at, state: 'pending'|'resent'|'undelivered' }]
     const LIVE_RESEND_MARGIN_MS = 500;
     // restarted: the machine may be a new process (its count gone): nothing is
@@ -12532,9 +12548,10 @@
         const from = (g.st.inAt || 0) - LIVE_RESEND_MARGIN_MS;
         const again = g.pieces.filter((p) => p.at >= from);
         if (!again.length) { g.state = 'resent'; continue; }
-        if (!machineNumbers || again[0].n === 1) { g.state = 'undelivered'; continue; }
+        if (!g.st.numbers || again[0].n === 1 || !(sealState.stream > g.st.stream)) { g.state = 'undelivered'; continue; }
         for (const p of again) sock.sendAs(JSON.stringify({ type: 'data', data: p.data, seq: p.n }), g.st);
         g.state = 'resent';
+        sealState.relayFirst = true;
       }
       // Sent again: kept a while for the ledger, then let go.
       const old = Date.now() - 60000;
@@ -12570,6 +12587,13 @@
     function typedLedgerChanged() { try { document.dispatchEvent(new Event('reminal-typed-ledger')); } catch (_) {} try { updateHeldChip(); } catch (_) {} }
     // How many characters typedLedger holds as undelivered (0 before the
     // ledger exists: the chip asks as the page loads).
+    // Whether what typedLedger holds as undelivered has a Return in it.
+    function undeliveredHasReturn() {
+      try {
+        for (const g of liveOrphans) if (g.state === 'undelivered') for (const p of g.unconf) { try { if (/[\r\n]/.test(new TextDecoder().decode(base64ToU8(p.plain)))) return true; } catch (_) {} }
+      } catch (_) {}
+      return false;
+    }
     function undeliveredChars() {
       try {
         let n = 0;
@@ -12695,7 +12719,8 @@
         }
         if (ch.label === 'term') {
           rtcTerm = ch;
-          machineNumbers = true;
+          // This handshake's machine types numbered input (liveOrphansFlush).
+          if (sealState) sealState.numbers = true;
           ch.onmessage = (ev) => {
             termInAt = Date.now();
             try { onTermData(JSON.parse(typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data))); } catch (_) {}
