@@ -36,7 +36,11 @@
 //      clears when the echo comes; every key once;
 //   k  a normal link: no chip at all while typing; every key once;
 //   l  the only viewer, its relay socket down, its peer in its grace: output
-//      made meanwhile comes on the direct channel while the socket is down.
+//      made meanwhile comes on the direct channel while the socket is down;
+//   m  the machine's relay socket lost and made again by the same process (a
+//      laptop waking): keys not delivered are typed once, never put in the chip;
+//   n  a true restart while a tab waits for the tag, another tab acking on a
+//      stream number its old one had: its keys are said in the chip, not lost.
 // The page is reached through its own top-level names (sealState, termCaps,
 // rtcTerm, typedLedger), as mbb.mjs does.
 import { chromium, devices } from 'playwright';
@@ -347,6 +351,84 @@ async function caseL() {
   await ctx.close();
 }
 
+// m: as d, but the machine's process stays: only its relay socket is lost and
+// made again (inside.sh's /tmp/cut-m, a laptop waking), so the page gets
+// agent_online from the same process. Three keys not delivered (dropped on
+// both paths) must be typed once, after the offer's tag shows the same
+// process, and never put in the undelivered chip.
+async function caseM() {
+  const { ctx, page, ready } = await open();
+  const typeKeys = (s) => page.evaluate(async (s) => { for (const c of s) { window.__term.input(c, true); await new Promise((r) => setTimeout(r, 120)); } }, s);
+  await typeKeys('echo QM4\r');
+  await page.waitForTimeout(2000);
+  await page.evaluate(() => { window.__dropInner.add('data'); window.__dropTerm = true; });
+  await typeKeys('zm8');
+  await page.waitForTimeout(500);
+  const ep0 = await page.evaluate(() => termCaps.epoch); // the process tag before
+  execSync('touch /tmp/cut-m');
+  // Cut (proxy.mjs closes it at once) until the page hears the machine gone.
+  const offline = await page.waitForFunction(() => window.__td.log.some((x) => x.k === 'ws-in' && x.type === 'agent_offline'), null, { timeout: 30000 }).then(() => true, () => false);
+  await page.waitForTimeout(1000);
+  execSync('rm -f /tmp/cut-m');
+  await page.waitForFunction(() => window.__td.log.some((x) => x.k === 'ws-in' && x.type === 'agent_online'), null, { timeout: 40000 }).catch(() => {});
+  await page.evaluate(() => { window.__dropInner.clear(); window.__dropTerm = false; });
+  // Typed at once, while which process is there may not be known yet: held
+  // behind zm8 (the chip counts them), then typed after it: the line reads zm8k5.
+  await typeKeys('k5');
+  const chipMid = await page.evaluate(() => document.getElementById('held-chip').hidden ? '' : document.getElementById('held-chip-text').textContent);
+  await page.waitForTimeout(15000);
+  const r = await page.evaluate(() => {
+    const b = window.__term.buffer.active, rows = [];
+    for (let i = 0; i < b.length; i++) rows.push(b.getLine(i).translateToString(true).trimEnd());
+    return { printed: rows.filter((x) => x === 'QM4').length, zm8: rows.filter((x) => x.includes('zm8')).length, inOrder: rows.filter((x) => x.includes('zm8k5')).length, online: window.__td.log.some((x) => x.k === 'ws-in' && x.type === 'agent_online'), tail: rows.filter((x) => x).slice(-6), once: 1 };
+  });
+  const s = await state(page);
+  const ep1 = await page.evaluate(() => termCaps.epoch); // the process tag after: the same process
+  const ok = ready && offline && r.online && !!ep0 && ep1 === ep0 && r.printed === 1 && r.zm8 === 1 && r.inOrder === 1 && !s.chip && s.undelivered === 0;
+  report('m: machine relay socket lost, same process', ok, r, s, ` | QM4 ran ${r.printed}x (want 1), zm8 typed ${r.zm8}x (want 1), then k5 after it: ${r.inOrder === 1 ? "yes" : "NO"} | agent_offline seen: ${offline}, agent_online seen: ${r.online} | process tag ${ep0 ? 'kept: ' + (ep1 === ep0) : 'NOT KNOWN before'} | chip mid-wait ${chipMid ? '"' + chipMid + '"' : 'none'}`);
+  await ctx.close();
+}
+
+// n: a true restart while a tab waits for the offer's tag, another tab typing
+// into the new process within the wait. Tab B opens first and A second (A's
+// stream 2), B closes; A's three keys go nowhere (dropped on both paths); the
+// machine restarts with A's offers held back (A re-handshakes: stream 1 of the
+// new process), and a new tab types on stream 2 of the new process: its acks
+// (to every tab, the new process's tag) must not confirm A's old keys. They
+// are typed 0x and said in A's chip.
+async function caseN() {
+  const b = await open();
+  const a = await open();
+  await b.ctx.close();
+  const typeKeys = (p, s) => p.evaluate(async (s) => { for (const c of s) { window.__term.input(c, true); await new Promise((r) => setTimeout(r, 120)); } }, s);
+  await typeKeys(a.page, 'echo QN5\r');
+  await a.page.waitForTimeout(2000);
+  const oldStream = await a.page.evaluate(() => sealState && sealState.stream);
+  await a.page.evaluate(() => { window.__dropInner.add('data'); window.__dropTerm = true; });
+  await typeKeys(a.page, 'zn6');
+  await a.page.waitForTimeout(500);
+  await a.page.evaluate(() => { window.__dropInSet = new Set(['webrtc_offer']); window.__dropInUntil = Date.now() + 40000; });
+  try { execSync(`${BIN} restart ${SID}`, { stdio: 'ignore', timeout: 20000 }); } catch (_) {}
+  await a.page.waitForFunction(() => window.__td.log.some((x) => x.k === 'ws-in' && x.type === 'agent_online'), null, { timeout: 30000 }).catch(() => {});
+  const onlineAt = Date.now();
+  await a.page.evaluate(() => { window.__dropInner.clear(); window.__dropTerm = false; });
+  const c = await open();
+  const newStream = await c.page.evaluate(() => sealState && sealState.stream);
+  await typeKeys(c.page, 'abcdefghijklmnopq');
+  const typedIn = Date.now() - onlineAt; // within TERM_PROC_WAIT_MS, or the case proves nothing
+  await a.page.waitForTimeout(20000);
+  const r = await a.page.evaluate(() => {
+    const b = window.__term.buffer.active, rows = [];
+    for (let i = 0; i < b.length; i++) rows.push(b.getLine(i).translateToString(true).trimEnd());
+    return { zn6: rows.filter((x) => x.includes('zn6')).length, tail: rows.filter((x) => x).slice(-6), once: 1 };
+  });
+  const s = await state(a.page);
+  const ok = a.ready && typedIn < 15000 && oldStream === newStream && r.zn6 === 0 && /^3 characters may not have been delivered$/.test(s.chip);
+  report('n: true restart, another tab acks in the wait', ok, r, s, ` | A's old stream ${oldStream}, the new tab's ${newStream} (want equal) | the new tab typed ${typedIn} ms after agent_online (want < 15000) | zn6 typed ${r.zn6}x (want 0)`);
+  await c.ctx.close();
+  await a.ctx.close();
+}
+
 // j, k: the chip's "not shown yet" count. A page with no direct channel
 // (?p2p=0 for j: the relay alone carries the echo and the acks), typing a key
 // every 200 ms, the chip looked at every 250 ms.
@@ -394,5 +476,7 @@ if (only.includes('i')) await caseI();
 if (only.includes('j')) await chipCount(true);
 if (only.includes('k')) await chipCount(false);
 if (only.includes('l')) await caseL();
+if (only.includes('m')) await caseM();
+if (only.includes('n')) await caseN();
 await browser.close();
 process.exit(missed ? 1 : 0);
