@@ -441,6 +441,8 @@ var harnessLoginScreens = map[string][]loginRow{
 	), loginBottom(
 		`yourstoredauthenticationisinvalid\.pleaseloginagain`,
 		`yoursessioncouldnotberefreshed\.pleaseloginagain`,
+		// The same for a session that has ended.
+		`yoursessionhasended\.pleaseloginagain`,
 	)),
 	// pi with no model to run on (no provider logged in) says so on its own
 	// status line, the last on its screen: its context "0" and its model
