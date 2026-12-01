@@ -17,9 +17,14 @@ const cut = () => !!ctl && existsSync(ctl);
 const freezing = (at) => { if (!every) return false; const k = Math.floor((at - t0) / every); const s = t0 + k * every + every - dur; return at >= s && at < s + dur; };
 const t0 = Date.now();
 const frozenUntil = (at) => { if (!every) return at; const k = Math.floor((at - t0) / every); const s = t0 + k * every + every - dur; return at >= s && at < s + dur ? s + dur : at; };
+// Open connections, cut as soon as CTL appears (an idle one carries no data
+// to notice it by: a machine's relay socket between its pings).
+const live = new Set();
+if (ctl) setInterval(() => { if (cut()) for (const [x, y] of live) { x.destroy(); y.destroy(); } }, 200);
 net.createServer((a) => {
   if (cut()) { a.destroy(); return; }
   const b = net.connect(target, '127.0.0.1');
+  const pair = [a, b]; live.add(pair); a.on('close', () => live.delete(pair));
   a.setNoDelay(true); b.setNoDelay(true);
   const pipe = (from, to) => {
     const q = []; let running = false, ended = false, last = 0;
