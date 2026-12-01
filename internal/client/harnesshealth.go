@@ -528,7 +528,7 @@ var harnessLoginScreens = map[string][]loginRow{
 		// Remote Control's sign-in on this machine, expired or no longer
 		// trusted, by its code (after the session's name when it has one).
 		`(?:[^·:()"]{1,64}\()?(?:session_stale_relogin\)?:thesign-inonthismachinehasexpired|untrusted_device\)?:theservernolongeracceptsthismachine.?sdeviceproof)\.signinagainonthismachine,thenopenthesessionagain`,
-	), claudeNothingSent, claudeGatewaySignIn, claudeSignInRefused),
+	), claudeNothingSent, claudeGatewaySignIn),
 }
 
 // opencodeGitLabKeyMissing is the same from OpenCode's GitLab provider, which
@@ -993,6 +993,11 @@ func harnessProblemIn(tail, prog string) bool {
 		}
 		if harnessLoginRowIn(l, i, harnessLoginLines) {
 			return true // the CLI's own status, not the conversation
+		}
+		// No agent in front: one that exited on a sign-in left its last
+		// words above the shell's prompt.
+		if prog == "" && l.exitNoticeAt(i, claudeExitNotices) {
+			return true
 		}
 	}
 	return false

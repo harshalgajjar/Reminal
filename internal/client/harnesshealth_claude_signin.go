@@ -3,6 +3,11 @@
 
 package client
 
+import (
+	"strings"
+	"unicode"
+)
+
 // Claude Code's sign-in notices of several sentences, each read as a whole
 // paragraph (loginParagraphs): its words to the last, and nothing after.
 
@@ -22,17 +27,17 @@ var claudeNothingSent = loginParagraphs("●⎿", "nothingwassent:",
 	"nothingwassent:thissessionhasheldaconversationfromanorganizationwhosepolicydisablesusingitoutsidethatorganization\\.togoon,youcansignintothatorganizationwithnoapikeyortokensetinitsplace,orrestartclaudecode",
 )
 
-// claudeSignInRefused are Claude Code 2.1.333's notices, outside a turn, for
-// a sign-in to make again: its organization's settings not loaded because
-// the sign-in was refused, so the session did not start; a gateway (named
-// by its address) that did not accept a new sign-in, which it exits on; and
-// a conversation resumed away from the organization that keeps it to
-// itself. The mark it draws them with is not known, and the second is
-// printed as it exits, with none. The first's sibling, with no sign-in in
-// it ("Try again; if this persists, contact your admin."), is not one, nor
-// is the banner that turns Remote Control off for such a conversation: the
+// claudeExitNotices are what Claude Code 2.1.333 prints as it exits for a
+// sign-in to make again: its organization's settings not loaded because the
+// sign-in was refused, so the session did not start; a gateway (named by
+// its address) that did not accept a new sign-in; and a conversation
+// resumed away from the organization that keeps it to itself. Printed with
+// no mark, and the shell is in front after them: read only there, never
+// inside a turn (exitNoticeAt). The first's sibling, with no sign-in in it
+// ("Try again; if this persists, contact your admin."), is not one, nor is
+// the banner that turns Remote Control off for such a conversation: the
 // session goes on.
-var claudeSignInRefused = loginAll(
+var claudeExitNotices = loginAll(
 	loginParagraphs("", "claudecodecouldn",
 		"claudecodecouldn.?tloadyourorganization.?ssettingsbecauseyoursign-inwasrefused,sothissessiondidn.?tstart\\.signinagain,oraskanadminofyourorganization",
 	),
@@ -43,6 +48,57 @@ var claudeSignInRefused = loginAll(
 		"thisconversationisfromanorganizationwhosepolicydisablesusingitoutsidethatorganization\\.toresumeit,youcansignintothatorganizationwithnoapikeyortokensetinitsplace,orstartanewconversation",
 	),
 )
+
+// exitNoticeAt reports whether row i starts one of rs, a CLI's last words
+// before it exited: a row with no mark before its words, not under an
+// answer's or a notice's mark (the rows above it, up to a blank row, a row
+// with no words or a prompt's row: the command that started the CLI), and
+// its rows together the notice's words, whole. The rows under it may go on
+// with the shell's prompt, which has words of its own ("me@box:~$"), so the
+// notice ends where one of its rows ends; a sentence that goes on after its
+// words on the same row is not it.
+func (l loginLines) exitNoticeAt(i int, rs []loginRow) bool {
+	lead, core, ok := l.core(i)
+	if !ok || lead != "" {
+		return false
+	}
+	var starts []loginRow
+	for _, r := range rs {
+		if strings.HasPrefix(core, r.para) {
+			starts = append(starts, r)
+		}
+	}
+	if len(starts) == 0 {
+		return false
+	}
+	for j := i - 1; j >= 0; j-- {
+		flat := l.rows[j]
+		at := strings.IndexFunc(flat, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
+		if at < 0 || strings.ContainsAny(flat[:at], limitPromptGlyphs) {
+			break
+		}
+		if strings.ContainsAny(flat[:at], limitAnswerGlyphs+"⏺•✦") {
+			return false
+		}
+	}
+	para := core
+	for j := i + 1; len(para) <= loginParagraphMax; j++ {
+		for _, r := range starts {
+			if r.re.MatchString(para) {
+				return true
+			}
+		}
+		if j >= len(l.rows) {
+			break
+		}
+		next := l.rows[j]
+		if strings.IndexFunc(next, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) < 0 {
+			break
+		}
+		para += next
+	}
+	return false
+}
 
 // claudeGatewaySignIn are Claude Code's notices (2.1.330 on) for a sign-in
 // to an organization's gateway, or an organization's own sign-in, that the
