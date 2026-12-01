@@ -100,7 +100,7 @@ async function chip() {
   await page.evaluate(() => window.__term.input('\r', true));
   await page.waitForTimeout(1200);
   const after = await page.evaluate(() => { const b = window.__term.buffer.active; const rows = []; for (let i = 0; i < b.length; i++) rows.push(b.getLine(i).translateToString(true).trim()); return { tail: rows.filter((x) => x).slice(-4), sent: window.__td ? window.__td.log.filter((x) => x.k === 'ws-out' && /data/.test((x.type || '') + (x.inner || ''))).length : -1, printed: rows.filter((x) => x === 'zq9').length, hidden: document.getElementById('held-chip').hidden, left: typedLedger().undelivered.length }; });
-  const ok = !shown.hidden && shown.send && /^3 characters (typed may not have reached the session|not delivered)$/.test(shown.text) && !shown.text.includes('zq9') && after.printed === 1 && after.hidden && after.left === 0;
+  const ok = !shown.hidden && shown.send && /^3 characters (typed may not have reached the session|not delivered|may not have been delivered)$/.test(shown.text) && !shown.text.includes('zq9') && after.printed === 1 && after.hidden && after.left === 0;
   console.log(`${label} | undelivered chip | chip ${shown.hidden ? 'hidden' : 'shown'}: "${shown.text}", Send ${shown.send ? 'shown' : 'hidden'} | after Send: typed ${after.printed}x (want 1), chip ${after.hidden ? 'gone' : 'still shown'}, ledger ${after.left} left | ${ok ? 'OK' : 'FAIL'}`);
   if (!ok) missed++;
   if (!ok) console.log('     screen: ' + JSON.stringify(after.tail));
@@ -173,7 +173,7 @@ async function orphans(kind) {
   if (kind === 'order') {
     const r = await page.evaluate(async () => {
       const fake = Object.assign({}, sealState, { stream: 0, outCtr: 0, inLast: 0, numbers: true, termCh: rtcTerm, termSent: [] });
-      liveOrphans.push({ st: fake, sid: sessionId, pieces: [{ n: 5, at: Date.now(), data: '', plain: '' }], unconf: [], at: Date.now(), state: 'pending' });
+      liveOrphans.push({ st: fake, sid: sessionId, pieces: [{ n: 5, at: Date.now(), data: '', plain: '' }], unconf: [], at: 0, state: 'pending' });
       liveOrphansFlush();
       const flagged = !!sealState.relayFirst, mark = window.__td.log.length;
       sendInput('o'); await new Promise((r) => setTimeout(r, 400));
@@ -198,12 +198,14 @@ async function orphans(kind) {
       const closedChannel = mk({ stream: 0, inLast: 0, numbers: true, termCh: { __closed: true, readyState: 'closed' } });
       // The same channel, but a stream number not past its own: refused too.
       const otherProcess = mk({ stream: sealState.stream, inLast: 0, numbers: true, termCh: rtcTerm });
-      liveOrphans.push(notProven, noChannel, closedChannel, otherProcess);
+      // The channel open, but nothing came on it since the loss: no proof of life.
+      const silent = mk({ stream: 0, inLast: 0, numbers: true, termCh: rtcTerm }); silent.at = Date.now() + 60000;
+      liveOrphans.push(notProven, noChannel, closedChannel, otherProcess, silent);
       liveOrphansFlush();
-      return { notProven: notProven.state, noChannel: noChannel.state, closedChannel: closedChannel.state, otherProcess: otherProcess.state, chip: document.getElementById('held-chip-text').textContent };
+      return { notProven: notProven.state, noChannel: noChannel.state, closedChannel: closedChannel.state, otherProcess: otherProcess.state, silent: silent.state, chip: document.getElementById('held-chip-text').textContent };
     });
-    ok = [r.notProven, r.noChannel, r.closedChannel, r.otherProcess].every((s) => s === 'undelivered') && /^8 characters (typed may not|not delivered)/.test(r.chip);
-    line = `never showed numbering: ${r.notProven} | no channel: ${r.noChannel} | its channel closed: ${r.closedChannel} | stream not past its own: ${r.otherProcess} | chip "${r.chip}"`;
+    ok = [r.notProven, r.noChannel, r.closedChannel, r.otherProcess, r.silent].every((s) => s === 'undelivered') && /^10 characters (typed may not|not delivered|may not have been delivered)/.test(r.chip);
+    line = `never showed numbering: ${r.notProven} | no channel: ${r.noChannel} | its channel closed: ${r.closedChannel} | stream not past its own: ${r.otherProcess} | nothing on the channel since the loss: ${r.silent} | chip "${r.chip}"`;
   }
   if (!ok) missed++;
   console.log(`${label} | orphans: ${kind} | ${line} | ${ok ? 'OK' : 'FAIL'}`);
@@ -246,7 +248,7 @@ async function twoViewers() {
   const a = await A.page.evaluate(() => ({ chip: document.getElementById('held-chip').hidden ? '' : document.getElementById('held-chip-text').textContent }));
   const b = await rows(B.page);
   const aq = b.filter((x) => x === 'AQ7').length, bq = b.filter((x) => x === 'BQ2').length;
-  const ok = aq === 0 && bq === 1 && /not delivered|may not have reached/.test(a.chip);
+  const ok = aq === 0 && bq === 1 && /delivered|may not have reached/.test(a.chip);
   if (!ok) missed++;
   console.log(`${label} | twoviewers | A's lost line typed by itself: ${aq}x (want 0) | A's chip: "${a.chip}" | B's next line printed ${bq}x (want 1) | ${ok ? 'OK' : 'FAIL'}`);
   if (!ok) console.log('     B screen: ' + JSON.stringify(b.filter((x) => x).slice(-6)));

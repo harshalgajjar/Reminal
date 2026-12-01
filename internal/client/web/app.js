@@ -8980,7 +8980,7 @@
       const lost = k ? 0 : undeliveredChars();
       // A Return in it is said: sent, it would run what is on the line.
       const withReturn = lost && undeliveredHasReturn() ? ', including a Return,' : '';
-      const text = !k ? (lost ? heldChars(lost) + withReturn + ' not delivered' : heldOverflow ? 'A paste too large to hold was not sent' : '') : late
+      const text = !k ? (lost ? heldChars(lost) + withReturn + ' may not have been delivered' : heldOverflow ? 'A paste too large to hold was not sent' : '') : late
         ? heldChars(k) + ' typed while it was not connected: kept, to send or discard once it connects'
         : heldChars(k) + (wakeSlow() ? ' typed, held: it is taking long to wake' : wakeGate ? ' typed, waiting for it to wake' : inputLive() ? ' typed, not sent yet' : ' typed, waiting for it to connect') + (heldOverflow ? ' (some too many to hold will not be sent)' : '');
       document.getElementById('held-chip-text').textContent = text;
@@ -12545,12 +12545,17 @@
     // is no proof: after a restart another tab may hold st's old number, and
     // the pieces would be typed into its count. The number and the frame
     // counter are kept as further refusals only.
-    function liveSameProcess(st) {
+    function liveSameProcess(g) {
+      const st = g && g.st;
       const ch = st && st.termCh;
       if (!ch || ch.__closed || ch !== rtcTerm || ch.readyState !== 'open') return false;
       // Connected, not merely not yet given up: a channel whose machine went
       // away without closing it still reads open for a while.
       if (!rtcPc || rtcPc.connectionState !== 'connected') return false;
+      // And alive since: something came on that channel after the socket was
+      // lost (a process that is gone sends nothing). Nothing yet: not proven,
+      // and the group is shown as undelivered rather than kept waiting.
+      if (!(termInAt > g.at)) return false;
       return sealState.stream > st.stream && (sealState.agentAt || 0) >= (st.inLast || 0);
     }
     function liveOrphansFlush() {
@@ -12567,7 +12572,7 @@
         const from = (g.st.inAt || 0) - LIVE_RESEND_MARGIN_MS;
         const again = g.pieces.filter((p) => p.at >= from);
         if (!again.length) { g.state = 'resent'; continue; }
-        if (!g.st.numbers || again[0].n === 1 || !liveSameProcess(g.st)) { g.state = 'undelivered'; continue; }
+        if (!g.st.numbers || again[0].n === 1 || !liveSameProcess(g)) { g.state = 'undelivered'; continue; }
         for (const p of again) sock.sendAs(JSON.stringify({ type: 'data', data: p.data, seq: p.n }), g.st);
         g.state = 'resent';
         sealState.relayFirst = true;
