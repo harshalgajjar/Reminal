@@ -122,6 +122,9 @@ jobs:
       - name: No chip while typing on a normal link
         if: always()
         run: SCRIPT=stage2.mjs CASES=k scripts/typing-stall-test/run.sh
+      - name: Output on the direct channel while the only viewer's socket is down
+        if: always()
+        run: SCRIPT=stage2.mjs CASES=l scripts/typing-stall-test/run.sh
 
   # Releases build one platform per job, so a break on a platform this machine
   # is not gets found at tag time, when the fix costs a re-tag. Compile them all

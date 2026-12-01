@@ -3676,6 +3676,13 @@ func (a *Agent) runReader(conn *websocket.Conn, cursorCh chan uint64) error {
 				}
 			}
 		case protocol.TypeClosed:
+			// The count this close drops from, read first: the last viewer's
+			// branch below forgets the sizes and the count with them
+			// (resetViewerSize), and read after it, it was always 0, so the
+			// only viewer leaving never gave its direct channel a grace.
+			a.viewerSizeMu.Lock()
+			closedFrom := a.viewerCount
+			a.viewerSizeMu.Unlock()
 			if msg.Count > 0 {
 				agentNotify("  [%s] Viewer disconnected (%d still active)\n",
 					time.Now().Format("15:04:05"), msg.Count)
@@ -3715,7 +3722,7 @@ func (a *Agent) runReader(conn *websocket.Conn, cursorCh chan uint64) error {
 				a.forgetViewerCaps()
 			}
 			a.viewerSizeMu.Lock()
-			prevCount := a.viewerCount
+			prevCount := closedFrom
 			a.viewerCount = msg.Count
 			// Someone left and we cannot tell which id was theirs (the
 			// relay only sends a count). Drop every stored wrap and
@@ -3781,6 +3788,20 @@ func (a *Agent) runSender(conn *websocket.Conn, cursorCh <-chan uint64, stop <-c
 			case c := <-cursorCh:
 				cursor = c
 				sending = true
+			case <-notify:
+				// Parked, new output: a peer's grace may have begun after
+				// it parked (the count drops before the grace starts), and
+				// its channel is owed this output (below). Otherwise it stays
+				// parked: going on without a resume, it sent from cursor 0
+				// what no viewer asked for (a snapshot before a joiner was
+				// noted, TestAPacedSnapshot...). Taking the notify here loses
+				// nothing: it is one signal for any number of appends (a
+				// channel of one, sent to without blocking, read only here),
+				// and the resume that ends the park sends from its cursor on.
+				if local || a.peersInGrace() == 0 {
+					continue
+				}
+				sending = true
 			}
 		}
 
@@ -3795,6 +3816,29 @@ func (a *Agent) runSender(conn *websocket.Conn, cursorCh <-chan uint64, stop <-c
 		// whether or not any RELAY viewer is watching. Only the relay path parks
 		// on a zero viewer count.
 		if !local && a.currentViewerCount() == 0 {
+			// Unless a viewer's direct channel is in its grace: its viewer
+			// may be there with its relay socket down (a phone), and the
+			// channel is then all that carries its terminal
+			// (sentTermOutput). The output goes on the channel only; the
+			// relay, with no one to forward it to, gets nothing. Its viewer
+			// back on the relay resumes from its own cursor as on any
+			// reattach.
+			if a.peersInGrace() > 0 {
+				for _, e := range a.buf.From(cursor) {
+					a.sendTerm(e.Seq, e.Data)
+					cursor = e.Seq + 1
+				}
+				select {
+				case <-stop:
+					return nil
+				case c := <-cursorCh:
+					cursor = c
+				case <-notify:
+				case <-acked:
+				case <-time.After(time.Second): // its grace over: park as below
+				}
+				continue
+			}
 			a.dropSnapshotXfers()
 			sending = false
 			continue

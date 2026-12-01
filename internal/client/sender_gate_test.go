@@ -103,6 +103,22 @@ func (h *senderHarness) expectSilence(t *testing.T) {
 	}
 }
 
+// A parked sender woken by new output, with no peer in its grace, stays
+// parked until a resume: it never sends from a cursor no viewer gave it (it
+// once went on, sending a snapshot before a paced joiner was noted).
+func TestParkedSenderWaitsForAResumeWhatEverIsRecorded(t *testing.T) {
+	h := startSenderHarness(t, false)
+	h.setViewers(1)
+	h.a.buf.Append("before-resume")
+	h.expectSilence(t)
+	h.a.buf.Append("still-before")
+	h.expectSilence(t)
+
+	// The resume: from its cursor, in order.
+	h.cursorCh <- 0
+	h.expect(t, "before-resume", "still-before")
+}
+
 // TestSenderParksWithoutViewers pins the Durable-Object cost fix: terminal
 // output must not cross the relay while no viewer is attached — every message
 // the DO receives is a billable request, and it would forward them to no one.
