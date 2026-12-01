@@ -77,6 +77,9 @@ type streamUse struct {
 	// with the stream, so it outlives any forgetting of input counts
 	// (termOrder): a stream that typed on its own count is never linked.
 	typed bool
+	// wantAck: its viewer asked for acknowledgements of its typed input on
+	// the relay (TypeTermAck). Kept with the stream, never cleared for room.
+	wantAck bool
 }
 
 // noteStreamViewer records the tab tag a sealed message on stream carried,

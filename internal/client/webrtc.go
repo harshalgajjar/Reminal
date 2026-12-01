@@ -441,6 +441,13 @@ type rtcSDPMsg struct {
 	// viewer links its new stream only to a machine that says so: one that
 	// does not drops the unknown sealed type unheard.
 	TermLink bool `json:"termLink,omitempty"`
+	// TermAck, on the offer: this machine acknowledges typed input (term_ack)
+	// when asked. Said on its own, not read from TermLink, so a build that
+	// ever has one without the other is told apart.
+	TermAck bool `json:"termAck,omitempty"`
+	// TermEpoch, on the offer: this process's tag (termEpoch), the same one
+	// its acknowledgements and link answers carry.
+	TermEpoch string `json:"termEpoch,omitempty"`
 }
 type rtcICEMsg struct {
 	Peer      string  `json:"peer"`
@@ -606,7 +613,7 @@ func (a *Agent) handleWebRTCHello(conn *websocket.Conn, encData string, stream u
 		}
 	})
 
-	a.sendWindowMsg(conn, protocol.TypeWebRTCOffer, rtcSDPMsg{Peer: hello.Peer, SDP: offer.SDP, ICE: viewerICE, TermLink: true})
+	a.sendWindowMsg(conn, protocol.TypeWebRTCOffer, rtcSDPMsg{Peer: hello.Peer, SDP: offer.SDP, ICE: viewerICE, TermLink: true, TermAck: true, TermEpoch: termEpoch})
 }
 
 // handleWebRTCAnswer applies the viewer's answer to the matching connection and

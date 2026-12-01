@@ -3466,7 +3466,7 @@ func (a *Agent) runReader(conn *websocket.Conn, cursorCh chan uint64) error {
 			a.linkTermInput(conn, msg.Stream, msg.Data)
 		case protocol.TypeTermAck:
 			// A viewer that takes acknowledgements of its input asks for them.
-			a.wantTermAcks(msg.Stream)
+			a.wantTermAcks(conn, msg.Stream)
 		case protocol.TypeData:
 			// Numbered by its viewer: it is on the direct channel too, and
 			// whichever copy comes first is typed (termchannel.go).

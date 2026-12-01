@@ -313,12 +313,17 @@ func TestTerminalInputAcksAreOwedOnlyToViewersThatAsk(t *testing.T) {
 	if owed() != 0 {
 		t.Fatal("a relay copy from a viewer that did not ask was owed an ack")
 	}
-	a.wantTermAcks(4000) // a stream no handshake issued
+	a.wantTermAcks(conn, 4000) // a stream no handshake issued
 	a.noteTermAck(relay, 4000)
 	if owed() != 0 {
 		t.Fatal("a stream no handshake issued was acknowledged")
 	}
-	a.wantTermAcks(s)
+	// Asking is answered at once (how a viewer knows its requests reach this
+	// agent through the relay), and many copies meanwhile owe one ack.
+	a.wantTermAcks(conn, s)
+	if owed() != 1 {
+		t.Fatal("a viewer's request for acks was not answered at once")
+	}
 	for i := 0; i < 3; i++ {
 		a.noteTermAck(relay, s)
 	}
