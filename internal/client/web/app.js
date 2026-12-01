@@ -6187,6 +6187,9 @@
         a2v: await frameKeyFrom(sessionKeyRaw, 'reminal-frame-v1 agent-to-viewer'),
         v2a: await frameKeyFrom(sessionKeyRaw, 'reminal-frame-v1 viewer-to-agent'),
         stream: dv.getUint32(0), inLast: Number(dv.getBigUint64(4)), outCtr: 0,
+        // The agent's frame counter when it issued this handshake: a process
+        // that restarted counts from 0 again (liveOrphansFlush).
+        agentAt: Number(dv.getBigUint64(4)),
       };
     }
     // makeSealer seals and opens frames for one socket's handshake state
@@ -8977,7 +8980,7 @@
       const lost = k ? 0 : undeliveredChars();
       // A Return in it is said: sent, it would run what is on the line.
       const withReturn = lost && undeliveredHasReturn() ? ', including a Return,' : '';
-      const text = !k ? (lost ? heldChars(lost) + withReturn + ' typed may not have reached the session' : heldOverflow ? 'A paste too large to hold was not sent' : '') : late
+      const text = !k ? (lost ? heldChars(lost) + withReturn + ' not delivered' : heldOverflow ? 'A paste too large to hold was not sent' : '') : late
         ? heldChars(k) + ' typed while it was not connected: kept, to send or discard once it connects'
         : heldChars(k) + (wakeSlow() ? ' typed, held: it is taking long to wake' : wakeGate ? ' typed, waiting for it to wake' : inputLive() ? ' typed, not sent yet' : ' typed, waiting for it to connect') + (heldOverflow ? ' (some too many to hold will not be sent)' : '');
       document.getElementById('held-chip-text').textContent = text;
@@ -12504,7 +12507,8 @@
     }
     // A socket the page loses (dropped as dead, or closed under it) may have
     // taken pieces with it that never reached the machine. They are never let
-    // go unsaid (typing is never lost; what cannot be delivered is shown). Its handshake's pieces are kept as orphans, and on the next
+    // go unsaid (typing is never lost; what cannot be delivered is shown).
+    // Its handshake's pieces are kept as orphans, and on the next
     // socket, once its handshake is done and before anything else is sent on
     // it, they are sent again sealed on the OLD stream with their old numbers
     // (ws.sendAs). The machine types a relay copy only past the last it typed
@@ -12513,10 +12517,10 @@
     // numbers input: it opened the direct terminal channel on that very
     // handshake (st.numbers; never a page-wide flag, which would hold for an
     // older machine switched to later, and it would type them twice). And
-    // only to the same machine process: a process that restarted issues its
-    // streams from 1 again and has no count for the old one, so it would drop
-    // them unseen; there, as for a run that begins at piece 1, they stay in
-    // typedLedger as undelivered, for the person to send or discard.
+    // only with proof it is the same machine process (liveSameProcess: its
+    // direct channel never closed). Otherwise, as for a run that begins at
+    // piece 1, they stay in typedLedger as undelivered, for the person to
+    // send or discard. With ?p2p=0 there is no such proof: never sent again.
     // Sent again on the relay only, so the new stream's next piece goes on
     // the relay alone too (st.relayFirst, termNumber): behind them in the
     // relay's order, and the machine types a channel copy only when it is
@@ -12534,6 +12538,21 @@
       liveOrphans.push({ st, sid: sessionId, pieces, unconf: pieces.filter((p) => p.at >= (st.inAt || 0)), at: Date.now(), state: restarted ? 'undelivered' : 'pending' });
       typedLedgerChanged();
     }
+    // liveSameProcess: proof that the machine the new handshake reached is the
+    // very process st's pieces went to: the direct terminal channel opened
+    // under st is still this page's, open, never closed in between (a peer
+    // connection does not outlive its process). A stream number past st's
+    // is no proof: after a restart another tab may hold st's old number, and
+    // the pieces would be typed into its count. The number and the frame
+    // counter are kept as further refusals only.
+    function liveSameProcess(st) {
+      const ch = st && st.termCh;
+      if (!ch || ch.__closed || ch !== rtcTerm || ch.readyState !== 'open') return false;
+      // Connected, not merely not yet given up: a channel whose machine went
+      // away without closing it still reads open for a while.
+      if (!rtcPc || rtcPc.connectionState !== 'connected') return false;
+      return sealState.stream > st.stream && (sealState.agentAt || 0) >= (st.inLast || 0);
+    }
     function liveOrphansFlush() {
       const sock = ws;
       if (!sock || !sock.sendAs || !sealState) return;
@@ -12548,7 +12567,7 @@
         const from = (g.st.inAt || 0) - LIVE_RESEND_MARGIN_MS;
         const again = g.pieces.filter((p) => p.at >= from);
         if (!again.length) { g.state = 'resent'; continue; }
-        if (!g.st.numbers || again[0].n === 1 || !(sealState.stream > g.st.stream)) { g.state = 'undelivered'; continue; }
+        if (!g.st.numbers || again[0].n === 1 || !liveSameProcess(g.st)) { g.state = 'undelivered'; continue; }
         for (const p of again) sock.sendAs(JSON.stringify({ type: 'data', data: p.data, seq: p.n }), g.st);
         g.state = 'resent';
         sealState.relayFirst = true;
@@ -12719,8 +12738,10 @@
         }
         if (ch.label === 'term') {
           rtcTerm = ch;
-          // This handshake's machine types numbered input (liveOrphansFlush).
-          if (sealState) sealState.numbers = true;
+          // This handshake's machine types numbered input, and this is its
+          // channel (liveOrphansFlush: the only proof it is still the same
+          // machine process, as long as it stays open).
+          if (sealState) { sealState.numbers = true; sealState.termCh = ch; }
           ch.onmessage = (ev) => {
             termInAt = Date.now();
             try { onTermData(JSON.parse(typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data))); } catch (_) {}
@@ -12728,7 +12749,7 @@
           // Open: the pieces the relay may still hold go on it too (termResend).
           ch.onopen = () => { if (DEBUG) dbg('rtc term channel open'); termResend(); };
           if (ch.readyState === 'open') termResend();
-          ch.onclose = () => { if (rtcTerm === ch) { rtcTerm = null; termLive = false; } };
+          ch.onclose = () => { ch.__closed = true; if (rtcTerm === ch) { rtcTerm = null; termLive = false; } };
           return;
         }
         rtcDc = ch;

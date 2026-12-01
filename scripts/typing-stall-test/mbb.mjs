@@ -52,7 +52,7 @@ async function run(name, query, flap, replace) {
     look();
     const s = screen();
     const rows = []; { const b = t.buffer.active; for (let y = 0; y < b.length; y++) { const l = b.getLine(y); if (l) rows.push(l.translateToString(true)); } }
-    return { lat: sent.map((x, i) => (seen[i] == null ? null : seen[i] - x)), flaps, once: s.split(TEXT).length - 1, tail: rows.filter((x) => x.trim()).slice(-8) };
+    return { lat: sent.map((x, i) => (seen[i] == null ? null : seen[i] - x)), flaps, once: s.split(TEXT).length - 1, screen: s, tail: rows.filter((x) => x.trim()).slice(-8) };
   }, { TEXT, flap });
   const td = await page.evaluate((n) => { const L = window.__td.log; const closes = L.filter((x) => x.k === 'ws-close'); return { wsNew: L.filter((x) => x.k === 'ws-new').length - n, closes: closes.map((x) => x.code).join(','), termOpens: L.filter((x) => x.k === 'dc-open' && x.label === 'term').length }; }, wsBefore);
   const ok = r.lat.filter((x) => x != null).sort((a, b) => a - b);
@@ -62,6 +62,16 @@ async function run(name, query, flap, replace) {
   // The bars: every key once and in order, always; with the direct channel
   // healthy, no key over 1 s and no socket opened anew.
   const over = r.lat.filter((x) => x == null || x > 1000).length;
+  // A socket that died holding keys: they are on screen once and in order
+  // (sent again on the same machine process), or the ones missing are
+  // exactly what the chip holds as undelivered, nothing typed twice.
+  let kept = '';
+  if (replace && r.once !== 1) {
+    const u = await page.evaluate(() => { try { return { text: typedLedger().undelivered.map((p) => p.text).join(''), chip: !document.getElementById('held-chip').hidden }; } catch (_) { return { text: '', chip: false }; } });
+    const rest = u.text && TEXT.includes(u.text) ? TEXT.replace(u.text, '') : null;
+    if (rest && u.chip && r.screen.split(rest).length - 1 === 1) { r.once = 1; kept = ` | ${u.text.length} keys not delivered, held in the chip (the rest once, in order)`; }
+  }
+  if (kept) console.log('     ' + kept.slice(3));
   if (r.once !== 1 || (!query && !flap && !replace && (over || td.wsNew))) missed++;
   if (r.once !== 1 && replace) console.log('     orphans: ' + JSON.stringify(await page.evaluate(() => { try { return { machineNumbers, groups: liveOrphans.map((g) => ({ state: g.state, n: g.pieces.map((p) => p.n).join(','), inAt: g.st.inAt, at: g.pieces.map((p) => p.at - (g.st.inAt || 0)).join(',') })) }; } catch (e) { return String(e); } })));
   await ctx.close();
@@ -90,7 +100,7 @@ async function chip() {
   await page.evaluate(() => window.__term.input('\r', true));
   await page.waitForTimeout(1200);
   const after = await page.evaluate(() => { const b = window.__term.buffer.active; const rows = []; for (let i = 0; i < b.length; i++) rows.push(b.getLine(i).translateToString(true).trim()); return { tail: rows.filter((x) => x).slice(-4), sent: window.__td ? window.__td.log.filter((x) => x.k === 'ws-out' && /data/.test((x.type || '') + (x.inner || ''))).length : -1, printed: rows.filter((x) => x === 'zq9').length, hidden: document.getElementById('held-chip').hidden, left: typedLedger().undelivered.length }; });
-  const ok = !shown.hidden && shown.send && /^3 characters typed may not have reached the session$/.test(shown.text) && !shown.text.includes('zq9') && after.printed === 1 && after.hidden && after.left === 0;
+  const ok = !shown.hidden && shown.send && /^3 characters (typed may not have reached the session|not delivered)$/.test(shown.text) && !shown.text.includes('zq9') && after.printed === 1 && after.hidden && after.left === 0;
   console.log(`${label} | undelivered chip | chip ${shown.hidden ? 'hidden' : 'shown'}: "${shown.text}", Send ${shown.send ? 'shown' : 'hidden'} | after Send: typed ${after.printed}x (want 1), chip ${after.hidden ? 'gone' : 'still shown'}, ledger ${after.left} left | ${ok ? 'OK' : 'FAIL'}`);
   if (!ok) missed++;
   if (!ok) console.log('     screen: ' + JSON.stringify(after.tail));
@@ -162,7 +172,7 @@ async function orphans(kind) {
   let ok = false, line = '';
   if (kind === 'order') {
     const r = await page.evaluate(async () => {
-      const fake = Object.assign({}, sealState, { stream: 0, outCtr: 0, numbers: true, termSent: [] });
+      const fake = Object.assign({}, sealState, { stream: 0, outCtr: 0, inLast: 0, numbers: true, termCh: rtcTerm, termSent: [] });
       liveOrphans.push({ st: fake, sid: sessionId, pieces: [{ n: 5, at: Date.now(), data: '', plain: '' }], unconf: [], at: Date.now(), state: 'pending' });
       liveOrphansFlush();
       const flagged = !!sealState.relayFirst, mark = window.__td.log.length;
@@ -181,17 +191,66 @@ async function orphans(kind) {
   } else {
     const r = await page.evaluate(() => {
       const mk = (over) => ({ st: Object.assign({}, sealState, over), sid: sessionId, pieces: [{ n: 5, at: Date.now(), data: '', plain: btoa('zz') }], unconf: [{ n: 5, at: Date.now(), plain: btoa('zz') }], at: Date.now(), state: 'pending' });
-      const notProven = mk({ stream: 0, numbers: false }), otherProcess = mk({ stream: sealState.stream, numbers: true });
-      liveOrphans.push(notProven, otherProcess);
+      const notProven = mk({ stream: 0, inLast: 0, numbers: false, termCh: rtcTerm });
+      // No direct channel under it (?p2p=0, or it never opened): no proof.
+      const noChannel = mk({ stream: 0, inLast: 0, numbers: true, termCh: null });
+      // Its channel closed since: the process may have restarted.
+      const closedChannel = mk({ stream: 0, inLast: 0, numbers: true, termCh: { __closed: true, readyState: 'closed' } });
+      // The same channel, but a stream number not past its own: refused too.
+      const otherProcess = mk({ stream: sealState.stream, inLast: 0, numbers: true, termCh: rtcTerm });
+      liveOrphans.push(notProven, noChannel, closedChannel, otherProcess);
       liveOrphansFlush();
-      return { notProven: notProven.state, otherProcess: otherProcess.state, chip: document.getElementById('held-chip-text').textContent };
+      return { notProven: notProven.state, noChannel: noChannel.state, closedChannel: closedChannel.state, otherProcess: otherProcess.state, chip: document.getElementById('held-chip-text').textContent };
     });
-    ok = r.notProven === 'undelivered' && r.otherProcess === 'undelivered' && /^4 characters typed may not/.test(r.chip);
-    line = `handshake that never showed numbering: ${r.notProven} | same or lower stream (another process): ${r.otherProcess} | chip "${r.chip}"`;
+    ok = [r.notProven, r.noChannel, r.closedChannel, r.otherProcess].every((s) => s === 'undelivered') && /^8 characters (typed may not|not delivered)/.test(r.chip);
+    line = `never showed numbering: ${r.notProven} | no channel: ${r.noChannel} | its channel closed: ${r.closedChannel} | stream not past its own: ${r.otherProcess} | chip "${r.chip}"`;
   }
   if (!ok) missed++;
   console.log(`${label} | orphans: ${kind} | ${line} | ${ok ? 'OK' : 'FAIL'}`);
   await ctx.close();
+}
+// twoviewers: two tabs on one session (a phone and a laptop). Tab A's socket
+// dies holding a whole line (its direct channel blocked too), the machine
+// restarts, tab B reconnects first and A after it. Nothing of A's is typed
+// by itself (it would land in B's count on a stream number A once had): A's
+// chip holds it; and B's typing goes on intact.
+async function twoViewers() {
+  const { writeFileSync, rmSync } = await import('node:fs');
+  const open = async (u) => {
+    const ctx = await browser.newContext({ ...devices['Pixel 7'] });
+    const page = await ctx.newPage();
+    await page.goto(u);
+    await page.waitForFunction(() => window.__term && window.__term.buffer.active.getLine(0).translateToString(true).trim(), null, { timeout: 60000 });
+    await page.getByText('Skip', { exact: true }).click({ timeout: 2000 }).catch(() => {});
+    await page.waitForFunction(() => { try { return rtcTerm && rtcTerm.readyState === 'open'; } catch (_) { return false; } }, null, { timeout: 20000 }).catch(() => {});
+    return { ctx, page };
+  };
+  const keys = (p, s) => p.evaluate(async (s) => { for (const c of s) { window.__term.input(c, true); await new Promise((r) => setTimeout(r, 30)); } }, s);
+  const rows = (p) => p.evaluate(() => { const b = window.__term.buffer.active; const r = []; for (let i = 0; i < b.length; i++) r.push(b.getLine(i).translateToString(true).trim()); return r; });
+  const A = await open(process.env.URL_A), B = await open(url);
+  await B.page.waitForTimeout(2000);
+  await keys(B.page, '\x15');
+  // A's socket dies holding a line: its channel sends blocked, its relay leg cut.
+  await A.page.evaluate(() => { RTCDataChannel.prototype.send = function () {}; });
+  writeFileSync('/tmp/cut-a', '');
+  await keys(A.page, 'echo AQ7\r');
+  await A.page.waitForTimeout(1500);
+  // The machine restarts (from B); B reconnects first.
+  await keys(B.page, process.env.BIN + ' restart\r');
+  await B.page.waitForTimeout(12000);
+  // Then A's leg comes back, and A reconnects after B.
+  rmSync('/tmp/cut-a', { force: true });
+  await A.page.waitForTimeout(12000);
+  await keys(B.page, '\x15echo BQ2\r');
+  await B.page.waitForTimeout(2500);
+  const a = await A.page.evaluate(() => ({ chip: document.getElementById('held-chip').hidden ? '' : document.getElementById('held-chip-text').textContent }));
+  const b = await rows(B.page);
+  const aq = b.filter((x) => x === 'AQ7').length, bq = b.filter((x) => x === 'BQ2').length;
+  const ok = aq === 0 && bq === 1 && /not delivered|may not have reached/.test(a.chip);
+  if (!ok) missed++;
+  console.log(`${label} | twoviewers | A's lost line typed by itself: ${aq}x (want 0) | A's chip: "${a.chip}" | B's next line printed ${bq}x (want 1) | ${ok ? 'OK' : 'FAIL'}`);
+  if (!ok) console.log('     B screen: ' + JSON.stringify(b.filter((x) => x).slice(-6)));
+  await A.ctx.close(); await B.ctx.close();
 }
 const only = process.env.CASES || 'stall,flap,p2p0';
 if (only.includes('stall')) await run('relay freezes, channel healthy', '', false);
@@ -201,6 +260,7 @@ if (only.includes('replace')) await run('socket dies holding keys, channel gone'
 if (only.includes('chip')) await chip();
 if (only.includes('late')) await sendPath('late');
 if (only.includes('order')) await orphans('order');
+if (only.includes('twoviewers')) await twoViewers();
 if (only.includes('scope')) await orphans('scope');
 if (only.includes('rehold')) await sendPath('rehold');
 await browser.close();

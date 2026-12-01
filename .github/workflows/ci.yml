@@ -100,6 +100,9 @@ jobs:
       - name: A lost socket's keys come before the next ones, and only to the machine that had them
         if: always()
         run: CASES=order,scope scripts/typing-stall-test/run.sh
+      - name: Two tabs, the machine restarted while one tab's socket was dead
+        if: always()
+        run: CASES=twoviewers scripts/typing-stall-test/run.sh
       - name: A restart just after typing
         if: always()
         run: SCRIPT=restart.mjs scripts/typing-stall-test/run.sh

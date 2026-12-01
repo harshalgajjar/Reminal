@@ -6,13 +6,19 @@
 // nothing moves); and per chunk a chance PM (per mille) of a 1-3 s stall.
 // In order: what follows waits behind. DROP=1: during a freeze what comes is
 // thrown away and the connection is cut when the freeze ends (a socket that
-// died holding what was sent into it).
+// died holding what was sent into it). CTL (a file path): while that file
+// exists, every connection is cut and what it carried thrown away, and new
+// ones are refused (the test makes one tab's socket die, at will).
 import net from 'node:net';
-const [listen, target, delay, every = 0, dur = 0, pm = 0, drop = 0] = process.argv.slice(2).map(Number);
+import { existsSync } from 'node:fs';
+const [listen, target, delay, every = 0, dur = 0, pm = 0, drop = 0] = process.argv.slice(2, 9).map(Number);
+const ctl = process.argv[9] || '';
+const cut = () => !!ctl && existsSync(ctl);
 const freezing = (at) => { if (!every) return false; const k = Math.floor((at - t0) / every); const s = t0 + k * every + every - dur; return at >= s && at < s + dur; };
 const t0 = Date.now();
 const frozenUntil = (at) => { if (!every) return at; const k = Math.floor((at - t0) / every); const s = t0 + k * every + every - dur; return at >= s && at < s + dur ? s + dur : at; };
 net.createServer((a) => {
+  if (cut()) { a.destroy(); return; }
   const b = net.connect(target, '127.0.0.1');
   a.setNoDelay(true); b.setNoDelay(true);
   const pipe = (from, to) => {
@@ -24,6 +30,7 @@ net.createServer((a) => {
       setTimeout(() => { const e = q.shift(); if (!to.destroyed) to.write(e.d); drain(); }, wait);
     };
     from.on('data', (d) => {
+      if (cut()) { a.destroy(); b.destroy(); return; }
       if (drop && freezing(Date.now())) { if (!from.__cut) { from.__cut = true; setTimeout(() => { a.destroy(); b.destroy(); }, Math.max(0, frozenUntil(Date.now()) - Date.now())); } return; }
       const stall = Math.random() * 1000 < pm ? 1000 + Math.random() * 2000 : 0;
       const at = Math.max(last, frozenUntil(Date.now() + delay)) + stall; last = at;
