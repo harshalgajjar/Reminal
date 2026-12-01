@@ -110,6 +110,7 @@ var copiedHeaders = map[string]map[string]string{
 	"voice/bridge.js":       voiceHeaders,
 	"voice/panel.js":        voiceHeaders,
 	"voice/level.js":        voiceHeaders,
+	"voice/route.js":        voiceHeaders,
 	"voice/speaker.js":      voiceHeaders,
 	"voice/conversation.js": voiceHeaders,
 	// The page's guard for its own scripts: at a fixed path, unhashed, so it

@@ -10,6 +10,7 @@
 //   tts-worker.js    Kokoro's audio, in a worker (g2p.js: its phonemes)
 //   turn-model.js    whether you have finished, from how you sounded
 //   level.js         loudness, for the viewer's mic button
+//   route.js         where a phone plays its voice (the loudspeaker, not the earpiece)
 //   panel.js         what is shown; tuning.js: every timing and threshold
 //
 // The voice-activity model (Silero, through vad-web) and the ONNX runtime it
@@ -21,6 +22,7 @@ import { Speakable } from './speakable.js';
 import { Speaker } from './speaker.js';
 import { loadTurnModel } from './turn-model.js';
 import { startLevels, stopLevels, recentLevels } from './level.js';
+import { openMic, routeChanged } from './route.js';
 import { send, onMessage } from './bridge.js';
 import * as panel from './panel.js';
 import * as talk from './conversation.js';
@@ -28,7 +30,7 @@ import * as talk from './conversation.js';
 const { $ } = panel;
 const log = (...a) => console.log('[voice]', ...a);
 
-let ctx, mic, stt, tts, speaker, wakeLock, starting = false;
+let ctx, mic, stt, tts, speaker, wakeLock, starting = false, micId = '';
 // The device's voice failed this run: switching (Auto: the natural voice is
 // being got ready) or voiceless (nothing can say the agent's lines). run
 // counts starts and stops, so a switch that ends after a Stop is dropped.
@@ -145,7 +147,8 @@ async function start() {
       ortConfig: (o) => { o.env.wasm.wasmPaths = runtime; }, // its runtime, checked (it sets its own first)
       onFrameProcessed: talk.onFrame,
       getStream: async () => {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+        const stream = await openMic(navigator.mediaDevices, { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true });
+        micId = (stream.getAudioTracks()[0].getSettings() || {}).deviceId || '';
         // A phone call or another app can take the mic away: say so, never
         // sit there looking like it is listening.
         stream.getAudioTracks().forEach((t) => { t.onended = () => { if (talk.running) panel.status('The microphone was taken away (a call?). Tap Stop, then Start.'); }; });
@@ -209,6 +212,15 @@ document.addEventListener('visibilitychange', async () => {
   try { if (ctx.state !== 'running') await ctx.resume(); } catch (_) {}
   try { wakeLock = await navigator.wakeLock.request('screen'); } catch (_) {}
 });
+
+// A headset or a car that joins or leaves while voice is on: the microphone
+// is open where it was, so the person is told how to move the sound.
+if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+  navigator.mediaDevices.addEventListener('devicechange', async () => {
+    if (!talk.running || !micId) return;
+    if (await routeChanged(navigator.mediaDevices, micId)) panel.loadingNote('Its voice can play somewhere else now (a headset, a car or the loudspeaker). Tap Stop, then Start, to move it.');
+  });
+}
 
 // Voice is on while this runs: the session is told every few seconds, so the
 // agent's speak works only while someone listens.
