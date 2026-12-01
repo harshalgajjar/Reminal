@@ -15,15 +15,11 @@ await page.getByText('Skip', { exact: true }).click({ timeout: 2000 }).catch(() 
 await page.waitForFunction(() => { try { return rtcTerm && rtcTerm.readyState === 'open'; } catch (_) { return false; } }, null, { timeout: 20000 }).catch(() => {});
 await page.waitForTimeout(2000);
 const keys = (s) => page.evaluate(async (s) => { for (const c of s) { window.__term.input(c, true); await new Promise((r) => setTimeout(r, 30)); } }, s);
-await keys('echo PIDA $(pgrep -f "reminal new" | tr "\\n" " ")\r');
-await page.waitForTimeout(600);
 await keys('echo QX7\r');
 await page.waitForTimeout(800);
 await keys(BIN + ' restart\r');
 // The restart, the page's reconnect, the channel opening again.
 await page.waitForTimeout(25000);
-await keys('echo PIDB $(pgrep -f "reminal new" | tr "\\n" " ")\r');
-await page.waitForTimeout(1500);
 const r = await page.evaluate(() => {
   const b = window.__term.buffer.active, rows = [];
   for (let i = 0; i < b.length; i++) rows.push(b.getLine(i).translateToString(true).trimEnd());
@@ -31,11 +27,14 @@ const r = await page.evaluate(() => {
   return { printed: rows.filter((x) => x === 'QX7').length, restarts: rows.filter((x) => /restart\s*$/.test(x) && x.includes(' restart')).length,
     wsNew: L.filter((x) => x.k === 'ws-new').length, termOpens: L.filter((x) => x.k === 'dc-open' && x.label === 'term').length,
     resent: L.filter((x) => x.k === 'dc-out' && x.label === 'term').length, tail: rows.filter((x) => x).slice(-5),
-    pids: rows.filter((x) => /^PID[AB] /.test(x)).join(' | '), agentEvents: L.filter((x) => x.k === 'ws-in' && /agent_(on|off)line/.test(x.type || '')).map((x) => x.type).join(','),
+    agentEvents: L.filter((x) => x.k === 'ws-in' && /agent_(on|off)line/.test(x.type || '')).map((x) => x.type).join(','),
     handshakes: L.filter((x) => x.k === 'ws-out' && /kex_init|owner_init|pake/.test(x.type || '')).length, streams: [...new Set(L.filter((x) => x.k === 'st').map((x) => x.stream))].join(',') };
 });
-const ok = r.printed === 1;
-console.log(`${label} | hot restart within 15 s of typing | "echo QX7" ran ${r.printed}x (want 1) ${ok ? 'OK' : 'TYPED TWICE'} | restart lines ${r.restarts} | sockets ${r.wsNew} | term opens ${r.termOpens} | channel pieces out ${r.resent} | pids ${r.pids} | agent events ${r.agentEvents || '-'} | handshakes ${r.handshakes} | streams seen ${r.streams}`);
+// The restart must be real: the page saw the agent come back and did its
+// handshake again (a hot restart keeps the pid, so that is no proof).
+const restarted = /agent_online/.test(r.agentEvents) && r.handshakes >= 2;
+const ok = r.printed === 1 && restarted;
+console.log(`${label} | hot restart within 15 s of typing | "echo QX7" ran ${r.printed}x (want 1) ${ok ? 'OK' : !restarted ? 'NO RESTART SEEN' : 'TYPED TWICE'} | restart lines ${r.restarts} | sockets ${r.wsNew} | term opens ${r.termOpens} | channel pieces out ${r.resent} | agent events ${r.agentEvents || '-'} | handshakes ${r.handshakes} | streams seen ${r.streams}`);
 if (!ok) console.log('     the screen ended: ' + JSON.stringify(r.tail));
 await browser.close();
 process.exit(ok ? 0 : 1);

@@ -6435,9 +6435,10 @@
       // The socket it was asked on: sealing is awaited, and the session may
       // be left meanwhile — its socket closed (null), or the next one's open.
       // A frame sealed for this session goes on this session's socket or not
-      // at all.
+      // at all. It says whether it went out (true): one that did not is held
+      // again by deliverInput, never counted as sent.
       const sock = ws;
-      if (!sock || sock.readyState !== WebSocket.OPEN) return;
+      if (!sock || sock.readyState !== WebSocket.OPEN) return false;
       if (msg.type === 'data' || msg.type === 'resize') {
         // Drop rather than leak plaintext: cryptoKey is only null
         // during the brief window between auth_ok and pake_resp, when
@@ -6445,10 +6446,14 @@
         // isn't focused yet). Sending unencrypted would just get
         // dropped on the agent side after a failed Decrypt, but
         // dropping here is cleaner.
-        if (!authed || !cryptoKey) return;
+        if (!authed || !cryptoKey) return false;
         if (msg.type === 'data') {
           const plain = msg.data;
           msg = { type: 'data', data: await encrypt(cryptoKey, Uint8Array.from(atob(msg.data), c => c.charCodeAt(0))) };
+          // Still this session's socket after the await, before it is numbered:
+          // a piece numbered and then not sent would be held again and numbered
+          // anew, and its first number could still be typed on the channel.
+          if (ws !== sock || sock.readyState !== WebSocket.OPEN || !cryptoKey) return false;
           // Numbered when the term channel is open, and on it too: the machine
           // types whichever copy comes first (see rtcTerm).
           const { n, direct, st } = termNumber();
@@ -6461,10 +6466,11 @@
           const payload = JSON.stringify({ cols: msg.cols, rows: msg.rows, viewer: viewerId, ...(msg.away ? { away: true } : {}) });
           msg = { type: 'resize', data: await encrypt(cryptoKey, payload) };
         }
-        if (ws !== sock || sock.readyState !== WebSocket.OPEN) return;
+        if (ws !== sock || sock.readyState !== WebSocket.OPEN) return false;
       }
       sock.send(JSON.stringify(msg));
       if (typeDiag && msg.type === 'data') typeDiag.sent('ws');
+      return true;
     }
 
     // iOS (incl. iPadOS, which reports as "MacIntel" + touch) is the only
@@ -8137,6 +8143,10 @@
               // the agent was away: an answer to an earlier attempt could only
               // come from the process that left, with a key that is gone, so
               // those attempts are dropped and only a new one counts.
+              // What this handshake sent and nothing came back after: perhaps
+              // never typed, and the process it went to may be gone with its
+              // count, so not sent again: kept as undelivered (liveLost).
+              liveLost(sealState, true);
               cryptoKey = null;
               sealState = null;
               // The agent away: the resume sent with the handshake went with it.
@@ -8966,7 +8976,7 @@
       // shown as text (it may have been typed at a password prompt).
       const lost = k ? 0 : undeliveredChars();
       const text = !k ? (lost ? heldChars(lost) + ' typed may not have reached the session' : heldOverflow ? 'A paste too large to hold was not sent' : '') : late
-        ? heldChars(k) + ' typed while it was not connected will not be sent: they waited too long'
+        ? heldChars(k) + ' typed while it was not connected: kept, to send or discard once it connects'
         : heldChars(k) + (wakeSlow() ? ' typed, held: it is taking long to wake' : wakeGate ? ' typed, waiting for it to wake' : ' typed, waiting for it to connect') + (heldOverflow ? ' (some too many to hold will not be sent)' : '');
       document.getElementById('held-chip-text').textContent = text;
       // Waiting on a woken agent that may never be back (its resume refused,
@@ -9007,10 +9017,16 @@
       if (!inputLive() || (!heldInput.length && !heldOverflow)) return;
       const items = heldInput, late = Date.now() - heldSince > INPUT_HOLD_MS, over = heldOverflow;
       dropHeldInput();
-      if (late || over) {
-        viewerNote((late ? 'What you typed while not connected was not sent.' : 'Some of what you typed while not connected was too much to hold and was not sent.'));
-        if (late) return;
+      // Held too long: not sent by itself (what it was typed at may be gone),
+      // and never let go unsaid either: kept as undelivered, for the person to
+      // send or discard (typedLedger, the chip).
+      if (late) {
+        liveOrphans.push({ st: null, sid: sessionId, pieces: [], unconf: items.map((it) => ({ n: 0, at: heldSince, plain: u8ToBase64(new TextEncoder().encode(it.data)) })), at: Date.now(), state: 'undelivered' });
+        typedLedgerChanged();
+        viewerNote('What you typed while not connected waited too long and was not sent: send it or discard it.');
+        return;
       }
+      if (over) viewerNote('Some of what you typed while not connected was too much to hold and was not sent.');
       dbg('live: sending ' + items.length + ' held keystroke(s)');
       for (const it of items) deliverInput(it.data, it.n);
     }
@@ -9022,7 +9038,14 @@
         const bytes = new TextEncoder().encode(data);
         let binary = '';
         bytes.forEach(b => binary += String.fromCharCode(b));
-        await send({ type: 'data', data: btoa(binary) });
+        // Not put out (the socket went, or its handshake changed, while it was
+        // being sealed): held again, and sent once it is live, never counted
+        // as sent.
+        if (!(await send({ type: 'data', data: btoa(binary) }))) {
+          holdInput(data, n);
+          setTimeout(flushHeldInput, 50);
+          return;
+        }
         bytesSent += bytes.byteLength;
         noteKeySent(data.length);
       });
@@ -12470,13 +12493,15 @@
     let machineNumbers = false;   // the machine has shown it types numbered input once
     let liveOrphans = [];         // [{ st, pieces, at, state: 'pending'|'resent'|'undelivered' }]
     const LIVE_RESEND_MARGIN_MS = 500;
-    function liveLost(st) {
+    // restarted: the machine may be a new process (its count gone): nothing is
+    // sent again; what nothing came back after is kept as undelivered.
+    function liveLost(st, restarted) {
       if (!st || !st.termSent || !st.termSent.length) return;
       if (liveOrphans.some((g) => g.st === st)) return;
       // All of them go again (the machine drops what it has); only those
       // nothing came back after are shown as undelivered if they cannot.
       const pieces = st.termSent.slice();
-      liveOrphans.push({ st, sid: sessionId, pieces, unconf: pieces.filter((p) => p.at >= (st.inAt || 0)), at: Date.now(), state: 'pending' });
+      liveOrphans.push({ st, sid: sessionId, pieces, unconf: pieces.filter((p) => p.at >= (st.inAt || 0)), at: Date.now(), state: restarted ? 'undelivered' : 'pending' });
       typedLedgerChanged();
     }
     function liveOrphansFlush() {
