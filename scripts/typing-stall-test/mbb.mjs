@@ -211,7 +211,8 @@ async function orphans(kind) {
       // The channel open, but nothing came on it since the loss: no proof of life.
       const silent = mk({ stream: 0, inLast: 0, numbers: true, termCh: rtcTerm }); silent.at = Date.now() + 60000;
       // A machine that acks, but another process (its tag differs): never sent again either.
-      const otherTag = mk({ stream: 0, inLast: 0, numbers: true, termCh: rtcTerm, acks: true, termEpoch: '0000000000000000' }); otherTag.at = Date.now() + 60000;
+      // Everything the stage-1 proof asks for holds (the channel, numbering, a stream past its own): only the tag decides.
+      const otherTag = mk({ stream: 0, inLast: 0, numbers: true, termCh: rtcTerm, acks: true, termEpoch: '0000000000000000' }); otherTag.at = 0; // lost before anything came on the channel
       liveOrphans.push(notProven, noChannel, closedChannel, otherProcess, silent, otherTag);
       liveOrphansFlush();
       return { notProven: notProven.state, noChannel: noChannel.state, closedChannel: closedChannel.state, otherProcess: otherProcess.state, silent: silent.state, otherTag: otherTag.state, chip: document.getElementById('held-chip-text').textContent };

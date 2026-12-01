@@ -12651,7 +12651,7 @@
         const s2 = termSameProcess(g); // stage 2: a machine that acks, proven the same process by its tag (e)
         if (s2) again = g.pieces.filter((p) => !p.acked);
         if (!again.length) { g.state = 'resent'; continue; }
-        if (!s2 && (!g.st.numbers || again[0].n === 1 || !liveSameProcess(g))) { g.state = 'undelivered'; continue; }
+        if (!s2 && (g.st.acks || !g.st.numbers || again[0].n === 1 || !liveSameProcess(g))) { g.state = 'undelivered'; continue; } // a machine that acks: its tag is the proof, never the channel
         for (const p of again) sock.sendAs(JSON.stringify({ type: 'data', data: p.data, seq: p.n }), g.st);
         g.state = 'resent';
         sealState.relayFirst = true;
