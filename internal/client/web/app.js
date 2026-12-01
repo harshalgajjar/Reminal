@@ -7353,6 +7353,7 @@
     function noteInbound(sock) {
       if (sock !== ws) return;
       if (sealState) sealState.inAt = Date.now();
+      if (notShownTimer) chipRefreshThrottled(); // the echo clears "not shown yet" (throttled to <=1/250ms)
       unechoed = 0;
       if (echoWatch) { clearTimeout(echoWatch); echoWatch = 0; }
       if (probe) {
@@ -8984,10 +8985,59 @@
       return k;
     }
     const heldChars = (k) => k + (k === 1 ? ' character' : ' characters');
+    // Characters sent but not shown back yet: typedLedger's 'sending' pieces,
+    // once the oldest has waited about a second (a frozen link — the case this
+    // chip did not count before). Count only, never the text; it clears itself
+    // when the echo comes. any: pieces are still unconfirmed, so keep checking.
+    let notShownTimer = 0;
+    // Count sent-but-unconfirmed characters WITHOUT decoding any piece's text:
+    // read the raw ledger pieces (sealState.termSent) and size each from its
+    // base64 length, so a refresh during heavy output is cheap (no TextDecoder
+    // per frame). 'sending' is a piece not yet past the last thing that came
+    // back (st.inAt), the same test typedLedger uses.
+    // A piece's CHARACTER count. Counted like the held chip so both chip states
+    // count alike: a printable run by its runes, a control key (Enter, Ctrl-C,
+    // an arrow) as 1, a paste by its content's runes (chunkChars is heldCount's
+    // per-item rule). A base64 length would be BYTES and overcount non-ASCII.
+    // Stored once per piece, never decoded per refresh: p.len when the send path
+    // set it at creation, else decoded once here and cached on the piece.
+    const b64text = (b) => { try { return new TextDecoder().decode(base64ToU8(b)); } catch (_) { return ''; } };
+    function chunkChars(d) {
+      if (d.startsWith('\x1b[200~')) { d = d.slice(6); if (d.endsWith('\x1b[201~')) d = d.slice(0, -6); return [...d].length; }
+      return /^[^\x00-\x1f\x7f]+$/.test(d) ? [...d].length : 1;
+    }
+    function pieceChars(p) {
+      if (typeof p.len === 'number') return p.len;
+      if (p._chlen === undefined) p._chlen = chunkChars(b64text(p.plain));
+      return p._chlen;
+    }
+    function sentNotShown() {
+      const st = sealState;
+      const ts = st && st.termSent ? st.termSent : [];
+      const inAt = (st && st.inAt) || 0;
+      let any = false, oldest = Infinity;
+      // Shown: acked when the machine acks (stage 2), else past the last thing that came back (the echo).
+      const shown = (p) => p.acked || (!(st && st.acks) && p.at < inAt);
+      for (const p of ts) { if (shown(p)) continue; any = true; if (p.at < oldest) oldest = p.at; } // cheap: no decode
+      if (!any || Date.now() - oldest < 1000) return { n: 0, any };
+      let n = 0;
+      for (const p of ts) if (!shown(p)) n += pieceChars(p); // char-count only once it shows
+      return { n, any };
+    }
+    // Refresh the chip at most once per 250ms (the echo during heavy output
+    // fires noteInbound on every frame). A trailing fire keeps it within 250ms,
+    // so "not shown yet" still clears promptly when the echo comes.
+    let chipRefreshAt = 0, chipRefreshT = 0;
+    function chipRefreshThrottled() {
+      const wait = 250 - (Date.now() - chipRefreshAt);
+      if (wait <= 0) { chipRefreshAt = Date.now(); clearTimeout(chipRefreshT); chipRefreshT = 0; updateHeldChip(); }
+      else if (!chipRefreshT) chipRefreshT = setTimeout(() => { chipRefreshT = 0; chipRefreshAt = Date.now(); updateHeldChip(); }, wait);
+    }
     function updateHeldChip() {
       const chip = document.getElementById('held-chip');
       if (!chip) return;
       const k = heldCount();
+      const ns = sentNotShown();
       // Keys held while a session wakes wait as long as the wake does (wakeGate).
       const late = k && !wakeGate && Date.now() - heldSince > INPUT_HOLD_MS;
       // Anything dropped is said, even with nothing else held: a paste too
@@ -8998,7 +9048,7 @@
       const lost = k ? 0 : undeliveredChars();
       // A Return in it is said: sent, it would run what is on the line.
       const withReturn = lost && undeliveredHasReturn() ? ', including a Return,' : '';
-      const text = !k ? (lost ? heldChars(lost) + withReturn + ' may not have been delivered' : heldOverflow ? 'A paste too large to hold was not sent' : '') : late
+      const text = !k ? (lost ? heldChars(lost) + withReturn + ' may not have been delivered' : heldOverflow ? 'A paste too large to hold was not sent' : ns.n ? heldChars(ns.n) + ' typed, not shown yet' : '') : late
         ? heldChars(k) + ' typed while it was not connected: kept, to send or discard once it connects'
         : heldChars(k) + (wakeSlow() ? ' typed, held: it is taking long to wake' : wakeGate ? ' typed, waiting for it to wake' : inputLive() ? ' typed, not sent yet' : ' typed, waiting for it to connect') + (heldOverflow ? ' (some too many to hold will not be sent)' : '');
       document.getElementById('held-chip-text').textContent = text;
@@ -9006,7 +9056,13 @@
       // it is gone, it went back to the shell): sending what is held into
       // what is there now is the person's call, never made for them.
       document.getElementById('held-send').hidden = !((k && wakeGate) || lost);
+      // No buttons for "not shown yet": it is sent and clears itself on the echo.
+      document.getElementById('held-discard').hidden = !k && !lost && !heldOverflow && !!ns.n;
       chip.hidden = !text;
+      // One timer: while pieces are unconfirmed, recheck so "not shown yet"
+      // appears after ~1s; the echo refreshes it at once (noteInbound).
+      clearTimeout(notShownTimer);
+      notShownTimer = ns.any ? setTimeout(updateHeldChip, 1000) : 0;
     }
     // discardHeld drops what is held. Held for a wake, it also stops waiting
     // for the agent: what is typed next goes to what is there.
