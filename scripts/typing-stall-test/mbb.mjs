@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Harshal Gajjar
+//
+// Typing while the relay's socket freezes (and, in the second case, the
+// direct channel closes now and then too). The bars: no key over 1 s while
+// a path works, every key on screen once and in order, and no socket the
+// page closes itself.
+import { chromium, devices } from 'playwright';
+const url = process.env.URL, label = process.env.LABEL;
+const browser = await chromium.launch({ args: ['--disable-background-timer-throttling', '--disable-renderer-backgrounding'] });
+const TEXT = 'abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ!%+,-./:=?@^_{}~;abcdefghijklmnopqrstuvwxyz'.slice(0, Number(process.env.KEYS || 90));
+let missed = 0;  // cases that missed a bar: the run fails
+async function run(name, query, flap, replace) {
+  const ctx = await browser.newContext({ ...devices['Pixel 7'] });
+  await ctx.addInitScript({ path: '/e2e/td.js' });
+  const page = await ctx.newPage();
+  await page.goto(query ? url.replace('?', '?' + query + '&') : url);
+  await page.waitForFunction(() => window.__term && (() => { const b = window.__term.buffer.active; for (let i = 0; i < b.length; i++) if (b.getLine(i).translateToString(true).trim()) return true; return false; })(), null, { timeout: 60000 });
+  await page.getByText('Skip', { exact: true }).click({ timeout: 2000 }).catch(() => {});
+  await page.waitForTimeout(4000);
+  if (replace) {
+    // The machine has shown it numbers input (the channel opened); then the
+    // channel goes, and stays gone: the relay socket is the only path.
+    await page.waitForFunction(() => { try { return rtcTerm && rtcTerm.readyState === 'open'; } catch (_) { return false; } }, null, { timeout: 20000 }).catch(() => {});
+    await page.evaluate(() => { try { retryWebRTC('rig', 600000); } catch (_) {} window.RTCPeerConnection = undefined; window.webkitRTCPeerConnection = undefined; });
+    await page.waitForTimeout(500);
+  }
+  await page.evaluate(() => { const t = window.__term; t.input('\x15', true); t.input('c', true); t.input('l', true); t.input('e', true); t.input('a', true); t.input('r', true); t.input('\r', true); });
+  await page.waitForTimeout(1500);
+  if (replace) {
+    // Something confirmed first: the socket dies in the middle of typing,
+    // not before anything of this stream came back.
+    await page.evaluate(() => { const t = window.__term; for (const c of 'echo RDY7\r') t.input(c, true); });
+    await page.waitForFunction(() => { const b = window.__term.buffer.active; for (let i = 0; i < b.length; i++) if (b.getLine(i).translateToString(true).trim() === 'RDY7') return true; return false; }, null, { timeout: 30000 }).catch(() => {});
+    await page.evaluate(() => { const t = window.__term; t.input('\x15', true); });
+    await page.waitForTimeout(300);
+  }
+  const wsBefore = await page.evaluate(() => window.__td.log.filter((x) => x.k === 'ws-new').length);
+  const r = await page.evaluate(async ({ TEXT, flap }) => {
+    const t = window.__term, sent = [], seen = [];
+    let typed = '';
+    const screen = () => { const b = t.buffer.active; let s = ''; for (let y = 0; y < b.length; y++) { const l = b.getLine(y); if (l) s += l.translateToString(true); } return s; };
+    const look = () => { const line = screen(); const at = performance.now(); for (let k = typed.length; k > 0; k--) { if (seen[k - 1] != null) break; if (line.includes(typed.slice(0, k))) { for (let i = 0; i < k; i++) if (seen[i] == null) seen[i] = at; break; } } };
+    t.onWriteParsed(look);
+    let flaps = 0;
+    for (let i = 0; i < TEXT.length; i++) {
+      if (flap && i % 15 === 7) { try { retryWebRTC('flap', 0); flaps++; } catch (_) {} }
+      sent.push(performance.now()); typed += TEXT[i]; t.input(TEXT[i], true);
+      await new Promise((res) => setTimeout(res, 110));
+    }
+    await new Promise((res) => setTimeout(res, 12000));
+    look();
+    const s = screen();
+    const rows = []; { const b = t.buffer.active; for (let y = 0; y < b.length; y++) { const l = b.getLine(y); if (l) rows.push(l.translateToString(true)); } }
+    return { lat: sent.map((x, i) => (seen[i] == null ? null : seen[i] - x)), flaps, once: s.split(TEXT).length - 1, tail: rows.filter((x) => x.trim()).slice(-8) };
+  }, { TEXT, flap });
+  const td = await page.evaluate((n) => { const L = window.__td.log; const closes = L.filter((x) => x.k === 'ws-close'); return { wsNew: L.filter((x) => x.k === 'ws-new').length - n, closes: closes.map((x) => x.code).join(','), termOpens: L.filter((x) => x.k === 'dc-open' && x.label === 'term').length }; }, wsBefore);
+  const ok = r.lat.filter((x) => x != null).sort((a, b) => a - b);
+  const q = (p) => (ok.length ? Math.round(ok[Math.min(ok.length - 1, Math.floor(p * ok.length))]) : -1);
+  console.log(`${label} | ${name.padEnd(38)} | on screen once in order: ${r.once === 1 ? 'yes' : 'NO (' + r.once + ')'} | p50 ${q(0.5)} p90 ${q(0.9)} max ${q(1)} ms | keys >1s ${r.lat.filter((x) => x == null || x > 1000).length}/${TEXT.length} | sockets opened ${td.wsNew} (closes ${td.closes || '-'}) | term opens ${td.termOpens}${flap ? ' | channel closed ' + r.flaps + 'x' : ''}`);
+  if (r.once !== 1) console.log('     the screen ended: ' + JSON.stringify(r.tail));
+  // The bars: every key once and in order, always; with the direct channel
+  // healthy, no key over 1 s and no socket opened anew.
+  const over = r.lat.filter((x) => x == null || x > 1000).length;
+  if (r.once !== 1 || (!query && !flap && !replace && (over || td.wsNew))) missed++;
+  if (r.once !== 1 && replace) console.log('     orphans: ' + JSON.stringify(await page.evaluate(() => { try { return { machineNumbers, groups: liveOrphans.map((g) => ({ state: g.state, n: g.pieces.map((p) => p.n).join(','), inAt: g.st.inAt, at: g.pieces.map((p) => p.at - (g.st.inAt || 0)).join(',') })) }; } catch (e) { return String(e); } })));
+  await ctx.close();
+}
+// The undelivered chip (stage1b): a run the page could not send again (it
+// began at the stream's piece 1) is put in the ledger as a lost socket would;
+// the chip says how many characters, never which, and Send types them once.
+// A page-level check: the network path into it is the replace case.
+async function chip() {
+  const ctx = await browser.newContext({ ...devices['Pixel 7'] });
+  const page = await ctx.newPage();
+  await page.goto(url);
+  await page.waitForFunction(() => window.__term && window.__term.buffer.active.getLine(0).translateToString(true).trim(), null, { timeout: 60000 });
+  await page.getByText('Skip', { exact: true }).click({ timeout: 2000 }).catch(() => {});
+  await page.waitForTimeout(3000);
+  await page.evaluate(() => { const t = window.__term; t.input('\x15', true); for (const c of 'echo ') t.input(c, true); });
+  await page.waitForTimeout(800);
+  const shown = await page.evaluate(() => {
+    liveOrphans.push({ st: {}, sid: sessionId, pieces: [], unconf: [{ n: 1, at: Date.now(), plain: btoa('zq9') }], at: Date.now(), state: 'undelivered' });
+    typedLedgerChanged();
+    const c = document.getElementById('held-chip');
+    return { hidden: c.hidden, text: document.getElementById('held-chip-text').textContent, send: !document.getElementById('held-send').hidden, ledger: typedLedger().undelivered.length };
+  });
+  await page.click('#held-send');
+  await page.waitForTimeout(800);
+  await page.evaluate(() => window.__term.input('\r', true));
+  await page.waitForTimeout(1200);
+  const after = await page.evaluate(() => { const b = window.__term.buffer.active; const rows = []; for (let i = 0; i < b.length; i++) rows.push(b.getLine(i).translateToString(true).trim()); return { printed: rows.filter((x) => x === 'zq9').length, hidden: document.getElementById('held-chip').hidden, left: typedLedger().undelivered.length }; });
+  const ok = !shown.hidden && shown.send && /^3 characters typed may not have reached the session$/.test(shown.text) && !shown.text.includes('zq9') && after.printed === 1 && after.hidden && after.left === 0;
+  console.log(`${label} | undelivered chip | chip ${shown.hidden ? 'hidden' : 'shown'}: "${shown.text}", Send ${shown.send ? 'shown' : 'hidden'} | after Send: typed ${after.printed}x (want 1), chip ${after.hidden ? 'gone' : 'still shown'}, ledger ${after.left} left | ${ok ? 'OK' : 'FAIL'}`);
+  if (!ok) missed++;
+  await ctx.close();
+}
+const only = process.env.CASES || 'stall,flap,p2p0';
+if (only.includes('stall')) await run('relay freezes, channel healthy', '', false);
+if (only.includes('flap')) await run('relay freezes + channel closing', '', true);
+if (only.includes('p2p0')) await run('relay freezes, ?p2p=0', 'p2p=0', false);
+if (only.includes('replace')) await run('socket dies holding keys, channel gone', '', false, true);
+if (only.includes('chip')) await chip();
+await browser.close();
+process.exit(missed ? 1 : 0);

@@ -77,6 +77,21 @@ jobs:
       - name: A tab loaded again without being shown
         run: MODE=bgtab scripts/browser-test/run.sh
 
+  # Typing while the viewer's socket to the relay freezes
+  # (scripts/typing-stall-test): every key on screen once and in order; with
+  # the direct channel healthy, no key over 1 s and no socket opened anew; a
+  # line typed just before a restart runs once.
+  typing-stall:
+    if: github.repository == 'harshalgajjar/Reminal'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Typing through a freezing relay socket
+        run: EVERY=8000 FOR=4500 CASES=stall,flap,p2p0,replace,chip scripts/typing-stall-test/run.sh
+      - name: A restart just after typing
+        if: always()
+        run: SCRIPT=restart.mjs scripts/typing-stall-test/run.sh
+
   # Releases build one platform per job, so a break on a platform this machine
   # is not gets found at tag time, when the fix costs a re-tag. Compile them all
   # on every push instead.

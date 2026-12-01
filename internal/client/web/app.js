@@ -6196,11 +6196,13 @@
     function makeSealer(getState, getKey) {
       let sendChain = Promise.resolve(), recvChain = Promise.resolve();
       return {
-        send(rawSend, text) {
-          const st = getState();
+        // asState: sealed on that (earlier) handshake's stream instead, on this
+        // socket, in turn with everything else sent on it (liveOrphansFlush).
+        send(rawSend, text, asState) {
+          const st = asState || getState();
           if (!st) { rawSend(text); return; }
           sendChain = sendChain.then(async () => {
-            if (st !== getState()) return; // a newer handshake: this one's messages are moot
+            if (!asState && st !== getState()) return; // a newer handshake: this one's messages are moot
             let msg = null;
             try { msg = JSON.parse(text); } catch (_) {}
             if (!msg || !sealable(msg.type)) { rawSend(text); return; }
@@ -6445,13 +6447,15 @@
         // dropping here is cleaner.
         if (!authed || !cryptoKey) return;
         if (msg.type === 'data') {
+          const plain = msg.data;
           msg = { type: 'data', data: await encrypt(cryptoKey, Uint8Array.from(atob(msg.data), c => c.charCodeAt(0))) };
           // Numbered when the term channel is open, and on it too: the machine
           // types whichever copy comes first (see rtcTerm).
-          const { n, direct } = termNumber();
+          const { n, direct, st } = termNumber();
           if (n) {
             msg.seq = n;
-            if (direct) { try { rtcTerm.send(JSON.stringify({ s: termStream, n, data: msg.data })); if (typeDiag) typeDiag.sent('direct'); } catch (_) {} }
+            termRemember(st, n, msg.data, plain);
+            if (direct) { try { rtcTerm.send(JSON.stringify({ s: st.stream, n, data: msg.data })); if (typeDiag) typeDiag.sent('direct'); } catch (_) {} }
           }
         } else {
           const payload = JSON.stringify({ cols: msg.cols, rows: msg.rows, viewer: viewerId, ...(msg.away ? { away: true } : {}) });
@@ -7329,18 +7333,49 @@
     let probe = null;     // { sock, timer }: a ping out, waiting for anything back
     let echoWatch = 0;    // a key sent, nothing back yet
     let unechoed = 0;     // characters sent since anything last came back
-    function probeDeadline() { return Math.max(1500, 2 * (observedRTT || 0) + 1000); }
+    // The round trip is the socket's own: a probe's ping to the first thing
+    // back on it (smoothed, as TCP keeps it), not the typing prediction's,
+    // which is off and never fed it.
+    let wsRtt = 0;
+    function probeDeadline() { return Math.max(1500, 2 * (wsRtt || 0) + 1000); }
     function noteInbound(sock) {
       if (sock !== ws) return;
+      if (sealState) sealState.inAt = Date.now();
       unechoed = 0;
       if (echoWatch) { clearTimeout(echoWatch); echoWatch = 0; }
-      if (probe) { clearTimeout(probe.timer); probe = null; }
+      if (probe) {
+        clearTimeout(probe.timer);
+        // Only an answer within the deadline is a round trip; one that came
+        // after a freeze measured the freeze, and would stretch the next.
+        const rtt = Date.now() - probe.at;
+        if (rtt > 0 && rtt < probeDeadline()) wsRtt = wsRtt ? Math.round(wsRtt * 0.75 + rtt * 0.25) : rtt;
+        probe = null;
+      }
+    }
+    // Never broken while another path works: a socket that is only slow (a
+    // phone's network holding it for a few seconds) is not dropped while the
+    // direct channel is carrying the terminal. Dropping it would take the
+    // direct channel down with it (a new socket renegotiates WebRTC) and
+    // restart the input's numbering: the typing would wait on the slowest
+    // path at the moment it matters. It is given up only after RELAY_SILENT_MAX
+    // of silence; with no other path, after the probe as before.
+    const RELAY_SILENT_MAX = 30000;
+    let termInAt = 0;      // when the direct channel last brought anything
+    function directCarries() {
+      return !!(rtcTerm && rtcTerm.readyState === 'open' && Date.now() - termInAt < Math.max(5000, 4 * (wsRtt || 0)));
     }
     function probeSocket(why) {
       if (!ws || ws.readyState !== WebSocket.OPEN || probe || manualClose || fatal) return;
       const sock = ws;
       try { sock.send(JSON.stringify({ type: 'ping' })); } catch (_) {}
-      probe = { sock, timer: setTimeout(() => { probe = null; if (ws === sock) socketDead(why); }, probeDeadline()) };
+      const at = Date.now();
+      const check = () => {
+        if (ws !== sock || !probe || probe.sock !== sock) return;
+        if (directCarries() && Date.now() - at < RELAY_SILENT_MAX) { probe.timer = setTimeout(check, probeDeadline()); return; }
+        probe = null;
+        socketDead(why);
+      };
+      probe = { sock, at, timer: setTimeout(check, probeDeadline()) };
     }
     function noteKeySent(n) {
       unechoed += n;
@@ -7395,6 +7430,7 @@
       }, 250);
     }
     function socketDead(why) {
+      liveLost(sealState);
       dbg('socket silent past ' + probeDeadline() + 'ms (' + why + ') — dialling again');
       if (echoWatch) { clearTimeout(echoWatch); echoWatch = 0; }
       const lost = unechoed;
@@ -7789,6 +7825,8 @@
       {
         const rawSend = ws.send.bind(ws);
         ws.send = (text) => sessionSend((t) => { try { rawSend(t); } catch (_) {} }, text);
+        // Sealed on an earlier handshake's stream, in this socket's queue.
+        ws.sendAs = (text, st) => sessionSealer.send((t) => { try { rawSend(t); } catch (_) {} }, text, st);
         // Unsealed, straight out: what a warm socket sends (park, ping) is
         // never the page's session's to seal, nor held behind its queue.
         ws.sendRaw = (t) => { try { rawSend(t); } catch (_) {} };
@@ -7874,6 +7912,7 @@
       };
 
       sock.onclose = (e) => {
+        if (ws === sock) liveLost(sealState);
         dbg('ws CLOSE' + (e && e.code ? ' code=' + e.code : ''));
         // Closed before it was live (a wrong PIN, an ended session, a refusal):
         // the screen remembered for it is not shown any longer.
@@ -8922,20 +8961,31 @@
       const late = k && !wakeGate && Date.now() - heldSince > INPUT_HOLD_MS;
       // Anything dropped is said, even with nothing else held: a paste too
       // large to hold, on an empty queue, went with no word at all.
-      const text = !k ? (heldOverflow ? 'A paste too large to hold was not sent' : '') : late
+      // Pieces a lost socket may have taken, that could not be sent again
+      // (typedLedger's undelivered): said, with Send and Discard, never
+      // shown as text (it may have been typed at a password prompt).
+      const lost = k ? 0 : undeliveredChars();
+      const text = !k ? (lost ? heldChars(lost) + ' typed may not have reached the session' : heldOverflow ? 'A paste too large to hold was not sent' : '') : late
         ? heldChars(k) + ' typed while it was not connected will not be sent: they waited too long'
         : heldChars(k) + (wakeSlow() ? ' typed, held: it is taking long to wake' : wakeGate ? ' typed, waiting for it to wake' : ' typed, waiting for it to connect') + (heldOverflow ? ' (some too many to hold will not be sent)' : '');
       document.getElementById('held-chip-text').textContent = text;
       // Waiting on a woken agent that may never be back (its resume refused,
       // it is gone, it went back to the shell): sending what is held into
       // what is there now is the person's call, never made for them.
-      document.getElementById('held-send').hidden = !(k && wakeGate);
+      document.getElementById('held-send').hidden = !((k && wakeGate) || lost);
       chip.hidden = !text;
     }
     // discardHeld drops what is held. Held for a wake, it also stops waiting
     // for the agent: what is typed next goes to what is there.
     function discardHeld() {
       const k = heldCount(), waking = !!wakeGate;
+      if (!k && undeliveredChars()) {
+        const n = undeliveredChars();
+        typedLedgerTake();
+        viewerNote(heldChars(n) + ' that may not have reached the session ' + (n === 1 ? 'was' : 'were') + ' let go.');
+        term.focus();
+        return;
+      }
       if (waking) endWakeGate(false); else dropHeldInput();
       if (k) viewerNote(heldChars(k) + ' you typed while it ' + (waking ? 'woke' : 'connected') + ' ' + (k === 1 ? 'was' : 'were') + ' not sent.');
       term.focus();
@@ -8943,8 +8993,17 @@
     document.getElementById('held-discard').addEventListener('click', () => discardHeld());
     // Send, held for a wake: stop waiting for the agent and send what is held
     // to what is there now.
-    document.getElementById('held-send').addEventListener('click', () => { endWakeGate(true); term.focus(); });
+    // Send, for what a lost socket may have taken: typed again as new input,
+    // the person's own choice (it may have reached the session after all).
+    document.getElementById('held-send').addEventListener('click', () => {
+      if (wakeGate) endWakeGate(true);
+      else if (undeliveredChars()) { const t = typedLedgerTake(); if (t) sendInput(t); }
+      term.focus();
+    });
     function flushHeldInput() {
+      // Live again: first what a lost socket may have taken (liveOrphansFlush),
+      // then what was held, so they reach the machine in the order typed.
+      if (inputLive() && liveOrphans.length) liveOrphansFlush();
       if (!inputLive() || (!heldInput.length && !heldOverflow)) return;
       const items = heldInput, late = Date.now() - heldSince > INPUT_HOLD_MS, over = heldOverflow;
       dropHeldInput();
@@ -12341,13 +12400,143 @@
     // channel copy only when every number before it has been typed, so no
     // later piece can pass it either. Nothing here depends on timing.
     // Counted per handshake stream: a new handshake starts at 1.
+    // Every piece is numbered once the handshake gave a stream, whether or not
+    // the channel is open: so no piece goes unnumbered before a channel opens,
+    // and the channel needs no "first piece on the relay alone" to stay
+    // behind one (8053b884). The machine types a relay copy when its number
+    // is past the last typed, and a channel copy only when it is the very
+    // next; a copy already typed is dropped. So a channel copy can never
+    // overtake a relay piece still on its way: it is dropped, and that
+    // piece's relay copy types it.
+    // The count and the pieces sent belong to the handshake (its sealState),
+    // never to its stream NUMBER: a restarted machine issues stream numbers
+    // from 1 again, and a count carried over to its "same" stream would have
+    // the channel type old pieces a second time (termResend). A warm socket
+    // (parked, then taken back) keeps its own sealState, and with it its count:
+    // started again from 1 there, every piece would be at or under what the
+    // machine typed on that stream, and dropped.
     function termNumber() {
-      const open = !!(rtcTerm && rtcTerm.readyState === 'open' && sealState && sealState.stream);
-      if (!open) { termLive = false; return { n: 0, direct: false }; }
-      if (termStream !== sealState.stream) { termStream = sealState.stream; termN = 0; termLive = false; }
-      const direct = termLive;
+      const st = sealState;
+      if (!(st && st.stream)) { termLive = false; return { n: 0, direct: false, st: null }; }
+      if (!st.termSent) { st.termN = 0; st.termSent = []; }
+      termStream = st.stream;
       termLive = true;
-      return { n: ++termN, direct };
+      termN = ++st.termN;
+      return { n: termN, direct: !!(rtcTerm && rtcTerm.readyState === 'open'), st };
+    }
+    // The pieces sent lately (this stream's), so a channel that opens, or
+    // reopens, can carry those the relay may still be holding: sent on it in
+    // order, the machine types from the first it has not, and drops the rest.
+    // Then nothing waits on a relay that is slow at the moment the channel
+    // comes up.
+    // (st.termSent: [{ n, data, plain, at }], n ascending: data as sent, under
+    // the session key; plain, what was typed, for typedLedger.) A piece is let
+    // go only once something has come back on its socket after it was sent
+    // (st.inAt, noteInbound) and it is past TERM_RESEND_MS or TERM_RESEND_MAX:
+    // one nothing has come back after is kept, however old, never dropped.
+    const TERM_RESEND_MS = 15000, TERM_RESEND_MAX = 256;
+    function termRemember(st, n, data, plain) {
+      const termSent = st.termSent;
+      termSent.push({ n, data, plain, at: Date.now() });
+      while (termSent.length && termSent[0].at < (st.inAt || 0) &&
+             (termSent.length > TERM_RESEND_MAX || Date.now() - termSent[0].at > TERM_RESEND_MS)) termSent.shift();
+      typedLedgerChanged();
+    }
+    // A run that begins at the stream's piece 1 is not sent again: a machine
+    // whose count was cleared (its table full) would take it all as new.
+    const termRunResendable = (st) => !!(st && st.termSent && st.termSent.length && st.termSent[0].n !== 1);
+    function termResend() {
+      const st = sealState;
+      if (!rtcTerm || rtcTerm.readyState !== 'open' || !st || !st.stream || !termRunResendable(st)) return;
+      const since = Date.now() - TERM_RESEND_MS;
+      for (const p of st.termSent) {
+        if (p.at < since && p.at < (st.inAt || 0)) continue;
+        try { rtcTerm.send(JSON.stringify({ s: st.stream, n: p.n, data: p.data })); } catch (_) { return; }
+      }
+    }
+    // A socket the page loses (dropped as dead, or closed under it) may have
+    // taken pieces with it that never reached the machine. They are never let
+    // go unsaid (Harshal: typing is never lost; what cannot be delivered is
+    // shown). Its handshake's pieces are kept as orphans, and on the next
+    // socket, once its handshake is done and before anything else is sent on
+    // it, they are sent again sealed on the OLD stream with their old numbers
+    // (ws.sendAs). The machine types a relay copy only past the last it typed
+    // on that stream, so what arrived before is dropped and what did not is
+    // typed, in order, before the new socket's own. Only to a machine that
+    // numbers input (it opened the direct terminal channel to this page:
+    // machineNumbers): an older one would type them twice. Otherwise, or for
+    // a run that begins at piece 1, they stay in typedLedger as undelivered,
+    // for the person to send or discard.
+    let machineNumbers = false;   // the machine has shown it types numbered input once
+    let liveOrphans = [];         // [{ st, pieces, at, state: 'pending'|'resent'|'undelivered' }]
+    const LIVE_RESEND_MARGIN_MS = 500;
+    function liveLost(st) {
+      if (!st || !st.termSent || !st.termSent.length) return;
+      if (liveOrphans.some((g) => g.st === st)) return;
+      // All of them go again (the machine drops what it has); only those
+      // nothing came back after are shown as undelivered if they cannot.
+      const pieces = st.termSent.slice();
+      liveOrphans.push({ st, sid: sessionId, pieces, unconf: pieces.filter((p) => p.at >= (st.inAt || 0)), at: Date.now(), state: 'pending' });
+      typedLedgerChanged();
+    }
+    function liveOrphansFlush() {
+      const sock = ws;
+      if (!sock || !sock.sendAs || !sealState) return;
+      for (const g of liveOrphans) {
+        if (g.state !== 'pending' || g.st === sealState || g.sid !== sessionId) continue;
+        // What goes again: the pieces from a little before the last thing
+        // came back on the old socket (st.inAt, less LIVE_RESEND_MARGIN_MS) on.
+        // Those before are taken as arrived. Never a run that begins at the
+        // stream's piece 1: a machine whose count was cleared would type it all
+        // again; that run, and anything for a machine that has not shown it
+        // numbers input, stays undelivered for the person.
+        const from = (g.st.inAt || 0) - LIVE_RESEND_MARGIN_MS;
+        const again = g.pieces.filter((p) => p.at >= from);
+        if (!again.length) { g.state = 'resent'; continue; }
+        if (!machineNumbers || again[0].n === 1) { g.state = 'undelivered'; continue; }
+        for (const p of again) sock.sendAs(JSON.stringify({ type: 'data', data: p.data, seq: p.n }), g.st);
+        g.state = 'resent';
+      }
+      // Sent again: kept a while for the ledger, then let go.
+      const old = Date.now() - 60000;
+      liveOrphans = liveOrphans.filter((g) => g.state !== 'resent' || g.at > old);
+      typedLedgerChanged();
+    }
+    // typedLedger: what was typed and where it is, for the typed-ahead pill
+    // shown elsewhere: one source, read, never a copy. Pieces of this
+    // connection: confirmed once something came back on its socket after it
+    // was sent (an inference from the echo until the machine acks pieces);
+    // held: typed while not connected (heldInput, its own chip); undelivered:
+    // pieces a lost socket may have taken, that could not be sent again,
+    // kept for Send/Discard (typedLedgerTake).
+    function typedLedger() {
+      const st = sealState;
+      const b64text = (b) => { try { return new TextDecoder().decode(base64ToU8(b)); } catch (_) { return ''; } };
+      const pieces = (st && st.termSent ? st.termSent : []).map((p) => ({ n: p.n, typedAt: p.at, text: b64text(p.plain), paths: { relay: 'sent', direct: rtcTerm ? 'sent' : '-' }, state: p.at < (st.inAt || 0) ? 'confirmed' : 'sending', confirmedBy: 'echo' }));
+      const undelivered = [];
+      for (const g of liveOrphans) if (g.state === 'undelivered') for (const p of g.unconf) undelivered.push({ n: p.n, typedAt: p.at, text: b64text(p.plain), state: 'undelivered' });
+      return { pieces, undelivered, held: heldInput.map((h) => ({ text: h.data })), epoch: st ? st.stream : 0 };
+    }
+    // The undelivered pieces, taken out of the ledger: Send types them as
+    // new input, Discard lets them go.
+    function typedLedgerTake() {
+      const out = [];
+      for (const g of liveOrphans) if (g.state === 'undelivered') { for (const p of g.unconf) out.push(p.plain); g.state = 'taken'; }
+      liveOrphans = liveOrphans.filter((g) => g.state !== 'taken');
+      typedLedgerChanged();
+      let text = '';
+      for (const b of out) { try { text += new TextDecoder().decode(base64ToU8(b)); } catch (_) {} }
+      return text;
+    }
+    function typedLedgerChanged() { try { document.dispatchEvent(new Event('reminal-typed-ledger')); } catch (_) {} try { updateHeldChip(); } catch (_) {} }
+    // How many characters typedLedger holds as undelivered (0 before the
+    // ledger exists: the chip asks as the page loads).
+    function undeliveredChars() {
+      try {
+        let n = 0;
+        for (const g of liveOrphans) if (g.state === 'undelivered') for (const p of g.unconf) { try { n += new TextDecoder().decode(base64ToU8(p.plain)).length; } catch (_) {} }
+        return n;
+      } catch (_) { return 0; }
     }
     function rtcCtlOpen() { return !!(rtcCtl && rtcCtl.readyState === 'open'); }
     // Inspect the live ICE candidate pair to tell a direct P2P path from a TURN
@@ -12467,10 +12656,14 @@
         }
         if (ch.label === 'term') {
           rtcTerm = ch;
+          machineNumbers = true;
           ch.onmessage = (ev) => {
+            termInAt = Date.now();
             try { onTermData(JSON.parse(typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data))); } catch (_) {}
           };
-          ch.onopen = () => { if (DEBUG) dbg('rtc term channel open'); };
+          // Open: the pieces the relay may still hold go on it too (termResend).
+          ch.onopen = () => { if (DEBUG) dbg('rtc term channel open'); termResend(); };
+          if (ch.readyState === 'open') termResend();
           ch.onclose = () => { if (rtcTerm === ch) { rtcTerm = null; termLive = false; } };
           return;
         }
