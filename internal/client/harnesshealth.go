@@ -441,6 +441,8 @@ var harnessLoginScreens = map[string][]loginRow{
 	), loginBottom(
 		`yourstoredauthenticationisinvalid\.pleaseloginagain`,
 		`yoursessioncouldnotberefreshed\.pleaseloginagain`,
+		// The same for a session that has ended.
+		`yoursessionhasended\.pleaseloginagain`,
 	)),
 	// pi with no model to run on (no provider logged in) says so on its own
 	// status line, the last on its screen: its context "0" and its model
@@ -993,6 +995,11 @@ func harnessProblemIn(tail, prog string) bool {
 		}
 		if harnessLoginRowIn(l, i, harnessLoginLines) {
 			return true // the CLI's own status, not the conversation
+		}
+		// No agent in front: one that exited on a sign-in left its last
+		// words above the shell's prompt.
+		if prog == "" && l.exitNoticeAt(i, claudeExitNotices) {
+			return true
 		}
 	}
 	return false

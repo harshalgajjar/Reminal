@@ -169,6 +169,13 @@ const claudeCreditStop = `(?:·claudestoppedhere·sendamessagetobeaskedagain,ors
 	`|(?:,and|·)theprompttoconfirm(?:wentunanswered[—·]nothingwassent·answeritwherethissessionisrunning` +
 	`|wasclosedfromremotecontrolwithoutachoice[—·]nothingwassent·(?:itasksagain|you.?llbeaskedagain)onyournextmessage),or/modeltochange)`
 
+// claudeAddCredits is where Claude Code 2.1.333 says usage credits are
+// added, after the words that say who adds them: ":" and the billing page's
+// address, with the organization's id in it when it is known. The address
+// is drawn beside the words, so it may be on the rows under them, or
+// clipped away on a screen too narrow for it.
+const claudeAddCredits = `:(?:https://platform\.claude\.com/settings/billing(?:/[a-z0-9-]{1,64})?\?action=add_credits)?`
+
 // claudeCreditRequired is how Claude Code 2.1.325 says a turn stopped at a
 // model that now requires usage credits, the prompt answered with neither
 // yes nor a switch: with what to do next, and only that.
@@ -309,7 +316,9 @@ var harnessLimitNotices = map[string][]limitNotice{
 		// time is, and going on by itself (not "Fable limit reached ·
 		// continuing on Opus …", which goes on now, on another model).
 		onGlyph("⎿", asLast(wholeNotices(
-			`outofusagecredits`,
+			// Claude Code 2.1.333 may go on to say who can add them, then
+			// where (claudeAddCredits).
+			`outofusagecredits(?:·whoevermanagesbillingcanaddcredits`+claudeAddCredits+`)?`,
 			// (2.1.330 words the going on "set to continue automatically",
 			// with no "esc to cancel" after it.)
 			`usagelimitreached(?:again)?(?:·continuingautomatically(?:at`+limitWhen+`|in`+limitWait+`)?·esctocancel|·settocontinueautomatically(?:at`+limitWhen+`|in`+limitWait+`)?)?`,
@@ -318,7 +327,9 @@ var harnessLimitNotices = map[string][]limitNotice{
 			// organization's — words an answer may say too (review).
 			`you.?reoutofextrausage`,
 			`you.?vereachedyour(?:session|weekly|daily|monthly|opus|sonnet|fable|usage)?limit`,
-			`yourorganizationisoutofusagecredits(?:\.contactyouradmintoaddmore)?`,
+			// (2.1.333 may end it on what to do instead, add credits or ask
+			// the billing team to, then where: claudeAddCredits.)
+			`yourorganizationisoutofusagecredits(?:\.contactyouradmintoaddmore|·(?:addcredits|askyourbillingteamtoaddcredits)`+claudeAddCredits+`)?`,
 			// Claude Code 2.1.319: an organization whose usage is paused,
 			// and a goal paused by it.
 			`usageispausedforyourorganization(?:\.forhelp,pleasecontactsupport\.?)?`,

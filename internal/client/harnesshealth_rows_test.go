@@ -126,6 +126,11 @@ var loginRowCases = []loginRowCase{
 	{prog: "claude", row: "  ⎿  You have an organization sign-in (not a claude.ai login). This computer's managed settings did not name the organization of that sign-in when Claude Code started. So Claude Code uses none of these: that organization's cloud provider, your Anthropic API key, or your claude.ai login. To use a claude.ai login, run /login in an interactive session, or `claude auth login` at your shell prompt. Choose the account or organization that has your Claude subscription. That login replaces the organization sign-in. Or run `claude auth logout`, which signs you out of every account. Then start Claude Code again with your API key, or sign in. Or ask your IT administrator to add the organization to forceLoginOrgUUID in this computer's managed settings, if it isn't there yet. Then start Claude Code again with no API key set, because that setting refuses one."},
 	{prog: "claude", row: "  ⎿  The organization sign-in changed while you were signing in to the gateway. Run /login in Claude Code and choose the organization that your administrators manage in Anthropic's Enterprise Admin Console. Then sign in to its gateway."},
 	{prog: "claude", row: "  ⎿  By this computer's clock, the token from your organization's identity provider has expired or is about to expire. Check the date and time on this computer. Then sign in again."},
+	// Claude Code 2.1.333: a session that cannot go on with the sign-in
+	// there is now, and a conversation its organization keeps to itself.
+	{prog: "claude", row: "  ⎿  Nothing was sent: this session can't continue on your current sign-in. To continue it here, sign in again with the account or API key it began with. To keep your current sign-in, start a new session"},
+	{prog: "claude", row: "  ⎿  Nothing was sent: this session can't continue on your current sign-in. ANTHROPIC_PROFILE or a workload identity sets that sign-in, so a claude.ai login won't take its place. To continue this session, change ANTHROPIC_PROFILE or the workload identity. To keep your current sign-in, start a new session"},
+	{prog: "claude", row: "  ⎿  Nothing was sent: this session has held a conversation from an organization whose policy disables using it outside that organization. To go on, you can sign in to that organization with no API key or token set in its place, or restart Claude Code."},
 	// Claude Code 2.1.317–318: a login that
 	// reached the end of its time, the Cloud gateway's own, and the sign-in
 	// step's new words.
@@ -206,6 +211,8 @@ var loginRowCases = []loginRowCase{
 	{prog: "cursor-agent", row: "Your stored authentication is invalid. Please log in again.", bottom: true},
 	// Cursor CLI 2026.11.22: a login it can no longer renew.
 	{prog: "cursor-agent", row: "Your session could not be refreshed. Please log in again.", bottom: true},
+	// Cursor CLI: the same for a session that has ended.
+	{prog: "cursor-agent", row: "Your session has ended. Please log in again.", bottom: true},
 	{prog: "cursor-agent", row: "⚠ Warning: The provided API key is invalid.", refused: true},
 	// Cline 3.0.75 (recorded): a run ended by its service turning the login away.
 	{prog: "cline", row: "error: Unauthorized: Please make sure you're using the latest version of Cline and re-authenticate your Cline account. (Request ID: qhnMsMwCWjFDRMhCjggRhNUlKeMgdJCq)", refused: true},
@@ -600,6 +607,7 @@ func TestAnAgentsOwnTextIsNotALoginAfterAll(t *testing.T) {
 		{"Amp's plain words in an answer", "amp", "  Your session has expired. You need to log in again."},
 		{"Cursor's plain words in an answer", "cursor-agent", "  Your stored authentication is invalid. Please log in again."},
 		{"Cursor's newer plain words in an answer", "cursor-agent", "  Your session could not be refreshed. Please log in again."},
+		{"Cursor's ended session in an answer", "cursor-agent", "  Your session has ended. Please log in again."},
 		{"Crush's plain words in an answer", "crush", "  You are not logged in to any platform"},
 		{"Qwen's words with no mark of its own", "qwen", "  Refresh token expired or invalid. Please use /auth to re-authenticate."},
 		{"Codex's words with no mark of its own", "codex", "  Your session has expired. Please reauthenticate."},
@@ -623,6 +631,10 @@ func TestAnAgentsOwnTextIsNotALoginAfterAll(t *testing.T) {
 	for _, c := range []struct{ prog, screen string }{
 		{"agy", "● Done." + loginRowFrame + "\n Sign in required:"},
 		{"claude", "● Done." + loginRowFrame + "\n Login expired:"},
+		// Cursor's ended session, carried on; and higher up, rows of output
+		// under it.
+		{"cursor-agent", "● Done." + loginRowFrame + "\nYour session has ended. Please log in again to see the rest of your history."},
+		{"cursor-agent", "● Done." + loginRowFrame + "\nYour session has ended. Please log in again.\nRetrying the request\nFetched 12 files\nWrote the summary\nAll done"},
 	} {
 		if loggedOutBy(c.screen, c.prog) {
 			t.Errorf("%s: read as logged out:\n%s", c.prog, c.screen)
@@ -980,6 +992,27 @@ func TestClaudesLongSignInNoticesWrappedAndQuoted(t *testing.T) {
 			}
 		}
 	}
+	// Claude Code 2.1.333's, the same way: carried on, a first sentence
+	// alone, quoted, typed at the prompt; and its notices beside them that
+	// are no sign-in to make again.
+	for _, screen := range []string{
+		"● Nothing was sent: this session can't continue on your current sign-in.",
+		"● Nothing was sent: this session can't continue on your current sign-in. To continue it here, sign in again with the account or API key it began with. To keep your current sign-in, start a new session, which is what I did.",
+		"  ⎿  Nothing was sent: this session has held a conversation from an organization whose policy disables using it outside that organization. To go on, you can sign in to that organization with no API key or token set in its place, or restart Claude Code. I restarted it.",
+		"● Claude Code couldn't load your organization's settings because your sign-in was refused, so this session didn't start. Sign in again, or ask an admin of your organization, is what the log shows.",
+		"  ⎿  Claude Code couldn't load your organization's settings, so this session didn't start. Try again; if this persists, contact your admin.\n❯ ",
+		"Cloud gateway https://gw.example.com did not accept the new sign-in. Start `claude` to try /login again, or contact your administrator before Friday's release.",
+		"● It exits with \"Cloud gateway https://gw.example.com did not accept the new sign-in. Start `claude` to try /login again, or contact your administrator.\"",
+		"❯ Cloud gateway https://gw.example.com did not accept the new sign-in. Start `claude` to try /login again, or contact your administrator.",
+		"  This conversation is from an organization whose policy disables using it outside that organization. To resume it, you can sign in to that organization with no API key or token set in its place, or start a new conversation, so I started one.",
+		"  ⎿  Remote Control is off: this session has held a conversation from an organization whose policy disables using it outside that organization. To go on, you can sign in to that organization with no API key or token set in its place, or restart Claude Code.\n❯ ",
+	} {
+		for _, prog := range []string{"claude", ""} {
+			if harnessProblemIn(screen, prog) {
+				t.Errorf("as %q: read as a sign-in problem:\n%s", prog, screen)
+			}
+		}
+	}
 }
 
 // wrapAt is text as a terminal of width columns draws it under Claude
@@ -1016,7 +1049,7 @@ func TestClaudesSignInParagraphsAtEveryWidth(t *testing.T) {
 			}
 		}
 	}
-	if len(signIn) != 14 {
+	if len(signIn) != 17 {
 		t.Fatalf("only %d long sign-in notices found in the table", len(signIn))
 	}
 	for _, text := range signIn {
@@ -1032,6 +1065,8 @@ func TestClaudesSignInParagraphsAtEveryWidth(t *testing.T) {
 	}
 	for _, text := range []string{
 		"Nothing was sent: this session's sign-in couldn't be confirmed. Try again. If this continues, start a new session.",
+		"Claude Code couldn't load your organization's settings, so this session didn't start. Try again; if this persists, contact your admin.",
+		"Remote Control is off: this session has held a conversation from an organization whose policy disables using it outside that organization. To go on, you can sign in to that organization with no API key or token set in its place, or restart Claude Code.",
 		"Nothing was sent: a key, token, or provider set since this session began would replace its sign-in. It may come from the \"env\" block of a settings file (/status shows what is in use, but not a key set in ANTHROPIC_CUSTOM_HEADERS). Remove it, then send again. If this session still sends nothing, exit and run claude --resume. A new session would use it too, so remove it before you reopen this session.",
 		"Nothing was sent: ANTHROPIC_BASE_URL was changed from what Claude Code was started with, so this session and its sign-in would go to another address. It usually comes from the \"env\" block of a settings file (/status shows the address in use). Remove it there, then exit and run claude --resume. If you reopen this session before removing it, the session may go to that address.",
 		"Nothing was sent: this background session can't use its API key, token or workload identity here. To go on, stop it, then run claude --resume in a terminal that has it.",
@@ -1207,6 +1242,91 @@ func TestAmpsOtherAccountNotice(t *testing.T) {
 		for _, prog := range []string{"amp", ""} {
 			if harnessProblemIn(row+"\n\n> ", prog) {
 				t.Errorf("(program %q) read as Amp's notice: %q", prog, row)
+			}
+		}
+	}
+}
+
+// Claude Code 2.1.333's last words when it exits for a sign-in to make
+// again, printed with no mark, the shell in front after them: read at every
+// width, whatever the shell's prompt under them. Not read inside a turn (an
+// answer's or a notice's paragraph that is those very words), with Claude
+// Code still in front, carried on, quoted, or typed at a prompt; nor is the
+// notice of the same family with no sign-in in it.
+func TestClaudesExitNoticesAreReadOnlyAboveAShell(t *testing.T) {
+	bare := func(text string, width int) string {
+		var rows []string
+		row := ""
+		for _, w := range strings.Fields(text) {
+			if len(row)+len(w) > width && row != "" {
+				rows = append(rows, strings.TrimRight(row, " "))
+				row = ""
+			}
+			row += w + " "
+		}
+		return strings.Join(append(rows, strings.TrimRight(row, " ")), "\n")
+	}
+	notices := []string{
+		"Claude Code couldn't load your organization's settings because your sign-in was refused, so this session didn't start. Sign in again, or ask an admin of your organization.",
+		"Cloud gateway https://gw.example.com did not accept the new sign-in. Start `claude` to try /login again, or contact your administrator.",
+		"Cloud gateway http://10.0.0.7:8443/v1 did not accept the new sign-in. Start claude to try /login again, or contact your administrator.",
+		"This conversation is from an organization whose policy disables using it outside that organization. To resume it, you can sign in to that organization with no API key or token set in its place, or start a new conversation.",
+	}
+	for _, text := range notices {
+		for width := 40; width <= 240; width += 7 {
+			for _, shell := range []struct{ above, under string }{
+				{"$ claude --continue\n", "\n$ "},
+				{"me@box:~/work$ claude\n", "\nme@box:~/work$ "},
+				{"❯ claude --resume\n", "\n❯ "},
+				{"work % claude\n", "\nwork % ls\nmain.go  go.mod\nwork % "},
+				{"", ""},
+				{"● Done with the build.\n\n✻ Worked for 2m\n\n", "\nme@box:~/work$ "},
+			} {
+				screen := shell.above + bare(text, width) + shell.under
+				for _, prog := range []string{"", "zsh", "bash"} {
+					if !harnessProblemIn(screen, prog) {
+						t.Errorf("%.30s… at %d columns, as %q, not read as a sign-in problem:\n%s", text, width, prog, screen)
+					}
+				}
+				if harnessProblemIn(screen, "claude") {
+					t.Errorf("%.30s… at %d columns, with Claude Code in front, read as a sign-in problem:\n%s", text, width, screen)
+				}
+			}
+		}
+		for _, not := range []struct{ why, screen string }{
+			{"an answer", "● " + text + "\n\n❯ "},
+			{"a notice", "  ⎿  " + text + "\n\n❯ "},
+			{"an answer, at 80 columns", "❯ what does it print?\n\n● " + strings.ReplaceAll(bare(text, 78), "\n", "\n  ") + "\n\n❯ "},
+			{"a notice, at 80 columns", wrapAt(text, 80) + "\n\n❯ "},
+			{"an answer's second row", "● It printed this and stopped:\n  " + text + "\n\n❯ "},
+			{"carried on", strings.TrimSuffix(text, ".") + ", which is what the log shows.\n$ "},
+			{"quoted", "\"" + text + "\"\n$ "},
+			{"quoted in a sentence", "The tool exits with \"" + text + "\" on a refusal.\n$ "},
+			{"typed at a prompt", "❯ " + text},
+			{"typed at a prompt, another", "> " + text + "\n"},
+			{"a list item", "- " + text + "\n$ "},
+			{"its first sentence alone", strings.SplitAfter(text, ". ")[0] + "\n$ "},
+			{"an answer, more rows under it", "● Here is what I found in the log.\n  " + text + "\n  I signed in again and it started.\n\n❯ "},
+			{"another CLI's answer", "• " + text + "\n\n› "},
+		} {
+			for _, prog := range []string{"", "bash", "claude"} {
+				if harnessProblemIn(not.screen, prog) {
+					t.Errorf("%s, as %q: read as a sign-in problem:\n%s", not.why, prog, not.screen)
+				}
+			}
+		}
+	}
+	for _, text := range []string{
+		"Claude Code couldn't load your organization's settings, so this session didn't start. Try again; if this persists, contact your admin.",
+		"Remote Control is off: this session has held a conversation from an organization whose policy disables using it outside that organization. To go on, you can sign in to that organization with no API key or token set in its place, or restart Claude Code.",
+		"No conversation found to continue",
+	} {
+		for width := 40; width <= 240; width += 25 {
+			screen := "$ claude --continue\n" + bare(text, width) + "\n$ "
+			for _, prog := range []string{"", "bash", "claude"} {
+				if harnessProblemIn(screen, prog) {
+					t.Errorf("as %q at %d columns, read as a sign-in problem:\n%s", prog, width, screen)
+				}
 			}
 		}
 	}
