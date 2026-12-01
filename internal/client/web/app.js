@@ -6937,7 +6937,14 @@
         box.addEventListener('wheel', (e) => e.stopPropagation(), { passive: true });
         document.body.appendChild(box);
         bindDrag(handle, box);
-        o.paint();
+        // Paint off the synchronous path: a panel whose toggle was left on
+        // mounts while this module is still running, before the top-level
+        // state a readout reads (the typing one reads rtcTerm, heldInput and
+        // more, declared further down) exists — a synchronous first paint
+        // would touch it in its temporal dead zone and throw, stopping the
+        // rest of load. A microtask paints once load is done; the interval
+        // keeps it fresh after.
+        queueMicrotask(() => { if (box) o.paint(); });
         const saved = loadPos();
         if (saved) place(box, saved.x, saved.y);
         else {
