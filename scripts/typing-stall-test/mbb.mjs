@@ -68,12 +68,19 @@ async function run(name, query, flap, replace) {
   let kept = '';
   if (replace && r.once !== 1) {
     const u = await page.evaluate(() => { try { return { text: typedLedger().undelivered.map((p) => p.text).join(''), chip: !document.getElementById('held-chip').hidden }; } catch (_) { return { text: '', chip: false }; } });
-    const rest = u.text && TEXT.includes(u.text) ? TEXT.replace(u.text, '') : null;
-    if (rest && u.chip && r.screen.split(rest).length - 1 === 1) { r.once = 1; kept = ` | ${u.text.length} keys not delivered, held in the chip (the rest once, in order)`; }
+    // The keys missing from the screen are one run of what was typed, the
+    // rest once and in order around it, and that run is among what the chip
+    // holds (which may hold more: keys it cannot tell were typed).
+    let gap = null;
+    for (let i = 0; i < TEXT.length && !gap; i++) for (let j = TEXT.length; j > i && !gap; j--) {
+      const seen = TEXT.slice(0, i) + TEXT.slice(j);
+      if (r.screen.split(seen).length - 1 === 1 && u.text.includes(TEXT.slice(i, j))) gap = TEXT.slice(i, j);
+    }
+    if (gap && u.chip) { r.once = 1; kept = ` | ${gap.length} keys not delivered, held in the chip (the rest once, in order)`; }
   }
   if (kept) console.log('     ' + kept.slice(3));
   if (r.once !== 1 || (!query && !flap && !replace && (over || td.wsNew))) missed++;
-  if (r.once !== 1 && replace) console.log('     orphans: ' + JSON.stringify(await page.evaluate(() => { try { return { machineNumbers, groups: liveOrphans.map((g) => ({ state: g.state, n: g.pieces.map((p) => p.n).join(','), inAt: g.st.inAt, at: g.pieces.map((p) => p.at - (g.st.inAt || 0)).join(',') })) }; } catch (e) { return String(e); } })));
+  if (r.once !== 1 && replace) console.log('     orphans: ' + JSON.stringify(await page.evaluate(() => { try { return { ledger: typedLedger().undelivered.map((p) => p.text).join(''), chip: document.getElementById('held-chip').hidden ? '' : document.getElementById('held-chip-text').textContent, groups: liveOrphans.map((g) => ({ state: g.state, unconf: g.unconf.length, n: g.pieces.map((p) => p.n).join(','), inAt: g.st.inAt, at: g.pieces.map((p) => p.at - (g.st.inAt || 0)).join(',') })) }; } catch (e) { return String(e); } })));
   await ctx.close();
 }
 // The undelivered chip (stage1b): a run the page could not send again (it
@@ -173,7 +180,8 @@ async function orphans(kind) {
   if (kind === 'order') {
     const r = await page.evaluate(async () => {
       const fake = Object.assign({}, sealState, { stream: 0, outCtr: 0, inLast: 0, numbers: true, termCh: rtcTerm, termSent: [] });
-      liveOrphans.push({ st: fake, sid: sessionId, pieces: [{ n: 5, at: Date.now(), data: '', plain: '' }], unconf: [], at: 0, state: 'pending' });
+      const grp = { st: fake, sid: sessionId, pieces: [{ n: 5, at: Date.now(), data: '', plain: '' }], unconf: [], at: 0, state: 'pending' };
+      liveOrphans.push(grp);
       liveOrphansFlush();
       const flagged = !!sealState.relayFirst, mark = window.__td.log.length;
       sendInput('o'); await new Promise((r) => setTimeout(r, 400));
@@ -181,7 +189,7 @@ async function orphans(kind) {
       sendInput('k'); await new Promise((r) => setTimeout(r, 400));
       const L = window.__td.log;
       const direct = (a, b) => L.slice(a, b).filter((x) => x.k === 'dc-out' && x.label === 'term').length;
-      return { flagged, firstDirect: direct(mark, afterFirst), secondDirect: direct(afterFirst, L.length), state: liveOrphans[liveOrphans.length - 1].state };
+      return { flagged, firstDirect: direct(mark, afterFirst), secondDirect: direct(afterFirst, L.length), state: grp.state };
     });
     await page.evaluate(() => window.__term.input('\r', true));
     await page.waitForTimeout(1200);
