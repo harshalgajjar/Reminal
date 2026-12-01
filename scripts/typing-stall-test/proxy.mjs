@@ -8,12 +8,16 @@
 // thrown away and the connection is cut when the freeze ends (a socket that
 // died holding what was sent into it). CTL (a file path): while that file
 // exists, every connection is cut and what it carried thrown away, and new
-// ones are refused (the test makes one tab's socket die, at will).
+// ones are refused (the test makes one tab's socket die, at will). HOLD (a file
+// path): while it exists, what the relay sends this way is kept, and when it
+// goes, all of it is written at once (one burst: stage2.mjs case p).
 import net from 'node:net';
 import { existsSync } from 'node:fs';
 const [listen, target, delay, every = 0, dur = 0, pm = 0, drop = 0] = process.argv.slice(2, 9).map(Number);
 const ctl = process.argv[9] || '';
 const cut = () => !!ctl && existsSync(ctl);
+const holdFile = process.argv[10] || '';
+const held = () => !!holdFile && existsSync(holdFile);
 const freezing = (at) => { if (!every) return false; const k = Math.floor((at - t0) / every); const s = t0 + k * every + every - dur; return at >= s && at < s + dur; };
 const t0 = Date.now();
 const frozenUntil = (at) => { if (!every) return at; const k = Math.floor((at - t0) / every); const s = t0 + k * every + every - dur; return at >= s && at < s + dur ? s + dur : at; };
@@ -26,9 +30,12 @@ net.createServer((a) => {
   const b = net.connect(target, '127.0.0.1');
   const pair = [a, b]; live.add(pair); a.on('close', () => live.delete(pair));
   a.setNoDelay(true); b.setNoDelay(true);
-  const pipe = (from, to) => {
-    const q = []; let running = false, ended = false, last = 0;
+  const pipe = (from, to, down) => {
+    const q = []; let running = false, ended = false, last = 0, wasHeld = false;
     const drain = () => {
+      // Held (down only): kept, then all of it in one write when let go.
+      if (down && held()) { wasHeld = true; running = true; setTimeout(drain, 20); return; }
+      if (wasHeld) { wasHeld = false; const all = Buffer.concat(q.splice(0).map((e) => e.d)); if (!to.destroyed) to.write(all); drain(); return; }
       if (!q.length) { running = false; if (ended) to.destroy(); return; }
       running = true;
       const wait = Math.max(0, q[0].at - Date.now());
@@ -43,5 +50,5 @@ net.createServer((a) => {
     });
     from.on('close', () => { ended = true; if (!running) to.destroy(); }); from.on('error', () => {});
   };
-  pipe(a, b); pipe(b, a);
+  pipe(a, b, false); pipe(b, a, true);
 }).listen(listen, '127.0.0.1');

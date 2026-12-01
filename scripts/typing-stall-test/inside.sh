@@ -17,7 +17,9 @@ sleep 2
 node proxy.mjs 8080 8079 0 0 0 0 0 /tmp/cut-m & sleep 1
 JOIN=$(/out/reminal new "stall rig" 2>&1 | sed -n 's/^ *Join: *//p' | head -1)
 sleep 2
-node proxy.mjs 8081 8079 "${DELAY:-40}" "${EVERY:-0}" "${FOR:-0}" "${PM:-0}" "${DROP:-0}" & sleep 1
+# What the relay sends the page held while /tmp/hold-v exists, then let go in
+# one burst (stage2.mjs case p).
+node proxy.mjs 8081 8079 "${DELAY:-40}" "${EVERY:-0}" "${FOR:-0}" "${PM:-0}" "${DROP:-0}" "" /tmp/hold-v & sleep 1
 # A second tab's leg (twoviewers), cut at will while /tmp/cut-a exists.
 node proxy.mjs 8082 8079 "${DELAY:-40}" 0 0 0 0 /tmp/cut-a & sleep 1
 URL_A=$(echo "$JOIN" | sed 's/:8080/:8082/') URL=$(echo "$JOIN" | sed 's/:8080/:8081/') BIN=/out/reminal LABEL="${LABEL:-tree}" KEYS="${KEYS:-90}" CASES="${CASES:-}" node "${SCRIPT:-mbb.mjs}"
