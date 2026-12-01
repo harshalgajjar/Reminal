@@ -1,0 +1,319 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Harshal Gajjar
+//
+// Stage 2 of typing on a slow link (acks and term_link), end to end: the
+// tree run.sh builds must carry the machine side (term_link, term_ack, the
+// peer's grace) and the page side (stage2). SCRIPT=stage2.mjs, CASES picks:
+//   a  the socket replaced while typing, the machine linking and acking:
+//      every key on screen once and in order, the new stream linked to the
+//      old count, every piece acked, the peer kept (one term channel), and no
+//      undelivered chip;
+//   b  the link refused (the page's term_link and term_ack dropped on their way, as a relay
+//      from before it drops it): the page falls back to a new count, and no
+//      key is doubled or lost;
+//   c  typing while the page has no relay socket for 6 s, the channel kept
+//      (the machine's peer in its grace): every key once, all acked, no chip;
+//   d  the machine restarted with keys not delivered: nothing typed twice,
+//      and those keys shown in the undelivered chip ("3 characters may not have been delivered"; never acked by the new
+//      process);
+//   e  the ack and link answers held up past TERM_LINK_WAIT_MS (a slow relay),
+//      the machine having linked all the same: the page falls back, goes on
+//      numbering where the old count was, and every key is on screen once;
+//   f  a slow reader: a program not reading its input for 15 s while it prints,
+//      a 6000-character paste into it (the machine's typing blocks, so acks
+//      stop while output goes on): no chip, and the paste on screen once;
+//   g  the link answer never comes (dropped on its way in, acks still coming):
+//      the keys typed meanwhile shown as held ("typed, not sent yet"), then
+//      typed once after the wait's cap, numbering going on from the old count;
+//   h  a fallback with old keys undelivered, then the channel back: the old keys
+//      are not typed by themselves (they would land after newer ones), the chip
+//      says how many, and what is on screen is in the exact order typed;
+//   i  (page-level) five undelivered groups (one of keys held too long), merged past
+//      the cap, then an ack covering them all and the channel reopened: nothing
+//      is sent, and the chip's count does not change (only Send or Discard).
+// The page is reached through its own top-level names (sealState, termCaps,
+// rtcTerm, typedLedger), as mbb.mjs does.
+import { chromium, devices } from 'playwright';
+import { execSync } from 'node:child_process';
+const url = process.env.URL, label = process.env.LABEL, BIN = process.env.BIN;
+const SID = (url.match(/[?&]s=([A-Za-z0-9]+)/) || [])[1] || '';
+const browser = await chromium.launch({ args: ['--disable-background-timer-throttling', '--disable-renderer-backgrounding'] });
+const TEXT = 'abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'; // no letter twice in a row (the page drops a repeat within 5 ms)
+let missed = 0;
+
+// Rig hooks, before the page's own script: drop sealed frames by inner type
+// (window.__dropInner), drop what the page sends on the term channel
+// (window.__dropTerm), and refuse new relay sockets until a time
+// (window.__wsBlockUntil: they are pointed at a closed port and fail).
+const HOOKS = () => {
+  window.__dropInner = new Set(); window.__dropTerm = false; window.__wsBlockUntil = 0;
+  const W = window.WebSocket;
+  function RigWS(u, p) { return new W(Date.now() < window.__wsBlockUntil ? 'ws://127.0.0.1:1/' : u, p); }
+  RigWS.prototype = W.prototype; Object.assign(RigWS, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
+  window.WebSocket = RigWS;
+  // Incoming, by inner type, until a time (window.__dropInSet, __dropInUntil):
+  // a slow relay holding up what the machine answers.
+  window.__dropInSet = new Set(); window.__dropInUntil = 0;
+  let pr = W.prototype, od;
+  while (pr && !(od = Object.getOwnPropertyDescriptor(pr, 'onmessage'))) pr = Object.getPrototypeOf(pr);
+  if (od && od.set) Object.defineProperty(W.prototype, 'onmessage', { configurable: true, get() { return od.get.call(this); }, set(fn) {
+    od.set.call(this, fn && function (ev) {
+      if (Date.now() < window.__dropInUntil && typeof ev.data === 'string' && ev.data[0] === '{') { try { const m = JSON.parse(ev.data); if (window.__dropInSet.has(m.inner || m.type)) return; } catch (_) {} }
+      return fn.call(this, ev);
+    });
+  } });
+  const send = W.prototype.send;
+  W.prototype.send = function (d) {
+    if (window.__dropInner.size && typeof d === 'string' && d[0] === '{') {
+      try { const m = JSON.parse(d); if (window.__dropInner.has(m.inner || m.type)) return; } catch (_) {}
+    }
+    return send.call(this, d);
+  };
+  if (window.RTCDataChannel) {
+    const dsend = RTCDataChannel.prototype.send;
+    RTCDataChannel.prototype.send = function (d) { if (window.__dropTerm && this.label === 'term') return; return dsend.call(this, d); };
+  }
+};
+
+async function open() {
+  const ctx = await browser.newContext({ ...devices['Pixel 7'] });
+  await ctx.addInitScript({ path: '/e2e/td.js' });
+  await ctx.addInitScript(HOOKS);
+  const page = await ctx.newPage();
+  await page.goto(url);
+  await page.waitForFunction(() => window.__term && (() => { const b = window.__term.buffer.active; for (let i = 0; i < b.length; i++) if (b.getLine(i).translateToString(true).trim()) return true; return false; })(), null, { timeout: 60000 });
+  await page.getByText('Skip', { exact: true }).click({ timeout: 2000 }).catch(() => {});
+  // The direct channel open, and the machine said it links (its offer).
+  const ready = await page.waitForFunction(() => { try { return rtcTerm && rtcTerm.readyState === 'open' && termCapable(); } catch (_) { return false; } }, null, { timeout: 30000 }).then(() => true, () => false);
+  await page.evaluate(() => { const t = window.__term; t.input('\x15', true); for (const c of 'clear\r') t.input(c, true); });
+  await page.waitForTimeout(1500);
+  return { ctx, page, ready };
+}
+// Types TEXT a key every 110 ms; at key `at`, runs `mid` in the page. Then waits
+// and reports: on screen once, the screen's last rows. mid: close (the socket), nolink (and term_link/term_ack dropped), gap (and no new socket for 6 s).
+async function typeThrough(page, at, mid, wait = 15000) {
+  return page.evaluate(async ({ TEXT, at, mid, wait }) => {
+    const t = window.__term;
+    for (let i = 0; i < TEXT.length; i++) {
+      // The page's CSP refuses eval: the action is named, and done here.
+      if (i === at) {
+        if (mid === 'nolink') { window.__dropInner.add('term_link'); window.__dropInner.add('term_ack'); }
+        if (mid === 'gap') window.__wsBlockUntil = Date.now() + 6000;
+        if (mid === 'slowack') { window.__dropInSet = new Set(['term_ack', 'term_link']); window.__dropInUntil = Date.now() + 6000; }
+        if (mid === 'noanswer') { window.__dropInSet = new Set(['term_link']); window.__dropInUntil = Date.now() + 20000; }
+        try { ws.close(); } catch (_) {}
+      }
+      if (i === at + 20) { const c = document.getElementById('held-chip'); window.__chipMid = c && !c.hidden ? document.getElementById('held-chip-text').textContent : ''; }
+      t.input(TEXT[i], true);
+      await new Promise((r) => setTimeout(r, 110));
+    }
+    await new Promise((r) => setTimeout(r, wait));
+    const b = t.buffer.active, rows = []; let s = '';
+    for (let y = 0; y < b.length; y++) { const l = b.getLine(y); if (l) { const x = l.translateToString(true); rows.push(x); s += x; } }
+    return { once: s.split(TEXT).length - 1, chipMid: window.__chipMid || '', tail: rows.filter((x) => x.trim()).slice(-6) };
+  }, { TEXT, at, mid, wait });
+}
+// What the page holds about stage 2 at the end.
+const state = (page) => page.evaluate(() => {
+  const st = sealState, L = window.__td ? window.__td.log : [];
+  return {
+    streams: st && st.countStreams ? st.countStreams.size : 0,
+    pending: !!(st && st.linkPending),
+    acks: !!(st && st.acks),
+    unacked: st && st.termSent ? st.termSent.filter((p) => !p.acked).length : -1,
+    pieces: st && st.termSent ? st.termSent.length : -1,
+    firstN: st && st.termSent && st.termSent.length ? st.termSent[0].n : 0, // over 1: numbering went on from the old count
+    undelivered: typedLedger().undelivered.length,
+    chip: document.getElementById('held-chip').hidden ? '' : document.getElementById('held-chip-text').textContent,
+    termOpens: L.filter((x) => x.k === 'dc-open' && x.label === 'term').length,
+    sockets: L.filter((x) => x.k === 'ws-new').length,
+    linkOut: L.filter((x) => x.k === 'ws-out' && x.inner === 'term_link').length,
+    linkIn: L.filter((x) => x.k === 'ws-in' && x.inner === 'term_link').length,
+    ackIn: L.filter((x) => x.k === 'ws-in' && x.inner === 'term_ack').length,
+  };
+});
+function report(name, ok, r, s, extra = '') {
+  console.log(`${label} | ${name.padEnd(44)} | ${ok ? 'OK  ' : 'FAIL'} | on screen once: ${r.once === 1 ? 'yes' : 'NO (' + r.once + ')'} | streams in the count ${s.streams} | acks ${s.acks ? 'yes' : 'no'}, unacked ${s.unacked}/${s.pieces} | term_link out ${s.linkOut} in ${s.linkIn} | relay acks ${s.ackIn} | sockets ${s.sockets}, term opens ${s.termOpens} | chip ${s.chip ? '"' + s.chip + '"' : 'none'}${extra}`);
+  if (!ok) { missed++; console.log('     the screen ended: ' + JSON.stringify(r.tail)); }
+}
+
+// a: the socket replaced while typing, linked and acked.
+async function caseA() {
+  const { ctx, page, ready } = await open();
+  const r = await typeThrough(page, 25, 'close');
+  const s = await state(page);
+  const ok = ready && r.once === 1 && s.streams >= 2 && !s.pending && s.acks && s.unacked === 0 && s.termOpens === 1 && !s.chip && s.undelivered === 0;
+  report('a: socket replaced, link + acks', ok, r, s, ready ? '' : ' | the machine never said it links (termLink)');
+  await ctx.close();
+}
+// b: the link refused: term_link never reaches the machine.
+async function caseB() {
+  const { ctx, page, ready } = await open();
+  // An old relay drops both new types: the ack request goes unanswered too, so
+  // the page gives up on the link after TERM_LINK_WAIT_MS (one that answered
+  // the request would be waited on for as long as the socket is open).
+  const r = await typeThrough(page, 25, 'nolink');
+  const s = await state(page);
+  const ok = ready && r.once === 1 && s.streams === 1 && !s.pending && s.linkIn === 0 && s.undelivered === 0 && s.firstN > 1;
+  report('b: link refused, falls back', ok, r, s);
+  await ctx.close();
+}
+// c: no relay socket for 6 s while typing; the channel kept (the peer in its grace).
+async function caseC() {
+  const { ctx, page, ready } = await open();
+  const r = await typeThrough(page, 20, 'gap');
+  const s = await state(page);
+  const ok = ready && r.once === 1 && s.acks && s.unacked === 0 && s.termOpens === 1 && !s.chip && s.undelivered === 0;
+  report('c: typing in a 6 s relay gap, channel in grace', ok, r, s);
+  await ctx.close();
+}
+// d: the machine restarted with three keys not delivered (dropped on both paths).
+async function caseD() {
+  const { ctx, page, ready } = await open();
+  const typeKeys = (s) => page.evaluate(async (s) => { for (const c of s) { window.__term.input(c, true); await new Promise((r) => setTimeout(r, 120)); } }, s);
+  await typeKeys('echo QX7\r');
+  await page.waitForTimeout(2000);
+  await page.evaluate(() => { window.__dropInner.add('data'); window.__dropTerm = true; });
+  await typeKeys('zq9');
+  await page.waitForTimeout(500);
+  try { execSync(`${BIN} restart ${SID}`, { stdio: 'ignore', timeout: 20000 }); } catch (_) {}
+  // Delivery comes back only once the page has seen the machine come back.
+  await page.waitForFunction(() => window.__td.log.some((x) => x.k === 'ws-in' && x.type === 'agent_online'), null, { timeout: 30000 }).catch(() => {});
+  await page.evaluate(() => { window.__dropInner.clear(); window.__dropTerm = false; });
+  await page.waitForTimeout(15000);
+  const r = await page.evaluate(() => {
+    const b = window.__term.buffer.active, rows = [];
+    for (let i = 0; i < b.length; i++) rows.push(b.getLine(i).translateToString(true).trimEnd());
+    return { printed: rows.filter((x) => x === 'QX7').length, zq9: rows.filter((x) => x.includes('zq9')).length, online: window.__td.log.some((x) => x.k === 'ws-in' && x.type === 'agent_online'), tail: rows.filter((x) => x).slice(-6), once: 1 };
+  });
+  const s = await state(page);
+  const ok = ready && r.online && r.printed === 1 && r.zq9 === 0 && /^3 characters (typed may not have reached the session|may not have been delivered)$/.test(s.chip);
+  report('d: machine restart, keys undelivered', ok, r, s, ` | QX7 ran ${r.printed}x (want 1), zq9 typed ${r.zq9}x (want 0 before Send) | restart seen: ${r.online}`);
+  await ctx.close();
+}
+
+// e: the ack and link answers held up 6 s (past TERM_LINK_WAIT_MS) while the
+// machine links: the fallback goes on with the old count's numbering.
+async function caseE() {
+  const { ctx, page, ready } = await open();
+  const r = await typeThrough(page, 25, 'slowack');
+  const s = await state(page);
+  const ok = ready && r.once === 1 && s.streams === 1 && !s.pending && s.firstN > 1 && !s.chip && s.undelivered === 0;
+  report('e: answers held past 2.5 s, link applied', ok, r, s, ` | first number on the new stream ${s.firstN}`);
+  await ctx.close();
+}
+
+// f: a slow reader: raw mode, not reading for 20 s, printing all the while. The
+// paste is 96 KB in twelve pieces, past what the terminal's own buffers take,
+// so the machine's typing blocks until the program ends, and its acks stop for
+// that long while output goes on.
+async function caseF() {
+  const { ctx, page, ready } = await open();
+  const body = 'abcdefghijklmnopqrstuvwxyz0123456789'.repeat(222); // 7992
+  const pieces = Array.from({ length: 12 }, (_, i) => 'Q' + String.fromCharCode(65 + i) + body.slice(0, 7994) + (i === 11 ? 'TAILZ9' : ''));
+  // Typed a key at a time, a repeated one a few ms after the one before (the page drops a repeat within 5 ms).
+  await page.evaluate(async () => { const t = window.__term; let prev = ''; for (const c of "bash -c 'stty raw -echo; for i in $(seq 1 200); do printf \"tick%d\\r\\n\" $i; sleep 0.1; done; stty sane'\r") { if (c === prev) await new Promise((r) => setTimeout(r, 12)); t.input(c, true); prev = c; } });
+  await page.waitForTimeout(1500);
+  await page.evaluate(async (ps) => { for (const p of ps) { window.__term.input(p, true); await new Promise((r) => setTimeout(r, 30)); } }, pieces);
+  // The chip looked at every 500 ms while the program holds its input: it must never say undelivered.
+  const seen = await page.evaluate(async () => { let n = 0, text = ''; for (let i = 0; i < 90; i++) { const c = document.getElementById('held-chip'); const t = c && !c.hidden ? document.getElementById('held-chip-text').textContent : ''; if (/delivered/.test(t)) { n++; text = t; } await new Promise((r) => setTimeout(r, 500)); } return { n, text }; });
+  const r = await page.evaluate(() => { const b = window.__term.buffer.active, rows = []; let s = ''; for (let y = 0; y < b.length; y++) { const l = b.getLine(y); if (l) { const x = l.translateToString(true); rows.push(x); s += x; } } return { once: s.replace(/\s+/g, '').split('TAILZ9').length - 1, tail: rows.filter((x) => x.trim()).slice(-2).map((x) => x.slice(-40)) }; });
+  const s = await state(page);
+  const ok = ready && r.once === 1 && !s.chip && s.undelivered === 0 && s.unacked === 0 && s.acks && seen.n === 0;
+  report('f: slow reader, 96 KB paste', ok, r, s, ` | chip said undelivered while blocked: ${seen.n ? seen.n + ' looks ("' + seen.text + '")' : 'never'}`);
+  await ctx.close();
+}
+// g: the link answer never comes; its wait is capped.
+async function caseG() {
+  const { ctx, page, ready } = await open();
+  const r = await typeThrough(page, 25, 'noanswer', 25000);
+  const s = await state(page);
+  const ok = ready && r.once === 1 && /typed, not sent yet/.test(r.chipMid) && s.streams === 1 && !s.pending && s.firstN > 1 && !s.chip && s.undelivered === 0;
+  report('g: link answer never comes, wait capped', ok, r, s, ` | chip while waiting: ${r.chipMid ? '"' + r.chipMid + '"' : 'none'} | first number on the new stream ${s.firstN}`);
+  await ctx.close();
+}
+
+// h: old keys (KLMNO) undelivered across a fallback; the channel then reopens.
+async function caseH() {
+  const { ctx, page, ready } = await open();
+  const typeKeys = (s) => page.evaluate(async (s) => { for (const c of s) { window.__term.input(c, true); await new Promise((r) => setTimeout(r, 120)); } }, s);
+  await typeKeys('abcdefghij');
+  await page.waitForTimeout(2500);
+  await page.evaluate(() => { window.__dropInner.add('data'); window.__dropTerm = true; });
+  await typeKeys('KLMNO');
+  await page.waitForTimeout(500);
+  // The reconnect falls back (no link, no ack answer); the old keys stay undelivered past the drain.
+  await page.evaluate(() => { window.__dropInner.add('term_link'); window.__dropInner.add('term_ack'); try { ws.close(); } catch (_) {} });
+  await page.waitForTimeout(12000);
+  await page.evaluate(() => { window.__dropInner.clear(); window.__dropTerm = false; try { retryWebRTC('rig', 0); } catch (_) {} });
+  await page.waitForFunction(() => { try { return rtcTerm && rtcTerm.readyState === 'open'; } catch (_) { return false; } }, null, { timeout: 20000 }).catch(() => {});
+  await page.waitForTimeout(3000);
+  await typeKeys('pqrstuvwxyz');
+  await page.waitForTimeout(8000);
+  const r = await page.evaluate(() => { const b = window.__term.buffer.active, rows = []; let s = ''; for (let y = 0; y < b.length; y++) { const l = b.getLine(y); if (l) { const x = l.translateToString(true); rows.push(x); s += x; } } const f = s.replace(/\s+/g, ''); return { once: f.split('abcdefghijpqrstuvwxyz').length - 1, old: (f.match(/KLMNO|[KLMNO]{2,}/g) || []).length, tail: rows.filter((x) => x.trim()).slice(-4) }; });
+  const s = await state(page);
+  const ok = ready && r.once === 1 && r.old === 0 && /^5 characters may not have been delivered$/.test(s.chip);
+  report('h: superseded old keys, channel back', ok, r, s, ` | old keys typed ${r.old}x (want 0) | in order: ${r.once === 1 ? 'yes' : 'no'}`);
+  await ctx.close();
+}
+
+// i: page-level. Five undelivered groups: #1 a count of this process (stream
+// 901) with two pieces, 'zza' (n=1) and 'zzf' (n=2); #2 the keys-held-too-long
+// kind (no count, n=0, 'zzb'); #3-#5 superseded counts (903-905, 'zzc'-'zze').
+// The cap merges #1 and #2 into one detached group, each piece keeping its
+// own count. Then:
+//   - an ack {901, 1}: clears 'zza' only (it was typed); 'zzf' and the
+//     held-late 'zzb' stay in the chip (15 characters);
+//   - the channel reopened (termResendOld): nothing is sent;
+//   - termContinue over #1's count: 'zzf' is in the merged group already, so
+//     it is not listed again (still 15);
+//   - Send (typedLedgerTake): each key once.
+async function caseI() {
+  const { ctx, page, ready } = await open();
+  const r = await page.evaluate(() => {
+    let sent = 0; const real = rtcTerm && rtcTerm.send.bind(rtcTerm);
+    if (rtcTerm) rtcTerm.send = (d) => { sent++; return real(d); };
+    const chars = () => undeliveredChars();
+    const piece = (n, s) => ({ n, at: Date.now(), data: '', plain: btoa(s) });
+    const a = piece(1, 'zza'), f = piece(2, 'zzf');
+    const st1 = { stream: 901, acks: true, termEpoch: termCaps.epoch, termSent: [a, f] };
+    liveOrphans.push({ st: st1, sid: sessionId, pieces: [a, f], unconf: [a, f], at: Date.now(), state: 'undelivered' });
+    liveOrphans.push({ st: null, sid: sessionId, pieces: [], unconf: [{ n: 0, at: Date.now(), plain: btoa('zzb') }], at: Date.now() + 1, state: 'undelivered' });
+    for (let i = 2; i < 5; i++) {
+      const p = piece(1, 'zz' + 'abcde'[i]);
+      const st = { stream: 901 + i, acks: true, termEpoch: termCaps.epoch, termSent: [p], termSuperseded: true };
+      liveOrphans.push({ st, sid: sessionId, pieces: [p], unconf: [p], at: Date.now() + i, state: 'undelivered' });
+    }
+    termCapUndelivered();
+    const merged = chars(), groups = liveOrphans.filter((g) => g.state === 'undelivered').length;
+    const detached = liveOrphans.filter((g) => g.state === 'undelivered' && !g.st).length;
+    termLastSt = st1; termLastSid = sessionId; // its count still known, as a recent one is
+    onTermAck(901, 1, termCaps.epoch);
+    const afterAck = chars();
+    termResendOld();
+    termContinue({ stream: 999, termEpoch: termCaps.epoch }, st1);
+    const afterContinue = chars();
+    if (rtcTerm && real) rtcTerm.send = real;
+    const text = typedLedgerTake();
+    const each = ['zza', 'zzb', 'zzc', 'zzd', 'zze', 'zzf'].map((k) => text.split(k).length - 1).join('');
+    return { merged, groups, detached, afterAck, afterContinue, sent, text: text.length, each, once: 1, tail: [] };
+  });
+  const s = await state(page);
+  // each: how many times Send would type zza..zzf: 0 for zza (acked), 1 for the rest.
+  const ok = ready && r.merged === 18 && r.groups === 4 && r.detached === 1 && r.afterAck === 15 && r.afterContinue === 15 && r.sent === 0 && r.each === '011111';
+  report('i: merged undelivered groups stay put', ok, r, s, ` | chip ${r.merged} then ${r.afterAck} after the ack, ${r.afterContinue} after termContinue (want 18, 15, 15) | sent ${r.sent} (want 0) | groups ${r.groups}, detached ${r.detached} | Send types zza-zzf ${r.each} times (want 011111)`);
+  await ctx.close();
+}
+
+const only = process.env.CASES || 'a,b,c,d,e,f,g,h,i';
+if (only.includes('a')) await caseA();
+if (only.includes('b')) await caseB();
+if (only.includes('c')) await caseC();
+if (only.includes('d')) await caseD();
+if (only.includes('e')) await caseE();
+if (only.includes('f')) await caseF();
+if (only.includes('g')) await caseG();
+if (only.includes('h')) await caseH();
+if (only.includes('i')) await caseI();
+await browser.close();
+process.exit(missed ? 1 : 0);
