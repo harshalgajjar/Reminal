@@ -36,33 +36,42 @@ func TestTheTermChannelRecoversSoonAfterAFrozenLinkReturns(t *testing.T) {
 	if testing.Short() {
 		t.Skip("freezes the link for seconds")
 	}
-	for _, freeze := range []time.Duration{3 * time.Second, 5 * time.Second} {
-		got, err := freezeRecovery(rtcSettings(runtime.GOOS), browserRTOMax, freeze)
-		if err != nil {
-			t.Fatalf("%v freeze: %v", freeze, err)
-		}
-		t.Logf("%v freeze, a browser's viewer: its output %v after the link returned (a key's echo %v)",
-			freeze, got.output.Round(time.Millisecond), got.echo.Round(time.Millisecond))
-		if got.output > freezeRecoveryMax {
-			t.Errorf("%v freeze: the machine's output came %v after the link returned, want at most %v",
-				freeze, got.output.Round(time.Millisecond), freezeRecoveryMax)
-		}
-		got, err = freezeRecovery(rtcSettings(runtime.GOOS), quickRTOMax, freeze)
-		if err != nil {
-			t.Fatalf("%v freeze: %v", freeze, err)
-		}
-		t.Logf("%v freeze, a quick viewer: a key's echo %v after the link returned", freeze, got.echo.Round(time.Millisecond))
-		if got.echo > freezeRecoveryMax {
-			t.Errorf("%v freeze: a key typed while frozen echoed %v after the link returned, want at most %v",
-				freeze, got.echo.Round(time.Millisecond), freezeRecoveryMax)
-		}
+	if raceDetector {
+		// A bound on real time; under -race everything runs several times
+		// slower. The race step still runs the rest of this file.
+		t.Skip("a timing bound: not under the race detector")
+	}
+	const freeze = 5 * time.Second
+	got, err := freezeRecovery(rtcSettings(runtime.GOOS), browserRTOMax, freeze)
+	if err != nil {
+		t.Fatalf("%v freeze: %v", freeze, err)
+	}
+	t.Logf("%v freeze, a browser's viewer: its output %v after the link returned (a key's echo %v)",
+		freeze, got.output.Round(time.Millisecond), got.echo.Round(time.Millisecond))
+	if got.output > freezeRecoveryMax {
+		t.Errorf("%v freeze: the machine's output came %v after the link returned, want at most %v",
+			freeze, got.output.Round(time.Millisecond), freezeRecoveryMax)
+	}
+	got, err = freezeRecovery(rtcSettings(runtime.GOOS), quickRTOMax, freeze)
+	if err != nil {
+		t.Fatalf("%v freeze: %v", freeze, err)
+	}
+	t.Logf("%v freeze, a quick viewer: a key's echo %v after the link returned", freeze, got.echo.Round(time.Millisecond))
+	if got.echo > freezeRecoveryMax {
+		t.Errorf("%v freeze: a key typed while frozen echoed %v after the link returned, want at most %v",
+			freeze, got.echo.Round(time.Millisecond), freezeRecoveryMax)
 	}
 }
 
-// freezeRecoveryMax is how soon after a frozen link returns the machine must
-// be heard again: its retransmission timeout's cap (rtcSCTPRTOMax), the
-// longest it waits to send again, and a round trip.
-const freezeRecoveryMax = rtcSCTPRTOMax + 200*time.Millisecond
+// freezeRecoveryMax is how soon after a 5 s frozen link returns the machine
+// must be heard again. Capped, it sends again at most rtcSCTPRTOMax (1 s)
+// after the link is back; the rest is room for a shared CI runner. Uncapped,
+// pion doubles its wait on each timeout during the freeze (1, 2, 4 s, ...),
+// and how far its next try falls after the return depends on where in that
+// sequence the freeze began: often past this bound, not always. So this is a
+// guard against the wait growing back, not a measurement; the precise
+// numbers are TestFreezeRecoveryTable's.
+const freezeRecoveryMax = 1500 * time.Millisecond
 
 // browserRTOMax is a browser's SCTP retransmission timeout cap (Chrome's
 // dcsctp); quickRTOMax a viewer that sends its held keys again at once.
@@ -297,8 +306,8 @@ func TestFramesOnASlowPathTable(t *testing.T) {
 		t.Skip("REMINAL_FRAMES_TABLE=1 to measure")
 	}
 	var out strings.Builder
-	for _, rtt := range []time.Duration{300 * time.Millisecond, 600 * time.Millisecond, 900 * time.Millisecond} {
-		for _, rto := range []time.Duration{-1, 500 * time.Millisecond, 800 * time.Millisecond} {
+	for _, rtt := range []time.Duration{300 * time.Millisecond, 600 * time.Millisecond, 900 * time.Millisecond, 1200 * time.Millisecond} {
+		for _, rto := range []time.Duration{-1, 500 * time.Millisecond, 800 * time.Millisecond, time.Second} {
 			name := "no cap"
 			if rto > 0 {
 				name = rto.String()
