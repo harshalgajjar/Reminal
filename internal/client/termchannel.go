@@ -184,6 +184,7 @@ func (o *termOrder) forgetOldest() {
 //     cannot link its stream to someone else's and take its keystrokes;
 //   - the new stream has never typed on its own count (streamTyped, kept
 //     with the stream, so forgetting counts does not undo it).
+//
 // The answer, sealed, is a TypeTermLink back: {"stream", "from", "ok"}. A
 // viewer relies on the link only once it is told ok (a relay that predates
 // term_link drops it, and then nothing is answered).
