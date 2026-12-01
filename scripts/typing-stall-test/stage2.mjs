@@ -248,7 +248,12 @@ async function caseH() {
   await page.waitForTimeout(500);
   // The reconnect falls back (no link, no ack answer); the old keys stay undelivered past the drain.
   await page.evaluate(() => { window.__dropInner.add('term_link'); window.__dropInner.add('term_ack'); try { ws.close(); } catch (_) {} });
-  await page.waitForTimeout(12000);
+  // With the drops still on, until the reconnect's handshake is done (a machine whose PIN allowance the
+  // cases before used up answers "busy", and the page tries again up to a minute later) and its link wait
+  // has ended in the fallback: waited on, not timed, so a slow runner reads the same case as a fast one.
+  await page.waitForTimeout(1000);
+  await page.waitForFunction(() => { try { return inputLive() && sealState && !sealState.linkPending; } catch (_) { return false; } }, null, { timeout: 120000 }).catch(() => {});
+  await page.waitForTimeout(1500);
   await page.evaluate(() => { window.__dropInner.clear(); window.__dropTerm = false; try { retryWebRTC('rig', 0); } catch (_) {} });
   await page.waitForFunction(() => { try { return rtcTerm && rtcTerm.readyState === 'open'; } catch (_) { return false; } }, null, { timeout: 20000 }).catch(() => {});
   await page.waitForTimeout(3000);
