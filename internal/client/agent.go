@@ -656,6 +656,9 @@ type Agent struct {
 	// its PeerConnection state; guarded by rtcMu. See webrtc.go.
 	rtcMu    sync.Mutex
 	rtcPeers map[string]*rtcPeer
+	// termAck holds the acknowledgements of numbered terminal input owed
+	// (termchannel.go).
+	termAck termAcks
 }
 
 // AgentOptions configures startup behaviour. Zero-value runs the
@@ -3458,11 +3461,17 @@ func (a *Agent) runReader(conn *websocket.Conn, cursorCh chan uint64) error {
 			a.goGuarded("dir sleep", func() { a.handleDirSleep(conn, msg.Data) })
 		case protocol.TypeDirIntegrate:
 			a.goGuarded("dir integrate", func() { a.handleDirIntegrate(conn, msg.Data) })
+		case protocol.TypeTermLink:
+			// A viewer that handshook again goes on with its input count.
+			a.linkTermInput(conn, msg.Stream, msg.Data)
+		case protocol.TypeTermAck:
+			// A viewer that takes acknowledgements of its input asks for them.
+			a.wantTermAcks(conn, msg.Stream)
 		case protocol.TypeData:
 			// Numbered by its viewer: it is on the direct channel too, and
 			// whichever copy comes first is typed (termchannel.go).
 			if msg.Seq > 0 && msg.Stream != 0 {
-				if err := a.typeTermInput(msg.Stream, msg.Seq, msg.Data, false); err != nil {
+				if err := a.typeTermInput(msg.Stream, msg.Seq, msg.Data, termAckPath{conn: conn}); err != nil {
 					return err
 				}
 				continue
@@ -3491,6 +3500,10 @@ func (a *Agent) runReader(conn *websocket.Conn, cursorCh chan uint64) error {
 			// still grow the PTY back. Reset happens when the last
 			// viewer leaves (TypeClosed below).
 			a.coalesceViewerResize(rs.Viewer, rs.Cols, rs.Rows)
+			// Its tab is here, on the relay, on this stream: its direct
+			// channel's grace ends, and the stream is its (term_link binds to it).
+			a.peerViewerSeen(rs.Viewer)
+			a.noteStreamViewer(msg.Stream, rs.Viewer)
 			if a.sight.note(rs.Viewer, rs.Away) {
 				a.updateActiveViewers(int(a.curViewers.Load()))
 			}
@@ -3614,7 +3627,7 @@ func (a *Agent) runReader(conn *websocket.Conn, cursorCh chan uint64) error {
 			// A viewer wants a peer-to-peer frame channel; reply with an offer.
 			// Off the read loop: minting Cloudflare TURN creds is a network call
 			// that must not stall terminal I/O.
-			go a.handleWebRTCHello(conn, msg.Data)
+			go a.handleWebRTCHello(conn, msg.Data, msg.Stream)
 		case protocol.TypeWebRTCAnswer:
 			a.handleWebRTCAnswer(msg.Data)
 		case protocol.TypeWebRTCICE:
@@ -3627,7 +3640,9 @@ func (a *Agent) runReader(conn *websocket.Conn, cursorCh chan uint64) error {
 				agentNotify("  [%s] Remote viewer connected\n",
 					time.Now().Format("15:04:05"))
 			}
-			a.updateActiveViewers(msg.Count)
+			// A peer in its grace is still counted until its own viewer is
+			// seen (peerViewerSeen): a viewer coming ends no one else's.
+			a.updateActiveViewers(msg.Count + a.peersInGrace())
 			a.syncViewerList(msg.Count, true)
 			if msg.Count == 0 {
 				a.forgetViewerCaps() // no watchers left; stale records must not outlive them
@@ -3688,10 +3703,9 @@ func (a *Agent) runReader(conn *websocket.Conn, cursorCh chan uint64) error {
 				// connect as an owner" for a device that owns the machine. The
 				// peers are already out of the table under rtcMu, so a new
 				// viewer's peers are untouched by the close in flight.
-				go func() {
-					a.stopWindowStream("")
-					a.closeAllRTCPeers()
-				}()
+				// The window streams stop now. The peers each get their grace
+				// below, as on any viewer leaving.
+				go a.stopWindowStream("")
 				// Must not be dropped: a drag that filled winOps and left a button
 				// held is exactly when this fires, and a lost release strands the
 				// host's desktop in a grab. Guaranteed-delivery, off the reader.
@@ -3707,7 +3721,7 @@ func (a *Agent) runReader(conn *websocket.Conn, cursorCh chan uint64) error {
 			// relay only sends a count). Drop every stored wrap and
 			// ask whoever is still here to re-publish, so a departed
 			// phone's keyboard-open height cannot keep pinning the PTY.
-			rebroadcast := msg.Count > 0 && msg.Count < prevCount
+			grace, rebroadcast := viewerCountDrop(prevCount, msg.Count)
 			a.viewerSizeMu.Unlock()
 			if rebroadcast || msg.Count == 0 {
 				// Who is away is forgotten with the sizes, and reported
@@ -3722,7 +3736,18 @@ func (a *Agent) runReader(conn *websocket.Conn, cursorCh chan uint64) error {
 				sizeLog("viewer left, forget wraps  %s", a.sizeBook.dump())
 				a.sizeBook.forgetWraps()
 			}
-			a.updateActiveViewers(msg.Count)
+			// A viewer's socket closed and the relay does not say whose: every
+			// peer gets a grace (peersEnterGrace), and keeps its direct channel
+			// only if its own viewer is seen again within it (its size, asked
+			// for just below, or reported when it comes back). Meanwhile it
+			// carries only the input its viewer already holds.
+			if grace {
+				if n := a.peersEnterGrace(); n > 0 {
+					agentNotify("  [%s] %d viewer direct channel(s) still open; closing in %ds unless that viewer comes back\n",
+						time.Now().Format("15:04:05"), n, int(rtcViewerGrace/time.Second))
+				}
+			}
+			a.updateActiveViewers(msg.Count + a.peersInGrace())
 			a.syncViewerList(msg.Count, false)
 			// Sentinel (cols=0, rows=0) means "tell me your size".
 			if rebroadcast {
