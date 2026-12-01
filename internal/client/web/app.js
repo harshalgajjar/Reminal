@@ -3880,6 +3880,7 @@
       if (ws !== kexSock || cryptoKey || kexAttempts.get(msg.ex_id) !== att) return;
       sealState = st;
       cryptoKey = key;
+      termOnHandshake(st); // stage 2: acks asked for, and this stream linked to the count before it
       dbg('✓ handshake complete — session key set' + (sealState ? ', sealed frames' : ''));
       // In by PIN: not an owner here, even of a machine this device once owned
       // (ownership can be revoked on the host). Owner-only controls go.
@@ -4212,6 +4213,7 @@
       if (ws !== sock || sessionId !== sid || cryptoKey || ownerAttempts.get(msg.ex_id) !== att) return;
       sealState = st;
       cryptoKey = key;
+      termOnHandshake(st); // stage 2: acks asked for, and this stream linked to the count before it
       dbg('✓ owner handshake complete — PIN-free' + (sealState ? ', sealed frames' : ''));
       // As the PIN path: a "Machine is busy — retrying…" on the way is over.
       if (agentLive) setStatus(sessionId, 'connected');
@@ -6462,6 +6464,7 @@
           const { n, direct, st } = termNumber();
           if (n) {
             msg.seq = n;
+            termLastSt = st; termLastSid = sessionId; // stage 2: the count a reconnect links to
             termRemember(st, n, msg.data, plain);
             if (direct) { try { rtcTerm.send(JSON.stringify({ s: st.stream, n, data: msg.data })); if (typeDiag) typeDiag.sent('direct'); } catch (_) {} }
           }
@@ -7816,7 +7819,10 @@
       // A new socket means a fresh session key; tear down any peer connection so
       // it renegotiates cleanly (the agent may be a different process now). Clear
       // the cooldown so P2P is retried immediately — the network may have changed.
-      teardownWebRTC();
+      // Stage 2: not for a machine that links, to the same session, with its
+      // term channel open: its peer waits for this tab (grace) and the channel
+      // carries the terminal while this socket comes back (termKeepPeer).
+      if (!termKeepPeer()) teardownWebRTC();
       rtcRetryAt = 0;
 
       const fresh = lastSeq === 0;
@@ -8154,7 +8160,11 @@
               sealState = null;
               // The agent away: the resume sent with the handshake went with it.
               if (msg.type === 'agent_online') { kexAttempts.clear(); ownerAttempts.clear(); kexExID = ''; ownerCheckingSock = null; earlyResume = null; }
-              retryWebRTC('agent reattach', 0); // renegotiate P2P with the (possibly new) agent
+              // Stage 2: agent_online is a new process (what it takes is learned
+              // again from its offer); this page's own reconnect to a machine that
+              // links keeps the peer and its open term channel (termKeepPeer).
+              if (msg.type === 'agent_online') { termProcGone(); termCapsForget(); }
+              if (!termKeepPeer()) retryWebRTC('agent reattach', 0); // renegotiate P2P with the (possibly new) agent
               // Only when the kex_init auth_ok already sent cannot serve.
               // "connected" is the relay stating the agent was there as we
               // authed, so that kex_init reached it and a second is waste —
@@ -8323,6 +8333,14 @@
           } catch (_) {}
           break;
         }
+        // Stage 2: an ack of typed input, and the answer to a term_link (sent to
+        // every tab: each matched against this page's own streams).
+        case 'term_ack':
+          if (cryptoKey) await onTermAckRelay(msg);
+          break;
+        case 'term_link':
+          if (cryptoKey) await onTermLinkAnswer(msg);
+          break;
         case 'webrtc_ice': {
           if (!cryptoKey) break;
           try {
@@ -9056,6 +9074,7 @@
         // A lost socket's pieces not yet sent again go first, whatever path
         // made the page live (liveOrphansFlush queues them ahead on the socket).
         if (liveOrphans.some((g) => g.state === 'pending' && g.sid === sessionId)) liveOrphansFlush();
+        if (termLinkHold(data, n)) return; // stage 2: the new stream's link unanswered: kept in order, sent once it is
         const bytes = new TextEncoder().encode(data);
         let binary = '';
         bytes.forEach(b => binary += String.fromCharCode(b));
@@ -12489,19 +12508,21 @@
     function termRemember(st, n, data, plain) {
       const termSent = st.termSent;
       termSent.push({ n, data, plain, at: Date.now() });
-      while (termSent.length && termSent[0].at < (st.inAt || 0) &&
+      // stage 2: with acks (st.acks), only an acked piece is let go (onTermAck).
+      while (termSent.length && (st.acks ? termSent[0].acked : termSent[0].at < (st.inAt || 0)) &&
              (termSent.length > TERM_RESEND_MAX || Date.now() - termSent[0].at > TERM_RESEND_MS)) termSent.shift();
       typedLedgerChanged();
     }
     // A run that begins at the stream's piece 1 is not sent again: a machine
     // whose count was cleared (its table full) would take it all as new.
-    const termRunResendable = (st) => !!(st && st.termSent && st.termSent.length && st.termSent[0].n !== 1);
+    // stage 2: a machine that acks keeps its counts (one at a time, LRU): no piece-1 guard for it.
+    const termRunResendable = (st) => !!(st && st.termSent && st.termSent.length && (st.acks || st.termSent[0].n !== 1));
     function termResend() {
       const st = sealState;
       if (!rtcTerm || rtcTerm.readyState !== 'open' || !st || !st.stream || !termRunResendable(st)) return;
       const since = Date.now() - TERM_RESEND_MS;
       for (const p of st.termSent) {
-        if (p.at < since && p.at < (st.inAt || 0)) continue;
+        if (st.acks ? p.acked : (p.at < since && p.at < (st.inAt || 0))) continue; // stage 2: with acks, every unacked piece
         try { rtcTerm.send(JSON.stringify({ s: st.stream, n: p.n, data: p.data })); } catch (_) { return; }
       }
     }
@@ -12570,9 +12591,11 @@
         // again; that run, and anything for a machine that has not shown it
         // numbers input, stays undelivered for the person.
         const from = (g.st.inAt || 0) - LIVE_RESEND_MARGIN_MS;
-        const again = g.pieces.filter((p) => p.at >= from);
+        let again = g.pieces.filter((p) => p.at >= from);
+        const s2 = termSameProcess(g); // stage 2: a machine that acks, proven the same process by its tag (e)
+        if (s2) again = g.pieces.filter((p) => !p.acked);
         if (!again.length) { g.state = 'resent'; continue; }
-        if (!g.st.numbers || again[0].n === 1 || !liveSameProcess(g)) { g.state = 'undelivered'; continue; }
+        if (!s2 && (!g.st.numbers || again[0].n === 1 || !liveSameProcess(g))) { g.state = 'undelivered'; continue; }
         for (const p of again) sock.sendAs(JSON.stringify({ type: 'data', data: p.data, seq: p.n }), g.st);
         g.state = 'resent';
         sealState.relayFirst = true;
@@ -12592,7 +12615,7 @@
     function typedLedger() {
       const st = sealState;
       const b64text = (b) => { try { return new TextDecoder().decode(base64ToU8(b)); } catch (_) { return ''; } };
-      const pieces = (st && st.termSent ? st.termSent : []).map((p) => ({ n: p.n, typedAt: p.at, text: b64text(p.plain), paths: { relay: 'sent', direct: rtcTerm ? 'sent' : '-' }, state: p.at < (st.inAt || 0) ? 'confirmed' : 'sending', confirmedBy: 'echo' }));
+      const pieces = (st && st.termSent ? st.termSent : []).map((p) => ({ n: p.n, typedAt: p.at, text: b64text(p.plain), paths: { relay: 'sent', direct: rtcTerm ? 'sent' : '-' }, state: p.acked || (!st.acks && p.at < (st.inAt || 0)) ? 'confirmed' : 'sending', confirmedBy: p.acked ? 'ack' : 'echo' })); // stage 2: by ack where the machine acks
       const undelivered = [];
       for (const g of liveOrphans) if (g.state === 'undelivered') for (const p of g.unconf) undelivered.push({ n: p.n, typedAt: p.at, text: b64text(p.plain), state: 'undelivered' });
       return { pieces, undelivered, held: heldInput.map((h) => ({ text: h.data })), epoch: st ? st.stream : 0 };
@@ -12625,6 +12648,360 @@
         return n;
       } catch (_) { return 0; }
     }
+    // ===== Stage 2: acks and term_link (the machine side: mbb-machine-grace) =====
+    // A machine that takes term_link says so on its WebRTC offer (termLink);
+    // one that acks the typed input it is asked to says termAck (builds before
+    // it: termLink alone, which acks too); termEpoch is its process's tag. All
+    // learned per session from its offer, and forgotten when its process goes
+    // (agent_online, or another tag). An older machine sees none of this: no ack
+    // request, no term_link, nothing held, its peer torn down on a reconnect as
+    // before, its pieces numbered, kept and sent again exactly as stage 1.
+    //
+    // Acks {s, n, e}: asked for on each handshake's stream (a sealed term_ack,
+    // Data ignored; answered at once) and by the hello (termAck). They come back
+    // on the path a copy came on: {"ack":{s,n,e}} on the term channel, a sealed
+    // term_ack on the relay (sent to every tab: matched by s against this page's
+    // own streams, and by e against the process). n is how far that count is
+    // typed: a piece at or under it is confirmed (p.acked). Then only an acked
+    // piece is let go (termRemember), and every unacked one goes again on any
+    // path that comes up (termResend, termLinkOk, liveOrphansFlush), with no
+    // piece-1 guard (st.acks).
+    //
+    // term_link: a new handshake's stream (a reconnect) goes on with the count
+    // of the stream before it, once the machine says ok. On the new socket: the
+    // ack request, a resize (it carries this tab's tag, which the machine binds
+    // a stream to), then term_link {from: the old stream}; until the answer
+    // nothing numbered goes on the new stream (termLinkHold keeps it, in order).
+    // ok: the new stream's count IS the old one's (the same pieces, the same
+    // number), and the unacked pieces go again on it. The answer is waited for
+    // as long as the socket is open once its ack request was answered (no
+    // timeout: termLinkWatch). Not ok, or no ack request answered within
+    // TERM_LINK_WAIT_MS (a relay that drops new types, or one that is slow):
+    // the wait stops once the old count's channel copies in flight are acked
+    // or TERM_LINK_DRAIN_MS has passed, and numbering goes on where the old
+    // count was, on the new stream (termContinue: right whether or not the
+    // machine applied the link). Never a new count from 1.
+    const TERM_LINK_WAIT_MS = 2500, TERM_LINK_CAP_MS = 10000, TERM_LINK_DRAIN_MS = 5000, TERM_UNACKED_MAX = 512;
+    // termCaps: the session whose machine process takes term_link (link) and
+    // acks (acks: the offer's termAck, or termLink on builds before it), and
+    // that process's tag (epoch: the offer's termEpoch, or the first ack's e).
+    let termCaps = { sid: '', link: false, acks: false, epoch: '' };
+    let termLastSt = null, termLastSid = '';  // the handshake state that last numbered input, and its session
+    const termCapable = () => !!(termCaps.link && termCaps.sid === sessionId);
+    const termAcking = () => !!(termCaps.acks && termCaps.sid === sessionId);
+    // The offer: what this machine takes, and its process's tag. Another tag
+    // for the same session is another process: as agent_online (termProcGone).
+    function termCapsSeen(payload) {
+      const epoch = typeof payload.termEpoch === 'string' ? payload.termEpoch : '';
+      if (termCaps.sid === sessionId && termCaps.epoch && epoch && epoch !== termCaps.epoch) { termProcGone(); termCapsForget(); }
+      termCaps = { sid: sessionId, link: !!payload.termLink, acks: !!(payload.termAck || payload.termLink), epoch: epoch || (termCaps.sid === sessionId ? termCaps.epoch : '') };
+      if (sealState && !sealState.termEpoch) sealState.termEpoch = termCaps.epoch;
+      termAskAcks(sealState);
+    }
+    function termCapsForget() { termCaps = { sid: '', link: false, acks: false, epoch: '' }; termLastSt = null; termLastSid = ''; }
+    // A message's e against the process this page knows: false (ignored) when
+    // it is another's; a first e seen is taken as this session's.
+    function termEpochOK(e) {
+      if (typeof e !== 'string' || !e) return true; // a build before epochs
+      if (!termCaps.epoch) { if (termCaps.sid === sessionId) termCaps.epoch = e; return true; }
+      return e === termCaps.epoch;
+    }
+    // A lost socket's group proven to belong to the machine process there now,
+    // the stage-2 way: the machine acks, and the group's count carries the same
+    // tag (e) as the process this page knows. Then its unacked pieces go again
+    // (dropped there if typed); otherwise the stage-1 rule (liveSameProcess).
+    function termSameProcess(g) {
+      const st = g && g.st;
+      return !!(st && st.acks && !st.termOld && !st.acksDead && !st.termSuperseded && st.termEpoch && termCaps.epoch && st.termEpoch === termCaps.epoch && termCaps.sid === g.sid && g.sid === sessionId);
+    }
+    function termAskAcks(st) {
+      if (!st || !st.stream || st.ackAsked || st !== sealState || !termAcking() || !ws || ws.readyState !== WebSocket.OPEN) return;
+      st.ackAsked = true;
+      try { ws.send(JSON.stringify({ type: 'term_ack', data: '' })); } catch (_) {}
+    }
+    function termKeepPeer() { return termCapable() && !!(rtcTerm && rtcTerm.readyState === 'open'); }
+    function termCountsFor(s) {
+      const out = [], seen = new Set();
+      for (const st of [sealState, termLastSt, ...liveOrphans.map((g) => g.st)]) {
+        if (!st || seen.has(st) || !st.termSent || st.termOld) continue; // A6: never an old process's (one taken as not acking still has its acks matched: it leaves the chip when covered)
+        if (termCaps.epoch && st.termEpoch && st.termEpoch !== termCaps.epoch) continue; // A6: another process's count
+        seen.add(st);
+        if (st.stream === s || (st.countStreams && st.countStreams.has(s))) out.push(st);
+      }
+      return out;
+    }
+    // An ack {s, n, e}: input of stream s is typed up to n (its count's). The
+    // current handshake's own stream acked (the machine answers the request at
+    // once) proves this relay carries what is new to it: term_link included.
+    function onTermAck(s, n, e) {
+      s = Number(s); n = Number(n);
+      if (!s || !(n >= 0)) return;
+      if (!termEpochOK(e)) {
+        // Another process: what this page holds is the old one's (A6).
+        if (termCaps.sid === sessionId && termCaps.epoch) { termProcGone(); termCapsForget(); }
+        return;
+      }
+      const cur = sealState;
+      termLastAckAt = Date.now(); // M1: acks come on the ack paths (an ack of any count)
+      if (cur && cur.stream === s) cur.ackSeen = true;
+      let changed = false;
+      const counts = termCountsFor(s);
+      for (const st of counts) {
+        if (!st.acksDead) st.acks = true; // one taken as not acking stays stage 1, but its pieces are still matched
+        if (!st.termEpoch) st.termEpoch = termCaps.epoch;
+        st.lastAckAt = Date.now(); // M1: this count's last ack
+        for (const p of st.termSent) if (p.n <= n && !p.acked) { p.acked = true; changed = true; }
+      }
+      // A group's pieces covered (also those moved to the chip: by the ack
+      // check, or as superseded): out of the chip; all of them: nothing to send
+      // again, nothing undelivered.
+      for (const g of liveOrphans) {
+        if (g.st && counts.includes(g.st)) for (const p of g.pieces) if (p.n <= n && !p.acked) { p.acked = true; changed = true; }
+        // The merged group (no st): each piece by its own count; one with none is never matched.
+        if (!g.st && g.state === 'undelivered') {
+          for (const p of g.unconf) if (p.st && counts.includes(p.st) && p.n <= n && !p.acked) { p.acked = true; changed = true; }
+          if (g.unconf.some((p) => p.acked)) { g.unconf = g.unconf.filter((p) => !p.acked); changed = true; if (!g.unconf.length) g.state = 'resent'; }
+          continue;
+        }
+        if (!g.st || g.st.termOld || (g.state !== 'pending' && g.state !== 'undelivered')) continue;
+        if (g.unconf && g.unconf.some((p) => p.acked)) { g.unconf = g.unconf.filter((p) => !p.acked); changed = true; }
+        if (g.pieces.length && g.pieces.every((p) => p.acked)) { g.state = 'resent'; changed = true; }
+      }
+      if (cur && cur.linkPending && cur.linkPending.draining) termLinkRelease(cur);
+      if (changed) typedLedgerChanged();
+    }
+    async function onTermAckRelay(msg) {
+      let o;
+      try { o = JSON.parse(new TextDecoder().decode(await decrypt(cryptoKey, msg.data))); } catch (_) { return; }
+      if (o) onTermAck(o.s, o.n, o.e);
+    }
+    function termOnHandshake(st) {
+      if (!st || !st.stream) return;
+      st.countStreams = new Set([st.stream]);
+      st.termEpoch = termCaps.sid === sessionId ? termCaps.epoch : '';
+      if (!termAcking() && !termCapable()) return;
+      termAskAcks(st); // first on the new socket: its answer proves the relay carries term_link too
+      const prev = termLastSt;
+      if (!termCapable() || !prev || prev === st || prev.termOld || prev.acksDead || termLastSid !== sessionId || !prev.termN || !prev.stream) return;
+      termLinkSend(st, prev);
+    }
+    // The link's wait, looked at every second while it is unanswered. What is
+    // typed meanwhile is held (heldInput: the chip says so) and sent when it ends:
+    //   - the socket gone (another handshake, or none): the held keys stay held,
+    //     for the next socket;
+    //   - no ack either after TERM_LINK_WAIT_MS: a relay that drops new types
+    //     (the machine never saw the link): the fallback (termLinkFail);
+    //   - the ack request answered (the relay carries new types, so term_link
+    //     reached it too): waited for, up to TERM_LINK_CAP_MS, then the fallback
+    //     all the same. That is safe whether or not the machine applied the link:
+    //     termContinue goes on with the old count's numbering on the new stream,
+    //     never a new count from 1.
+    function termLinkWatch(st) {
+      const lp = st.linkPending;
+      if (!lp || lp.draining) return;
+      if (st !== sealState || !ws || ws.readyState !== WebSocket.OPEN) { clearTimeout(lp.timer); st.linkPending = null; return; } // its held keys stay held (heldInput), for the next socket
+      if (Date.now() - lp.at > TERM_LINK_CAP_MS) { termLinkFail(st); return; } // M2: never a wait without end (termContinue is right either way)
+      if (!st.ackSeen && Date.now() - lp.at > TERM_LINK_WAIT_MS) { termLinkFail(st); return; }
+      lp.timer = setTimeout(() => termLinkWatch(st), 1000);
+    }
+    async function termLinkSend(st, prev) {
+      // Set before anything is awaited: what is typed from now on waits (termLinkHold).
+      st.linkPending = { prev, draining: false, at: Date.now(), timer: setTimeout(() => termLinkWatch(st), 1000) };
+      try {
+        await send({ type: 'resize', cols: term.cols, rows: term.rows }); // the tab's tag on this stream, before the link
+        if (sealState !== st || !cryptoKey) return;
+        const data = await encrypt(cryptoKey, JSON.stringify({ from: prev.stream }));
+        if (sealState !== st || !ws || ws.readyState !== WebSocket.OPEN) return;
+        ws.send(JSON.stringify({ type: 'term_link', data }));
+      } catch (_) { termLinkFail(st); }
+    }
+    // The answer {stream, from, ok, e}, sent to every tab: this socket's own
+    // only, from the process this page knows.
+    async function onTermLinkAnswer(msg) {
+      let o;
+      try { o = JSON.parse(new TextDecoder().decode(await decrypt(cryptoKey, msg.data))); } catch (_) { return; }
+      const st = sealState;
+      if (!o || !st || !st.linkPending || st.linkPending.draining || Number(o.stream) !== st.stream || !termEpochOK(o.e)) return;
+      if (o.ok === true && Number(o.from) === st.linkPending.prev.stream) termLinkOk(st); else termLinkFail(st);
+    }
+    function termLinkOk(st) {
+      const { prev, timer } = st.linkPending;
+      clearTimeout(timer);
+      st.linkPending = null;
+      // One count: the same pieces object, the same number, the same streams
+      // (F1: by the handshake state object, never by a stream number).
+      st.termN = prev.termN; st.termSent = prev.termSent; st.acks = !!prev.acks;
+      prev.countStreams = prev.countStreams || new Set([prev.stream]);
+      prev.countStreams.add(st.stream);
+      st.countStreams = prev.countStreams;
+      // What the old socket may have taken goes again here, on the new stream
+      // (the machine drops what it typed): not again on the old one as well.
+      for (const g of liveOrphans) if (g.st === prev && g.state === 'pending') g.state = 'resent';
+      for (const p of st.termSent) if (!p.acked) { try { ws.send(JSON.stringify({ type: 'data', data: p.data, seq: p.n })); } catch (_) {} }
+      termMergedDrop(st.termSent.filter((p) => !p.acked)); // sent again on the linked count: out of the merged group, so Send never types them too
+      termLastSt = st; termLastSid = sessionId;
+      termLinkFlush();
+      typedLedgerChanged();
+    }
+    // Not linked as far as this page knows (ok false, or no ack answer in time):
+    // the wait stops once the old count's channel copies in flight are acked or
+    // TERM_LINK_DRAIN_MS has passed, and then termContinue, which is right
+    // whether or not the machine applied the link (a slow relay's late ok).
+    function termLinkFail(st) {
+      const lp = st.linkPending;
+      if (!lp || lp.draining) return;
+      clearTimeout(lp.timer);
+      lp.draining = true;
+      lp.timer = setTimeout(() => termLinkRelease(st, true), TERM_LINK_DRAIN_MS);
+      termLinkRelease(st);
+    }
+    function termLinkRelease(st, force) {
+      const lp = st.linkPending;
+      if (!lp || !lp.draining) return;
+      const inFlight = !!(rtcTerm && rtcTerm.readyState === 'open' && lp.prev.acks && lp.prev.termSent && lp.prev.termSent.some((p) => !p.acked));
+      if (inFlight && !force) return;
+      clearTimeout(lp.timer);
+      st.linkPending = null;
+      termContinue(st, lp.prev);
+      termLinkFlush();
+    }
+    // After a fallback: never a new count from 1. A slow relay may have carried
+    // the link after all, and on a linked stream a new count's pieces are at or
+    // under the old count's last: dropped as typed, and acked (lost). So:
+    //   - new keys go on numbering where the old count was, every copy (relay
+    //     and channel) addressed to this new stream: linked, the next number of
+    //     the old count; not linked, the new stream's own count takes them (a
+    //     relay copy may skip ahead; a channel copy waits for it). Once either way;
+    //   - the old count is superseded from here (prev.termSuperseded): its
+    //     unacked pieces are never sent again by themselves (not by
+    //     termResendOld, not by liveOrphansFlush). On an unlinked new stream,
+    //     an old piece typed now would land after the newer keys, out of order.
+    //     They are in the chip ("may not have been delivered"), for the person
+    //     to send or discard; an ack that covers them still takes them out of
+    //     it (onTermAck). Only the old count's pieces still in flight on the
+    //     channel can land (the drain before this waited for them).
+    // A late ok after this changes nothing: the numbering is the same either way.
+    function termContinue(st, prev) {
+      if (!prev || !prev.termSent || st.termSent) return;
+      st.termN = prev.termN; st.termSent = []; st.acks = !!prev.acks;
+      if (!st.termEpoch) st.termEpoch = prev.termEpoch;
+      termLastSt = st; termLastSid = sessionId;
+      prev.termSuperseded = true;
+      const inMerged = termMergedPieces(), unacked = prev.termSent.filter((p) => !p.acked && !inMerged.has(p)); // a piece in the merged group is not listed twice
+      if (!unacked.length) return;
+      let g = liveOrphans.find((x) => x.st === prev);
+      if (!g) { g = { st: prev, sid: sessionId, pieces: unacked, unconf: unacked, at: Date.now(), state: 'undelivered' }; liveOrphans.push(g); }
+      g.unconf = unacked; g.state = 'undelivered';
+      termCapUndelivered();
+      typedLedgerChanged();
+    }
+    // The term channel open again: a lost socket's unacked pieces go again on
+    // it, each to the stream it was numbered on (dropped there if typed).
+    function termResendOld() {
+      if (!rtcTerm || rtcTerm.readyState !== 'open') return;
+      for (const g of liveOrphans) {
+        if (!termSameProcess(g) || (g.state !== 'pending' && g.state !== 'undelivered')) continue;
+        for (const p of g.pieces) if (!p.acked) { try { rtcTerm.send(JSON.stringify({ s: g.st.stream, n: p.n, data: p.data })); } catch (_) { return; } }
+      }
+    }
+    // (data, n: deliverInput's.) Held as any key that cannot go yet is
+    // (holdInput): in the ledger and the chip ("typed, not sent yet"), and every
+    // key typed after it is held behind it (deliverInput). Sent when the link's
+    // wait ends (termLinkFlush), or on the next socket if this one goes.
+    function termLinkHold(data, n) {
+      const st = sealState;
+      if (!st || !st.linkPending) return false;
+      holdInput(data, n); // M2: held as any key is (heldInput): the chip says "typed, not sent yet"
+      return true;
+    }
+    function termLinkFlush() { flushHeldInput(); }
+    // A6: the machine's process went (agent_online). What its lost sockets may
+    // have taken cannot be sent again to the new one (its counts are gone), and
+    // a new process's ack must never confirm a piece of the old one: every
+    // count of the old process is marked old (termCountsFor skips it), and its
+    // lost sockets' pieces not acked go to undelivered, for the person.
+    let termProc = 1; // this page's count of the machine processes it has seen
+    function termProcGone() {
+      termProc++;
+      for (const g of liveOrphans) {
+        if (!g.st) continue; // a group of keys held too long (no count of its own)
+        g.st.termOld = true;
+        // Pending (not yet sent again), and the one liveLost just made for the
+        // handshake the restart ended: with acks, exactly the unacked pieces are
+        // undelivered (liveLost picks by what came back after, not by acks).
+        if (g.state !== 'pending' && !(g.state === 'undelivered' && g.st.acks)) continue;
+        g.unconf = g.pieces.filter((p) => !p.acked && (g.st.acks || p.at >= (g.st.inAt || 0)));
+        g.state = g.unconf.length ? 'undelivered' : 'resent';
+      }
+      if (termLastSt) termLastSt.termOld = true;
+      typedLedgerChanged();
+    }
+    // A7: a machine that said it acks, and stopped acking this count. Never on
+    // the output alone: the machine acks a piece only once it is typed, and
+    // typing blocks while a program is not reading its input (a paste into one
+    // busy printing), so output can go on for long with no ack while the pieces
+    // are still to be typed: taken as undelivered then, Send would type them
+    // twice. So it is measured from this count's last ack (or its oldest unacked
+    // piece, if later), and only while acks still come on the ack paths (another
+    // count's, termLastAckAt) without covering it: TERM_ACK_STALE_MS. Or the
+    // list is past its own cap (TERM_UNACKED_MAX), whatever the path. Then that
+    // handshake is stage 1 from then on (st.acksDead), and its unacked pieces go
+    // to the chip ("may not have been delivered"): never kept without bound,
+    // never let go unsaid. Looked at every few seconds (the current handshake's).
+    const TERM_ACK_STALE_MS = 30000;
+    let termLastAckAt = 0; // when an ack of this machine process last came, on either path
+    function termAckCheck(st) {
+      termCapUndelivered();
+      if (!st || !st.acks || st.acksDead || !st.termSent) return;
+      const oldest = st.termSent.find((p) => !p.acked);
+      if (!oldest) return;
+      const unackedN = st.termSent.filter((p) => !p.acked).length;
+      const over = unackedN > TERM_UNACKED_MAX;
+      const since = Math.max(oldest.at, st.lastAckAt || 0);
+      if (!over && !(Date.now() - since > TERM_ACK_STALE_MS && termLastAckAt > since + 1000)) return;
+      const inMerged = termMergedPieces(), unacked = st.termSent.filter((p) => !p.acked && !inMerged.has(p)); // never listed twice
+      st.acks = false; st.acksDead = true;
+      for (let i = st.termSent.length - 1; i >= 0; i--) if (!st.termSent[i].acked) st.termSent.splice(i, 1);
+      liveOrphans.push({ st, sid: sessionId, pieces: unacked, unconf: unacked, at: Date.now(), state: 'undelivered' });
+      termCapUndelivered();
+      typedLedgerChanged();
+    }
+    // L2: the undelivered groups are kept few: past TERM_UNDELIVERED_GROUPS, the
+    // oldest are merged into one, in order (their pieces, never dropped: the chip
+    // always says how many characters). The merged group is DETACHED (st: null,
+    // as the keys-held-too-long group is): its pieces come from several counts,
+    // so no count's ack may mark them, and none may be sent again to any one
+    // stream. It is text for the chip only: it goes by Send or Discard.
+    const TERM_UNDELIVERED_GROUPS = 4;
+    // The pieces the merged group holds (undelivered, st null), so no other path
+    // lists them a second time (termContinue, termAckCheck), and one resent on a
+    // linked count leaves it (termMergedDrop): a key is never counted, or sent
+    // by Send, twice.
+    function termMergedPieces() {
+      const s = new Set();
+      for (const g of liveOrphans) if (!g.st && g.state === 'undelivered') for (const p of g.unconf) s.add(p);
+      return s;
+    }
+    function termMergedDrop(pieces) {
+      const drop = new Set(pieces);
+      for (const g of liveOrphans) {
+        if (g.st || g.state !== 'undelivered' || !g.unconf.some((p) => drop.has(p))) continue;
+        g.unconf = g.unconf.filter((p) => !drop.has(p));
+        if (!g.unconf.length) g.state = 'resent';
+      }
+    }
+    function termCapUndelivered() {
+      const und = liveOrphans.filter((g) => g.state === 'undelivered' && g.sid === sessionId);
+      if (und.length <= TERM_UNDELIVERED_GROUPS) return;
+      const merge = und.slice(0, und.length - TERM_UNDELIVERED_GROUPS + 1);
+      const into = { st: null, sid: sessionId, pieces: [], unconf: [], at: merge[0].at, state: 'undelivered' };
+      // Each piece keeps its own count (p.st; none for the keys-held-too-long ones), so an ack still clears exactly what it covers.
+      for (const g of merge) { for (const p of g.unconf) if (!('st' in p)) p.st = g.st || null; into.unconf = into.unconf.concat(g.unconf); g.state = 'merged'; }
+      liveOrphans.splice(liveOrphans.indexOf(merge[0]), 0, into); // where the oldest was: the order the chip sends them in
+      liveOrphans = liveOrphans.filter((g) => g.state !== 'merged');
+      typedLedgerChanged();
+    }
+    setInterval(() => { try { termAckCheck(sealState); } catch (_) {} }, 3000);
     function rtcCtlOpen() { return !!(rtcCtl && rtcCtl.readyState === 'open'); }
     // Inspect the live ICE candidate pair to tell a direct P2P path from a TURN
     // relay — a 'relay' candidate on either end means we're going through TURN.
@@ -12670,7 +13047,8 @@
       // its frame handler to whichever channel happened to open last.
       // term asks for the terminal's channel too: declared for the same
       // reason, a viewer from before it would take it for the frame channel.
-      try { await sendWin('webrtc_hello', { peer: rtcPeerId, viewer: viewerId, h264: h264Decode, v2: true, term: true, panes: panes.size }); } catch (_) { rtcPeerId = null; }
+      // termAck (stage 2): acks of typed input on the term channel; a machine from before it ignores the field.
+      try { await sendWin('webrtc_hello', { peer: rtcPeerId, viewer: viewerId, h264: h264Decode, v2: true, term: true, termAck: true, panes: panes.size }); } catch (_) { rtcPeerId = null; }
     }
     // Capability announcement for viewers that will never open a DataChannel
     // (P2P disabled, or blocked by the network). The agent tracks decode
@@ -12700,6 +13078,7 @@
     function announcePaneInterest() { lastCapAt = Date.now(); announceCaps(); }
     async function onWebRTCOffer(payload) {
       if (!payload || payload.peer !== rtcPeerId || rtcPc) return;
+      if (payload.termLink || payload.termAck) termCapsSeen(payload); // stage 2: this machine links streams and/or acks typed input
       // Use the ICE servers the agent sent (STUN + any TURN it's configured
       // with) so both peers try the same relays; fall back to STUN-only.
       const pc = new RTCPeerConnection({ iceServers: (payload.ice && payload.ice.length) ? payload.ice : RTC_ICE });
@@ -12749,10 +13128,14 @@
           if (sealState) { sealState.numbers = true; sealState.termCh = ch; }
           ch.onmessage = (ev) => {
             termInAt = Date.now();
-            try { onTermData(JSON.parse(typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data))); } catch (_) {}
+            try {
+              const o = JSON.parse(typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data));
+              if (o && o.ack) onTermAck(o.ack.s, o.ack.n, o.ack.e); // stage 2: an ack, not output
+              else onTermData(o);
+            } catch (_) {}
           };
           // Open: the pieces the relay may still hold go on it too (termResend).
-          ch.onopen = () => { if (DEBUG) dbg('rtc term channel open'); termResend(); };
+          ch.onopen = () => { if (DEBUG) dbg('rtc term channel open'); termResend(); termResendOld(); }; // termResendOld: stage 2
           if (ch.readyState === 'open') termResend();
           ch.onclose = () => { ch.__closed = true; if (rtcTerm === ch) { rtcTerm = null; termLive = false; } };
           return;
