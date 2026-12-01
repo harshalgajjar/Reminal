@@ -12499,10 +12499,16 @@
     // else (a gap, a screen still owed, a snapshot being gathered) is left
     // for the relay's copy, which always comes. Nothing here waits, so what
     // the channel brings is drawn in the order it came.
-    function onTermData(o) {
+    function onTermData(o, ch) {
       if (!o || typeof o.seq !== 'number' || typeof o.data !== 'string') return;
       if (typeDiag) typeDiag.got('term', o.seq);
-      if (!cryptoKey || snapAsm || awaitingSnapshotUntil || !lastSeq) return;
+      // No key while the relay socket is down (each socket's handshake makes
+      // its own): the channel is then all that carries the terminal (the
+      // machine's peer in its grace), drawn on as long as it is the next entry.
+      // Then only from the channel that is this page's now, of this session's
+      // machine (its offer, sealed under a key this page held, set termCaps).
+      if (!cryptoKey && (ws && ws.readyState === WebSocket.OPEN || ch !== rtcTerm || termCaps.sid !== sessionId)) return;
+      if (snapAsm || awaitingSnapshotUntil || !lastSeq) return;
       if (o.seq !== lastSeq + 1 || o.seq <= wsDataStarted) return;
       let bytes;
       try { bytes = base64ToU8(o.data); } catch (_) { return; }
@@ -13187,7 +13193,7 @@
             try {
               const o = JSON.parse(typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data));
               if (o && o.ack) onTermAck(o.ack.s, o.ack.n, o.ack.e); // stage 2: an ack, not output
-              else onTermData(o);
+              else onTermData(o, ch);
             } catch (_) {}
           };
           // Open: the pieces the relay may still hold go on it too (termResend).

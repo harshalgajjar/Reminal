@@ -34,7 +34,9 @@
 //   j  (run with EVERY/FOR: the relay freezing) relay only, typing through a 4 s
 //      freeze: the chip says "typed, not shown yet" after about a second, and
 //      clears when the echo comes; every key once;
-//   k  a normal link: no chip at all while typing; every key once.
+//   k  a normal link: no chip at all while typing; every key once;
+//   l  the only viewer, its relay socket down, its peer in its grace: output
+//      made meanwhile comes on the direct channel while the socket is down.
 // The page is reached through its own top-level names (sealState, termCaps,
 // rtcTerm, typedLedger), as mbb.mjs does.
 import { chromium, devices } from 'playwright';
@@ -314,6 +316,37 @@ async function caseI() {
   await ctx.close();
 }
 
+// l: the only viewer, its relay socket down (no new one for 10 s), its peer in
+// its grace: the relay counts no viewer, and the output its machine makes
+// meanwhile must still come on the channel while the socket is down, not only
+// once it is back. Then, the socket back, on screen once.
+async function caseL() {
+  const { ctx, page, ready } = await open();
+  const r = await page.evaluate(async () => {
+    const t = window.__term, sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+    const count = (m) => { const b = t.buffer.active; let n = 0; for (let y = 0; y < b.length; y++) { const l = b.getLine(y); if (l) n += l.translateToString(true).split(m).length - 1; } return n; };
+    // Output the machine makes with the socket down: a command started first
+    // prints M 3 s later (its own line reads lone$((6+1))q, never M). Keys
+    // typed with no socket are held by the page, so it is output, not an echo.
+    const M = 'lone7q';
+    for (const c of 'sleep 3; echo lone$((6+1))q\r') { t.input(c, true); await sleep(60); }
+    await sleep(400); // the command line delivered
+    window.__wsBlockUntil = Date.now() + 10000;
+    try { ws.close(); } catch (_) {}
+    const t0 = Date.now(); let seenIn = -1;
+    while (Date.now() - t0 < 7000) { if (count(M) > 0) { seenIn = Date.now() - t0; break; } await sleep(100); }
+    const socketDown = !(ws && ws.readyState === 1) && Date.now() < window.__wsBlockUntil;
+    await sleep(15000); // the socket back, the relay's resume caught up
+    const b = t.buffer.active, rows = [];
+    for (let y = 0; y < b.length; y++) { const l = b.getLine(y); if (l) rows.push(l.translateToString(true)); }
+    return { seenIn, socketDown, onceAfter: count(M), once: 1, tail: rows.filter((x) => x.trim()).slice(-6) };
+  });
+  const s = await state(page);
+  const ok = ready && r.seenIn >= 0 && r.socketDown && r.onceAfter === 1 && s.termOpens === 1 && !s.chip && s.undelivered === 0;
+  report('l: lone viewer, relay down, output on the channel', ok, r, s, ` | output seen with the socket down: ${r.seenIn >= 0 ? 'yes, ' + r.seenIn + ' ms after the close' : 'NO (not within 7 s)'} | socket still down then: ${r.socketDown} | on screen after: ${r.onceAfter}x (want 1)`);
+  await ctx.close();
+}
+
 // j, k: the chip's "not shown yet" count. A page with no direct channel
 // (?p2p=0 for j: the relay alone carries the echo and the acks), typing a key
 // every 200 ms, the chip looked at every 250 ms.
@@ -360,5 +393,6 @@ if (only.includes('h')) await caseH();
 if (only.includes('i')) await caseI();
 if (only.includes('j')) await chipCount(true);
 if (only.includes('k')) await chipCount(false);
+if (only.includes('l')) await caseL();
 await browser.close();
 process.exit(missed ? 1 : 0);
