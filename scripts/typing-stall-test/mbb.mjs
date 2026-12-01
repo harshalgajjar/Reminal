@@ -198,7 +198,9 @@ async function orphans(kind) {
     line = `resent and relay-first set: ${r.flagged} | next key on the channel: ${r.firstDirect} (want 0) | the key after: ${r.secondDirect} (want 1) | "ok" printed ${printed}x (want 1)`;
   } else {
     const r = await page.evaluate(() => {
-      const mk = (over) => ({ st: Object.assign({}, sealState, over), sid: sessionId, pieces: [{ n: 5, at: Date.now(), data: '', plain: btoa('zz') }], unconf: [{ n: 5, at: Date.now(), plain: btoa('zz') }], at: Date.now(), state: 'pending' });
+      // Counts of a machine that does not ack (stage 1): the rule these test. One of a machine that acks is
+      // proven by its process tag instead (stage 2), so a copy of this tab's live handshake would pass.
+      const mk = (over) => ({ st: Object.assign({}, sealState, { acks: false, termEpoch: '' }, over), sid: sessionId, pieces: [{ n: 5, at: Date.now(), data: '', plain: btoa('zz') }], unconf: [{ n: 5, at: Date.now(), plain: btoa('zz') }], at: Date.now(), state: 'pending' });
       const notProven = mk({ stream: 0, inLast: 0, numbers: false, termCh: rtcTerm });
       // No direct channel under it (?p2p=0, or it never opened): no proof.
       const noChannel = mk({ stream: 0, inLast: 0, numbers: true, termCh: null });
@@ -208,12 +210,14 @@ async function orphans(kind) {
       const otherProcess = mk({ stream: sealState.stream, inLast: 0, numbers: true, termCh: rtcTerm });
       // The channel open, but nothing came on it since the loss: no proof of life.
       const silent = mk({ stream: 0, inLast: 0, numbers: true, termCh: rtcTerm }); silent.at = Date.now() + 60000;
-      liveOrphans.push(notProven, noChannel, closedChannel, otherProcess, silent);
+      // A machine that acks, but another process (its tag differs): never sent again either.
+      const otherTag = mk({ stream: 0, inLast: 0, numbers: true, termCh: rtcTerm, acks: true, termEpoch: '0000000000000000' }); otherTag.at = Date.now() + 60000;
+      liveOrphans.push(notProven, noChannel, closedChannel, otherProcess, silent, otherTag);
       liveOrphansFlush();
-      return { notProven: notProven.state, noChannel: noChannel.state, closedChannel: closedChannel.state, otherProcess: otherProcess.state, silent: silent.state, chip: document.getElementById('held-chip-text').textContent };
+      return { notProven: notProven.state, noChannel: noChannel.state, closedChannel: closedChannel.state, otherProcess: otherProcess.state, silent: silent.state, otherTag: otherTag.state, chip: document.getElementById('held-chip-text').textContent };
     });
-    ok = [r.notProven, r.noChannel, r.closedChannel, r.otherProcess, r.silent].every((s) => s === 'undelivered') && /^10 characters (typed may not|not delivered|may not have been delivered)/.test(r.chip);
-    line = `never showed numbering: ${r.notProven} | no channel: ${r.noChannel} | its channel closed: ${r.closedChannel} | stream not past its own: ${r.otherProcess} | nothing on the channel since the loss: ${r.silent} | chip "${r.chip}"`;
+    ok = [r.notProven, r.noChannel, r.closedChannel, r.otherProcess, r.silent, r.otherTag].every((s) => s === 'undelivered') && /^12 characters (typed may not|not delivered|may not have been delivered)/.test(r.chip);
+    line = `never showed numbering: ${r.notProven} | no channel: ${r.noChannel} | its channel closed: ${r.closedChannel} | stream not past its own: ${r.otherProcess} | nothing on the channel since the loss: ${r.silent} | another process (tag): ${r.otherTag} | chip "${r.chip}"`;
   }
   if (!ok) missed++;
   console.log(`${label} | orphans: ${kind} | ${line} | ${ok ? 'OK' : 'FAIL'}`);
