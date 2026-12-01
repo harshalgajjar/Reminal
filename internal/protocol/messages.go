@@ -39,6 +39,12 @@ const (
 	// Data = {"from": <that stream>}. Answered by nothing; a machine that
 	// offers it says so on its WebRTC offer (rtcSDPMsg.TermLink).
 	TypeTermLink MessageType = "term_link"
+	// TypeTermAck is sealed only, both ways. Viewer→agent: its stream takes
+	// acknowledgements of its numbered terminal input (Data ignored).
+	// Agent→viewer: Data = encrypted {"s": stream, "n": typed up to}, sent
+	// on the path a copy came on, at most every 50 ms; a viewer sends again
+	// what is not acknowledged (client/termchannel.go).
+	TypeTermAck MessageType = "term_ack"
 	// TypeSnapshotPart is agent→viewer: one part of a joining viewer's
 	// snapshot, gzip-compressed and split (client/snapshot_parts.go), sent
 	// only when a viewer's resume asked for it (Snap). Data = encrypted

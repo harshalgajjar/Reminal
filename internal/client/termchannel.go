@@ -32,8 +32,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"sync"
+	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/pion/webrtc/v4"
+
+	"reminal/internal/protocol"
 )
 
 // termSendBudget is how many bytes may wait unsent on a peer's term channel
@@ -72,6 +76,10 @@ type termOrder struct {
 	last map[uint32]uint64
 	// root maps a linked stream to the stream whose count it goes on with.
 	root map[uint32]uint32
+	// used is when each count was last met (tick), for forgetting the one
+	// longest unused when there is no room (take).
+	used map[uint32]uint64
+	tick uint64
 }
 
 // count is the stream whose count stream's input is numbered on.
@@ -96,6 +104,11 @@ func (o *termOrder) link(stream, from uint32) bool {
 	if _, linked := o.root[stream]; linked {
 		return false
 	}
+	for _, r := range o.root {
+		if r == stream {
+			return false // others go on with this stream's count: it is not linked away
+		}
+	}
 	r := o.count(from)
 	if r == stream {
 		return false
@@ -116,29 +129,65 @@ func (o *termOrder) take(stream uint32, n uint64, direct bool) bool {
 	if o.last == nil {
 		o.last = map[uint32]uint64{}
 	}
+	if o.used == nil {
+		o.used = map[uint32]uint64{}
+	}
 	stream = o.count(stream)
 	last, known := o.last[stream]
+	if known {
+		// Met, typed or not: a count whose copies are being dropped is in use.
+		o.tick++
+		o.used[stream] = o.tick
+	}
 	if n <= last || (direct && n != last+1) {
 		return false
 	}
 	if !known && len(o.last) >= termStreamsKept {
-		// Viewers long gone: forgotten together, with their links. One still
-		// typing starts again from the number it is at (its relay copy is
-		// typed).
-		o.last = map[uint32]uint64{}
-		o.root = nil
+		// No room: the count longest unused is forgotten, with the links to
+		// it — one at a time, never all together. Forgetting everyone at
+		// once forgot viewers still typing, and a late relay copy of a piece
+		// one of them had typed on the channel was then typed again. One
+		// forgotten that types again starts from the number it is at (its
+		// relay copy is typed).
+		o.forgetOldest()
 	}
+	o.tick++
 	o.last[stream] = n
+	o.used[stream] = o.tick
 	return true
 }
 
+// forgetOldest forgets the count longest unused, and the streams linked to it.
+func (o *termOrder) forgetOldest() {
+	var oldest uint32
+	at := ^uint64(0)
+	for s := range o.last {
+		if u := o.used[s]; u < at {
+			oldest, at = s, u
+		}
+	}
+	delete(o.last, oldest)
+	delete(o.used, oldest)
+	for s, r := range o.root {
+		if r == oldest {
+			delete(o.root, s)
+		}
+	}
+}
+
 // linkTermInput takes a viewer's TypeTermLink (sealed, on its new stream):
-// the new stream goes on with the input count of the stream it names. Both
-// must be streams a handshake of this agent issued: the new one is proven
-// by the sealed frame it came in, and naming the old one grants nothing a
-// holder of the session key could not do by sealing on it, so what the
-// handshake proves is unchanged.
-func (a *Agent) linkTermInput(stream uint32, data string) {
+// the new stream goes on with the input count of the stream it names, if
+//   - both are streams a handshake of this agent issued (the new one is
+//     proven by the sealed frame it came in);
+//   - both are the same viewer's: the same per-tab tag was carried, sealed,
+//     on each (its size, its WebRTC hello), so another holder of the key
+//     cannot link its stream to someone else's and take its keystrokes;
+//   - the new stream has never typed on its own count (streamTyped, kept
+//     with the stream, so forgetting counts does not undo it).
+// The answer, sealed, is a TypeTermLink back: {"stream", "from", "ok"}. A
+// viewer relies on the link only once it is told ok (a relay that predates
+// term_link drops it, and then nothing is answered).
+func (a *Agent) linkTermInput(conn *websocket.Conn, stream uint32, data string) {
 	if stream == 0 {
 		return // not sealed: only a sealed frame names its stream
 	}
@@ -149,27 +198,62 @@ func (a *Agent) linkTermInput(stream uint32, data string) {
 	var m struct {
 		From uint32 `json:"from"`
 	}
-	if json.Unmarshal(raw, &m) != nil || !a.streamKnown(m.From) || !a.streamKnown(stream) {
+	if json.Unmarshal(raw, &m) != nil {
 		return
 	}
-	a.termIn.mu.Lock()
-	a.termIn.link(stream, m.From)
-	a.termIn.mu.Unlock()
+	ok := a.mayLinkTermInput(stream, m.From)
+	if ok {
+		a.termIn.mu.Lock()
+		ok = a.termIn.link(stream, m.From)
+		a.termIn.mu.Unlock()
+	}
+	if conn == nil {
+		return
+	}
+	reply, err := json.Marshal(struct {
+		Stream uint32 `json:"stream"`
+		From   uint32 `json:"from"`
+		OK     bool   `json:"ok"`
+	}{stream, m.From, ok})
+	if err != nil {
+		return
+	}
+	if enc, err := a.box.Encrypt(reply); err == nil {
+		_ = a.writeMsg(conn, protocol.Message{Type: protocol.TypeTermLink, Data: enc})
+	}
+}
+
+// mayLinkTermInput reports whether stream may go on with from's count: see
+// linkTermInput.
+func (a *Agent) mayLinkTermInput(stream, from uint32) bool {
+	if !a.streamKnown(from) || !a.streamKnown(stream) || a.streamTyped(stream) {
+		return false
+	}
+	v := a.streamViewer(from)
+	return v != "" && v == a.streamViewer(stream)
 }
 
 // typeTermInput types one numbered piece of input, from the relay (direct
 // false) or the channel, unless its other copy was typed already. The lock
 // is held while it is typed, so the two paths cannot type out of order.
-func (a *Agent) typeTermInput(stream uint32, n uint64, enc string, direct bool) error {
+func (a *Agent) typeTermInput(stream uint32, n uint64, enc string, from termAckPath) error {
 	data, err := a.box.Decrypt(enc)
 	if err != nil {
 		return nil
 	}
 	a.termIn.mu.Lock()
 	defer a.termIn.mu.Unlock()
-	if !a.termIn.take(stream, n, direct) {
+	typed := a.termIn.take(stream, n, from.peer != nil)
+	// Every copy that got this far is acknowledged on the path it came on,
+	// typed or not (a copy already typed, or one the channel brought ahead
+	// of the relay): the ack says how far this count is typed, so the
+	// viewer knows what is confirmed and sends again only the rest.
+	a.noteTermAck(from, stream)
+	if !typed {
 		return nil
 	}
+	// This stream has typed on a count: it is never linked to another.
+	a.markStreamTyped(stream)
 	a.noteInput(data)
 	_, err = a.typeIn(data)
 	return err
@@ -177,7 +261,7 @@ func (a *Agent) typeTermInput(stream uint32, n uint64, enc string, direct bool) 
 
 // onRTCTerm takes one message off a peer's term channel: input, from a
 // viewer whose handshake stream this agent issued.
-func (a *Agent) onRTCTerm(data []byte) {
+func (a *Agent) onRTCTerm(peer *rtcPeer, data []byte) {
 	// Runs in pion's read goroutine on viewer-supplied bytes: a crafted
 	// message must not crash the agent.
 	defer func() {
@@ -194,7 +278,109 @@ func (a *Agent) onRTCTerm(data []byte) {
 	if !a.waitReplayed(nil) {
 		return
 	}
-	_ = a.typeTermInput(in.Stream, in.N, in.Data, true)
+	_ = a.typeTermInput(in.Stream, in.N, in.Data, termAckPath{peer: peer})
+}
+
+// termAckEvery is how often at most a count is acknowledged on one path:
+// what was typed meanwhile goes in the next ack.
+var termAckEvery = 50 * time.Millisecond
+
+// termAckPath is the path a copy of numbered input came on: a peer's term
+// channel (peer), or the relay (conn, the agent's socket it came in on).
+type termAckPath struct {
+	peer *rtcPeer
+	conn *websocket.Conn
+}
+
+type termAckKey struct {
+	path   termAckPath
+	stream uint32
+}
+
+// termAcks are the acknowledgements owed: by path and stream, sent at most
+// every termAckEvery. want is the streams whose viewer asked for them on
+// the relay (TypeTermAck); a peer asks in its hello (rtcPeer.termAck).
+type termAcks struct {
+	mu    sync.Mutex
+	want  map[uint32]bool
+	owed  map[termAckKey]bool
+	armed bool
+}
+
+// termAckMsg is an acknowledgement, on the channel or (encrypted) on the
+// relay: input of stream s is typed up to n (its count's).
+type termAckMsg struct {
+	Stream uint32 `json:"s"`
+	N      uint64 `json:"n"`
+}
+
+// wantTermAcks takes a viewer's TypeTermAck on the relay: its stream (the
+// sealed frame's) is acknowledged from now on. A viewer from before acks
+// never asks, and is sent none.
+func (a *Agent) wantTermAcks(stream uint32) {
+	if stream == 0 || !a.streamKnown(stream) {
+		return
+	}
+	a.termAck.mu.Lock()
+	if a.termAck.want == nil {
+		a.termAck.want = map[uint32]bool{}
+	}
+	if len(a.termAck.want) >= termStreamsKept {
+		a.termAck.want = map[uint32]bool{} // long-gone viewers; one still here asks again on its next handshake
+	}
+	a.termAck.want[stream] = true
+	a.termAck.mu.Unlock()
+}
+
+// noteTermAck owes an acknowledgement of stream on the path a copy came on,
+// if its viewer takes them, and arms the send.
+func (a *Agent) noteTermAck(from termAckPath, stream uint32) {
+	a.termAck.mu.Lock()
+	defer a.termAck.mu.Unlock()
+	if from.peer != nil {
+		if !from.peer.termAck {
+			return
+		}
+	} else if from.conn == nil || !a.termAck.want[stream] {
+		return
+	}
+	if a.termAck.owed == nil {
+		a.termAck.owed = map[termAckKey]bool{}
+	}
+	a.termAck.owed[termAckKey{from, stream}] = true
+	if !a.termAck.armed {
+		a.termAck.armed = true
+		time.AfterFunc(termAckEvery, a.sendTermAcks)
+	}
+}
+
+// sendTermAcks sends the acknowledgements owed, each with how far its
+// count is typed now.
+func (a *Agent) sendTermAcks() {
+	a.termAck.mu.Lock()
+	owed := a.termAck.owed
+	a.termAck.owed, a.termAck.armed = nil, false
+	a.termAck.mu.Unlock()
+	for k := range owed {
+		a.termIn.mu.Lock()
+		n := a.termIn.last[a.termIn.count(k.stream)]
+		a.termIn.mu.Unlock()
+		raw, err := json.Marshal(termAckMsg{Stream: k.stream, N: n})
+		if err != nil {
+			continue
+		}
+		if p := k.path.peer; p != nil {
+			if p.term != nil && p.term.ReadyState() == webrtc.DataChannelStateOpen {
+				_ = p.term.SendText(`{"ack":` + string(raw) + `}`)
+			}
+			continue
+		}
+		enc, err := a.box.Encrypt(raw)
+		if err != nil {
+			continue
+		}
+		_ = a.writeMsg(k.path.conn, protocol.Message{Type: protocol.TypeTermAck, Data: enc})
+	}
 }
 
 // streamKnown reports whether stream is one a handshake of this agent's
@@ -206,13 +392,15 @@ func (a *Agent) streamKnown(stream uint32) bool {
 	return ok
 }
 
-// termPeers are the peers whose term channel is open.
+// termPeers are the peers whose term channel is open, and that are sent the
+// terminal's output: not one in its grace, whose viewer may have left the
+// relay (it resyncs from the relay when it is back).
 func (a *Agent) termPeers() []*rtcPeer {
 	a.rtcMu.Lock()
 	defer a.rtcMu.Unlock()
 	var out []*rtcPeer
 	for _, p := range a.rtcPeers {
-		if t := p.term; t != nil && t.ReadyState() == webrtc.DataChannelStateOpen {
+		if t := p.term; t != nil && t.ReadyState() == webrtc.DataChannelStateOpen && !p.inGrace() {
 			out = append(out, p)
 		}
 	}

@@ -70,6 +70,53 @@ type streamUse struct {
 	used   uint64 // tick of the last frame accepted, or of issue
 	src    string // source tag of the handshake that issued it (may be "")
 	proven bool   // its source has been marked proven
+	// viewer is the per-tab tag the first sealed message naming one (a
+	// size, a WebRTC hello) carried on this stream: never changed after.
+	viewer string
+	// typed: numbered terminal input of this stream has been typed. Kept
+	// with the stream, so it outlives any forgetting of input counts
+	// (termOrder): a stream that typed on its own count is never linked.
+	typed bool
+}
+
+// noteStreamViewer records the tab tag a sealed message on stream carried,
+// the first time one does.
+func (a *Agent) noteStreamViewer(stream uint32, viewer string) {
+	if stream == 0 || viewer == "" {
+		return
+	}
+	a.seal.mu.Lock()
+	defer a.seal.mu.Unlock()
+	if u, ok := a.seal.streams[stream]; ok && u.viewer == "" {
+		u.viewer = viewer
+	}
+}
+
+// streamViewer is stream's tab tag, "" while none is known.
+func (a *Agent) streamViewer(stream uint32) string {
+	a.seal.mu.Lock()
+	defer a.seal.mu.Unlock()
+	if u, ok := a.seal.streams[stream]; ok {
+		return u.viewer
+	}
+	return ""
+}
+
+// markStreamTyped records that numbered input of stream was typed.
+func (a *Agent) markStreamTyped(stream uint32) {
+	a.seal.mu.Lock()
+	defer a.seal.mu.Unlock()
+	if u, ok := a.seal.streams[stream]; ok {
+		u.typed = true
+	}
+}
+
+// streamTyped reports whether numbered input of stream was ever typed.
+func (a *Agent) streamTyped(stream uint32) bool {
+	a.seal.mu.Lock()
+	defer a.seal.mu.Unlock()
+	u, ok := a.seal.streams[stream]
+	return ok && u.typed
 }
 
 // legacyGrace is how long the earlier form is written after a handshake

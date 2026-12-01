@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/pion/webrtc/v4"
 
 	"reminal/internal/protocol"
@@ -90,73 +91,251 @@ func TestAgentLinksOnlyASealedStreamToOneItIssued(t *testing.T) {
 	}
 	a.termIn.take(old, 1, true)
 	a.termIn.take(old, 2, true)
+	link := func(from uint32) {
+		t.Helper()
+		m, ok, _ := a.admit(fromViewer(t, v2, protocol.Message{Type: protocol.TypeTermLink, Data: fmt.Sprintf(`{"from": %d}`, from)}))
+		if !ok {
+			t.Fatal("the sealed link was not admitted")
+		}
+		a.linkTermInput(nil, m.Stream, m.Data)
+	}
 
 	// Naming a stream no handshake issued: nothing.
-	m, ok, _ := a.admit(fromViewer(t, v2, protocol.Message{Type: protocol.TypeTermLink, Data: `{"from": 4000}`}))
-	if !ok {
-		t.Fatal("the sealed link was not admitted")
-	}
-	a.linkTermInput(m.Stream, m.Data)
+	link(4000)
 	if a.termIn.take(cur, 3, true) {
 		t.Fatal("a link to a stream no handshake issued carried a count")
 	}
 	// Not sealed (no stream): nothing.
-	a.linkTermInput(0, `{"from": 1}`)
+	a.linkTermInput(nil, 0, fmt.Sprintf(`{"from": %d}`, old))
 
-	// Naming the viewer's first stream (the new one has typed nothing: input
-	// 3 above was refused): linked.
-	m, ok, _ = a.admit(fromViewer(t, v2, protocol.Message{Type: protocol.TypeTermLink, Data: fmt.Sprintf(`{"from": %d}`, old)}))
-	if !ok {
-		t.Fatal("the sealed link was not admitted")
+	// Neither stream has carried its tab's tag yet: whose they are is not
+	// known, so nothing links.
+	link(old)
+	if a.termIn.take(cur, 3, true) {
+		t.Fatal("streams of no known viewer were linked")
 	}
-	a.linkTermInput(m.Stream, m.Data)
-	if !a.termIn.take(cur, 3, true) || a.termIn.take(old, 3, false) {
-		t.Fatal("the linked stream did not go on with the first stream's count, once")
+	// Another tab's stream: another holder of the key cannot link to it
+	// and take its keystrokes.
+	a.noteStreamViewer(old, "tab-victim")
+	a.noteStreamViewer(cur, "tab-other")
+	link(old)
+	if a.termIn.take(cur, 3, true) {
+		t.Fatal("a stream was linked to another tab's")
+	}
+	// The tag a stream first carried is its: never changed by a later one.
+	a.noteStreamViewer(cur, "tab-victim")
+	if a.streamViewer(cur) != "tab-other" {
+		t.Fatal("a stream's tab tag was changed after it was known")
 	}
 }
 
-// A lone viewer whose relay socket closed is "the last viewer gone" until its
-// new socket is in: its peers, and their term channels, are kept for a grace,
-// then closed; a viewer coming meanwhile calls the close off.
-func TestLastViewerGoneKeepsPeersForAGrace(t *testing.T) {
+// The same tab's two streams link (each carried its tag, sealed); a stream
+// that has typed on its own count never links, even once input counts were
+// forgotten for room.
+func TestAgentLinksOnlyTheSameTabsStreamThatTypedNothing(t *testing.T) {
+	a, v := sealedPair(t)
+	old := v.seal.stream
+	issue := func() (uint32, *Viewer) {
+		shared := make([]byte, 32)
+		_, _ = rand.Read(shared)
+		exID := make([]byte, 16)
+		_, _ = rand.Read(exID)
+		info := a.sealInfoFor(1, shared, exID, "")
+		w := &Viewer{box: v.box}
+		if err := w.acceptSeal(a.sessionKey, shared, exID, info, true, ""); err != nil {
+			t.Fatal(err)
+		}
+		return w.seal.stream, w
+	}
+	link := func(w *Viewer, from uint32) {
+		t.Helper()
+		m, ok, _ := a.admit(fromViewer(t, w, protocol.Message{Type: protocol.TypeTermLink, Data: fmt.Sprintf(`{"from": %d}`, from)}))
+		if !ok {
+			t.Fatal("the sealed link was not admitted")
+		}
+		a.linkTermInput(nil, m.Stream, m.Data)
+	}
+	a.noteStreamViewer(old, "tab-1")
+	a.termIn.take(old, 1, true)
+	a.termIn.take(old, 2, true)
+
+	cur, w := issue()
+	a.noteStreamViewer(cur, "tab-1")
+	link(w, old)
+	if !a.termIn.take(cur, 3, true) || a.termIn.take(old, 3, false) {
+		t.Fatal("the same tab's new stream did not go on with its count, once")
+	}
+
+	// A stream that typed on its own count, its count then forgotten.
+	typed, w2 := issue()
+	a.noteStreamViewer(typed, "tab-1")
+	// Typed on its own count, as typeTermInput does after take; then its
+	// count forgotten for room.
+	if !a.termIn.take(typed, 1, false) {
+		t.Fatal("the stream's first input was not taken")
+	}
+	a.markStreamTyped(typed)
+	a.termIn.mu.Lock()
+	delete(a.termIn.last, typed)
+	a.termIn.mu.Unlock()
+	link(w2, old)
+	if a.termIn.take(typed, 4, true) {
+		t.Fatal("a stream that had typed on its own count was linked after its count was forgotten")
+	}
+}
+
+// graceAgent is an agent with one peer per tab tag given, not writing its
+// active record.
+func graceAgent(t *testing.T, tabs ...string) *Agent {
+	t.Helper()
+	a := &Agent{rtcPeers: map[string]*rtcPeer{}}
+	a.paused.Store(true)
+	for _, tab := range tabs {
+		pc, err := rtcAPI.NewPeerConnection(webrtc.Configuration{})
+		if err != nil {
+			t.Skipf("no peer connection in this environment: %v", err)
+		}
+		p := &rtcPeer{id: "peer-" + tab, pc: pc, viewer: tab}
+		p.open.Store(true)
+		p.confirmed.Store(true)
+		a.rtcPeers[p.id] = p
+	}
+	return a
+}
+
+func peerKept(a *Agent, id string) bool {
+	a.rtcMu.Lock()
+	defer a.rtcMu.Unlock()
+	_, ok := a.rtcPeers[id]
+	return ok
+}
+
+// A peer in its grace (a viewer's relay socket closed, not saying whose) is
+// sent no frames and is counted as a viewer; seen again, it carries all
+// again.
+func TestPeerInItsGraceIsSentNoFrames(t *testing.T) {
+	saved := rtcViewerGrace
+	rtcViewerGrace = time.Hour
+	defer func() { rtcViewerGrace = saved }()
+	a := graceAgent(t, "tab-1")
+	defer a.closeAllRTCPeers()
+	if confirmed, _, _ := a.rtcSinks(); len(confirmed) != 1 {
+		t.Fatal("a peer out of its grace was not sent frames")
+	}
+	if a.peersEnterGrace() != 1 || a.peersInGrace() != 1 {
+		t.Fatal("the peer did not enter its grace")
+	}
+	if confirmed, probing, _ := a.rtcSinks(); len(confirmed)+len(probing) != 0 {
+		t.Fatal("a peer in its grace, its viewer maybe gone, was sent frames")
+	}
+	a.peerViewerSeen("tab-1")
+	if confirmed, _, _ := a.rtcSinks(); len(confirmed) != 1 || a.peersInGrace() != 0 {
+		t.Fatal("a peer whose viewer was seen again stayed in its grace")
+	}
+}
+
+// Each peer's grace is its own: only its own tab coming back keeps it. One
+// viewer's return keeps no one else's channel open.
+func TestPeerGraceEndsOnlyForItsOwnViewer(t *testing.T) {
 	saved := rtcViewerGrace
 	rtcViewerGrace = 150 * time.Millisecond
 	defer func() { rtcViewerGrace = saved }()
-
-	peers := func(a *Agent) int {
-		a.rtcMu.Lock()
-		defer a.rtcMu.Unlock()
-		return len(a.rtcPeers)
-	}
-	newAgent := func(t *testing.T) *Agent {
-		pc, err := rtcAPI.NewPeerConnection(webrtc.Configuration{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return &Agent{rtcPeers: map[string]*rtcPeer{"p": {id: "p", pc: pc}}}
-	}
-
-	a := newAgent(t)
-	a.closeRTCPeersAfterGrace()
+	a := graceAgent(t, "tab-left", "tab-back")
+	defer a.closeAllRTCPeers()
+	a.peersEnterGrace()
 	time.Sleep(50 * time.Millisecond)
-	if peers(a) != 1 {
-		t.Fatal("the peers were closed as the last viewer's socket went, with no grace")
+	if !peerKept(a, "peer-tab-left") || !peerKept(a, "peer-tab-back") {
+		t.Fatal("a peer was closed as a viewer's socket went, with no grace")
 	}
+	a.peerViewerSeen("tab-back") // that tab came back (its size, or its hello)
 	time.Sleep(250 * time.Millisecond)
-	if peers(a) != 0 {
-		t.Fatal("the peers outlived the grace with no viewer on the relay")
+	if !peerKept(a, "peer-tab-back") {
+		t.Fatal("the peer of the tab that came back was closed")
 	}
+	if peerKept(a, "peer-tab-left") {
+		t.Fatal("the peer of the tab that did not come back outlived its grace: another tab's return kept it")
+	}
+}
 
-	// A viewer came back within the grace (TypeConnected counts it, as here).
-	b := newAgent(t)
-	b.closeRTCPeersAfterGrace()
-	b.viewerCame()
-	b.viewerSizeMu.Lock()
-	b.viewerCount = 1
-	b.viewerSizeMu.Unlock()
-	time.Sleep(300 * time.Millisecond)
-	if peers(b) != 1 {
-		t.Fatal("the peers were closed though a viewer came back within the grace")
+// With no room left for another viewer's count, the one longest unused is
+// forgotten, never everyone at once: a viewer still typing keeps its count,
+// so a late relay copy of a piece it typed on the channel is not typed again.
+func TestTerminalInputCountsAreForgottenOneAtATime(t *testing.T) {
+	const direct, relay = true, false
+	var o termOrder
+	if !o.take(1, 1, direct) {
+		t.Fatal("input 1 was not typed")
 	}
-	b.closeAllRTCPeers()
+	for s := uint32(2); s <= termStreamsKept+200; s++ {
+		o.take(s, 1, relay)
+		if s%100 == 0 {
+			// Viewer 1 is still typing: its next piece on the channel.
+			n := uint64(s/100) + 1
+			if !o.take(1, n, direct) {
+				t.Fatalf("viewer 1's input %d on the channel was not typed", n)
+			}
+		}
+	}
+	last := uint64((termStreamsKept+200)/100) + 1
+	// The late relay copy of the piece viewer 1 typed last on the channel.
+	if o.take(1, last, relay) {
+		t.Fatal("a late relay copy of a piece typed on the channel was typed again after others were forgotten")
+	}
+	if len(o.last) > termStreamsKept {
+		t.Fatalf("%d counts kept, past termStreamsKept", len(o.last))
+	}
+	// The longest unused went first.
+	if _, kept := o.last[2]; kept {
+		t.Error("the count longest unused was kept while newer ones were forgotten")
+	}
+}
+
+// Every copy of numbered input that reaches the count is owed an
+// acknowledgement on the path it came on, once per path and stream however
+// many copies came meanwhile, and only to a viewer that asked for them: on
+// the relay by TypeTermAck on its stream, on the channel in its hello.
+func TestTerminalInputAcksAreOwedOnlyToViewersThatAsk(t *testing.T) {
+	saved := termAckEvery
+	termAckEvery = time.Hour // nothing is sent here: what is owed is looked at
+	defer func() { termAckEvery = saved }()
+
+	a, v := sealedPair(t)
+	s := v.seal.stream
+	conn := &websocket.Conn{}
+	owed := func() int {
+		a.termAck.mu.Lock()
+		defer a.termAck.mu.Unlock()
+		return len(a.termAck.owed)
+	}
+	relay := termAckPath{conn: conn}
+
+	a.noteTermAck(relay, s)
+	if owed() != 0 {
+		t.Fatal("a relay copy from a viewer that did not ask was owed an ack")
+	}
+	a.wantTermAcks(4000) // a stream no handshake issued
+	a.noteTermAck(relay, 4000)
+	if owed() != 0 {
+		t.Fatal("a stream no handshake issued was acknowledged")
+	}
+	a.wantTermAcks(s)
+	for i := 0; i < 3; i++ {
+		a.noteTermAck(relay, s)
+	}
+	if owed() != 1 {
+		t.Fatalf("%d acks owed for three relay copies of one stream, want 1", owed())
+	}
+	quiet := &rtcPeer{id: "old"}
+	a.noteTermAck(termAckPath{peer: quiet}, s)
+	if owed() != 1 {
+		t.Fatal("a peer whose viewer did not ask was owed an ack")
+	}
+	asks := &rtcPeer{id: "new", termAck: true}
+	a.noteTermAck(termAckPath{peer: asks}, s)
+	if owed() != 2 {
+		t.Fatal("a channel copy from a viewer that asked was not owed its own ack")
+	}
+	a.termAck.mu.Lock()
+	a.termAck.owed = nil
+	a.termAck.mu.Unlock()
 }

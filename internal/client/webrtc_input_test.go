@@ -50,7 +50,7 @@ func TestInputChannelDeliversToInjection(t *testing.T) {
 		case got <- append([]byte(nil), m.Data...):
 		default:
 		}
-		a.onRTCInput(m.Data) // the real handler must not panic on viewer data
+		a.onRTCInput(nil, m.Data) // the real handler must not panic on viewer data
 	})
 
 	// Wire the two ends together directly; no ICE server, no relay.
