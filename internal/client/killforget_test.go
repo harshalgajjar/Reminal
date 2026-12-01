@@ -24,10 +24,14 @@ func TestASessionKilledFromTheViewerStaysForgotten(t *testing.T) {
 	}
 	gone := func() bool { _, err := session.ReadRestore(id); return err != nil }
 
+	// A slow runner once ran a 300 ms grace out between two looks at a session
+	// leaving on SIGTERM, and it was killed: where it leaves by itself, the
+	// grace is long, so only the looks decide.
 	for _, tc := range []struct {
 		name     string
-		termWins bool // it leaves on SIGTERM, before the grace runs out
-	}{{"leaves on SIGTERM", true}, {"has to be killed", false}} {
+		termWins bool          // it leaves on SIGTERM, before the grace runs out
+		grace    time.Duration // long where it leaves by itself, short where it must run out
+	}{{"leaves on SIGTERM", true, 5 * time.Second}, {"has to be killed", false, 300 * time.Millisecond}} {
 		t.Run(tc.name, func(t *testing.T) {
 			save()
 			_ = session.ClearRestore(id) // killLocalSession, right after SIGTERM
@@ -43,7 +47,7 @@ func TestASessionKilledFromTheViewerStaysForgotten(t *testing.T) {
 				return !tc.termWins || calls < 4
 			}
 			kill := func(int) error { killed = true; return nil }
-			forgetWhenGone(id, 4242, alive, kill, 300*time.Millisecond)
+			forgetWhenGone(id, 4242, alive, kill, tc.grace)
 			if !gone() {
 				t.Fatalf("the record its agent saved while dying is still there: the session comes back at the next login")
 			}
