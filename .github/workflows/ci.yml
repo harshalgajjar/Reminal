@@ -116,7 +116,9 @@ jobs:
         run: SCRIPT=stage2.mjs CASES=a,b,c,d,e,f,g,h,i scripts/typing-stall-test/run.sh
       - name: The chip counts what was typed and is not shown yet, while the relay freezes
         if: always()
-        run: EVERY=6000 FOR=4000 SCRIPT=stage2.mjs CASES=j scripts/typing-stall-test/run.sh
+        # Freezes short enough that the page keeps its socket: a longer one has it replaced, and a page with
+        # no direct channel (as here) cannot learn that the machine acks, so its keys may be said undelivered.
+        run: EVERY=8000 FOR=2500 SCRIPT=stage2.mjs CASES=j scripts/typing-stall-test/run.sh
       - name: No chip while typing on a normal link
         if: always()
         run: SCRIPT=stage2.mjs CASES=k scripts/typing-stall-test/run.sh
