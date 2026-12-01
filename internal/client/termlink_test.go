@@ -368,3 +368,31 @@ func TestViewerCountDropAsksTheRestForTheirSize(t *testing.T) {
 		}
 	}
 }
+
+// A peer in its grace is sent the terminal's output: the grace may be
+// another tab's leaving while this channel's own viewer, its relay socket
+// stalled, has nothing else carrying its terminal. Frames stay refused
+// (TestPeerInItsGraceIsSentNoFrames), and a closed channel is sent nothing.
+func TestPeerInItsGraceIsSentTerminalOutput(t *testing.T) {
+	saved := rtcViewerGrace
+	rtcViewerGrace = time.Hour
+	defer func() { rtcViewerGrace = saved }()
+	a := graceAgent(t, "tab-1")
+	defer a.closeAllRTCPeers()
+	open := func(*rtcPeer) bool { return true }
+	if len(termOutputPeers(a.rtcPeers, open)) != 1 {
+		t.Fatal("a peer with its term channel open was not sent output")
+	}
+	if a.peersEnterGrace() != 1 {
+		t.Fatal("the peer did not enter its grace")
+	}
+	if len(termOutputPeers(a.rtcPeers, open)) != 1 {
+		t.Fatal("a peer in its grace, its viewer maybe still there, was sent no terminal output")
+	}
+	if confirmed, probing, _ := a.rtcSinks(); len(confirmed)+len(probing) != 0 {
+		t.Fatal("a peer in its grace was sent frames")
+	}
+	if len(termOutputPeers(a.rtcPeers, func(*rtcPeer) bool { return false })) != 0 {
+		t.Fatal("a peer whose term channel is not open was sent output")
+	}
+}

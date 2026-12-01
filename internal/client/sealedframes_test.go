@@ -309,3 +309,32 @@ func TestViewerReconnectsWhenAnswerAndFramesDisagree(t *testing.T) {
 		t.Fatalf("got %v, want errSealedDowngrade", err)
 	}
 }
+
+// A stream is named only by a frame opened on it. Whatever an unsealed
+// message says its stream is (an earlier-form viewer's, accepted while one
+// is attached, or one with no frame keys yet), it reaches the handlers with
+// none, so term_link, term_ack, the tab a stream is bound to and numbered
+// input never act on a stream it did not open.
+func TestAgentTakesAStreamOnlyFromASealedFrame(t *testing.T) {
+	a, v := sealedPair(t)
+	sealed := fromViewer(t, v, protocol.Message{Type: protocol.TypeData, Data: "a"})
+	if got, ok, _ := a.admit(sealed); !ok || got.Stream != 1 {
+		t.Fatalf("a sealed frame lost its stream: ok=%v stream=%d", ok, got.Stream)
+	}
+	a.handshakeWithout(0) // an earlier-form viewer attached: its unsealed messages are accepted
+	enc, _ := a.box.Encrypt([]byte("b"))
+	for _, m := range []protocol.Message{
+		{Type: protocol.TypeData, Data: enc, Seq: 7, Stream: 1},
+		{Type: protocol.TypeTermAck, Stream: 1},
+		{Type: protocol.TypeTermLink, Data: enc, Stream: 1},
+	} {
+		got, _, _ := a.admit(m)
+		if got.Stream != 0 {
+			t.Fatalf("an unsealed %s kept the stream it named (%d)", m.Type, got.Stream)
+		}
+	}
+	bare := &Agent{} // no frame keys
+	if got, _, _ := bare.admit(protocol.Message{Type: protocol.TypeResize, Stream: 1}); got.Stream != 0 {
+		t.Fatalf("an unsealed message with no frame keys kept its stream (%d)", got.Stream)
+	}
+}

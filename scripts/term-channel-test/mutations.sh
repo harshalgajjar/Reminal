@@ -42,6 +42,10 @@ undo one-viewers-return-ends-every-grace internal/client/webrtc.go \
 	'if p.viewer != viewer {' 'if false {' TestPeerGraceEndsOnlyForItsOwnViewer
 undo frames-to-a-peer-in-its-grace internal/client/webrtc.go \
 	'case p.inGrace():' 'case false:' TestPeerInItsGraceIsSentNoFrames
+undo output-withheld-in-the-grace internal/client/termchannel.go \
+	'return true // in its grace too' 'return !p.inGrace()' TestPeerInItsGraceIsSentTerminalOutput
+undo stream-taken-from-an-unsealed-message internal/client/sealedframes.go \
+	'msg.Stream = 0' '_ = msg.Stream' TestAgentTakesAStreamOnlyFromASealedFrame
 undo links-not-bound-to-the-tab internal/client/termchannel.go \
 	'return v != "" && v == a.streamViewer(stream)' 'return true' TestAgentLinksOnlyASealedStreamToOneItIssued
 undo typed-marker-not-kept internal/client/termchannel.go \

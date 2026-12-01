@@ -3740,7 +3740,7 @@ func (a *Agent) runReader(conn *websocket.Conn, cursorCh chan uint64) error {
 			// peer gets a grace (peersEnterGrace), and keeps its direct channel
 			// only if its own viewer is seen again within it (its size, asked
 			// for just below, or reported when it comes back). Meanwhile it
-			// carries only the input its viewer already holds.
+			// carries only the terminal: no frames, no desktop input.
 			if grace {
 				if n := a.peersEnterGrace(); n > 0 {
 					agentNotify("  [%s] %d viewer direct channel(s) still open; closing in %ds unless that viewer comes back\n",

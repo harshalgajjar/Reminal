@@ -441,18 +441,40 @@ func (a *Agent) streamKnown(stream uint32) bool {
 }
 
 // termPeers are the peers whose term channel is open, and that are sent the
-// terminal's output: not one in its grace, whose viewer may have left the
-// relay (it resyncs from the relay when it is back).
+// terminal's output (sentTermOutput).
 func (a *Agent) termPeers() []*rtcPeer {
 	a.rtcMu.Lock()
 	defer a.rtcMu.Unlock()
+	return termOutputPeers(a.rtcPeers, termChannelOpen)
+}
+
+func termChannelOpen(p *rtcPeer) bool {
+	t := p.term
+	return t != nil && t.ReadyState() == webrtc.DataChannelStateOpen
+}
+
+// termOutputPeers are the peers among peers whose term channel is open (open)
+// and that are sent the terminal's output (sentTermOutput).
+func termOutputPeers(peers map[string]*rtcPeer, open func(*rtcPeer) bool) []*rtcPeer {
 	var out []*rtcPeer
-	for _, p := range a.rtcPeers {
-		if t := p.term; t != nil && t.ReadyState() == webrtc.DataChannelStateOpen && !p.inGrace() {
+	for _, p := range peers {
+		if open(p) && p.sentTermOutput() {
 			out = append(out, p)
 		}
 	}
 	return out
+}
+
+// sentTermOutput is the rule for whether a peer whose term channel is open is
+// sent the terminal's output: always, one in its grace too. The relay drops a
+// count, not whose socket closed, so a grace may be another tab's leaving
+// while this channel's own viewer is still there with its relay socket
+// stalled (a phone): the channel is then all that carries its terminal.
+// Output is what the session's viewers see anyway; frames (rtcSinks) and
+// desktop input (onRTCInput) stay refused in the grace, and the grace still
+// ends the channel unless its viewer is seen again.
+func (p *rtcPeer) sentTermOutput() bool {
+	return true // in its grace too
 }
 
 // sendTerm sends one output entry (enc: its bytes under the session key, as

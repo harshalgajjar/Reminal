@@ -745,9 +745,9 @@ func (a *Agent) dropRTCPeer(id string, p *rtcPeer) {
 var rtcViewerGrace = 15 * time.Second
 
 // inGrace reports whether the peer is in its grace: its viewer may have left
-// the relay and has not been seen again. Such a peer carries only the
-// terminal input its viewer already holds (onRTCTerm); it is sent no
-// output, no frames, and its desktop input is refused.
+// the relay and has not been seen again. Such a peer carries the terminal:
+// the input its viewer already holds (onRTCTerm) and the output
+// (sentTermOutput); it is sent no frames, and its desktop input is refused.
 func (p *rtcPeer) inGrace() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()

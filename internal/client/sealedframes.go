@@ -288,6 +288,12 @@ func (a *Agent) legacyWanted() bool {
 // sealed one into the message it carries. legacyNow reports that this message
 // is the first from a viewer that predates sealed frames.
 func (a *Agent) admit(msg protocol.Message) (out protocol.Message, ok, legacyNow bool) {
+	// A stream is named only by a frame opened on it: what is acted on per
+	// stream (term_link, term_ack, the tab a stream is bound to, numbered
+	// input) never takes one from a message that was not sealed.
+	if msg.Type != protocol.TypeSealed {
+		msg.Stream = 0
+	}
 	k := a.frameKeys()
 	if k == nil {
 		return msg, msg.Type != protocol.TypeSealed, false
