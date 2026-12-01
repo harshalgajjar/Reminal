@@ -10,7 +10,8 @@
 #   PM         per mille chance per chunk of a 1-3 s stall
 #   DELAY      ms each way (default 40)
 #   SCRIPT     mbb.mjs (default) or restart.mjs
-#   CASES      mbb.mjs: stall,flap,p2p0 (default), replace (with DROP=1), chip
+#   CASES      mbb.mjs: stall,flap,p2p0 (default), replace (with DROP=1), chip,
+#              late, rehold
 #   DROP       1: during a freeze what is sent is thrown away, and the
 #              connection is cut at the freeze's end
 #   KEYS       how many keys mbb.mjs types (default 90)

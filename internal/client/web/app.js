@@ -9032,9 +9032,22 @@
     }
     // deliverInput sends one keystroke's bytes on the chain that keeps them in
     // order. Gone not live by the time its turn comes: held again, not lost.
+    // A key held again because its frame did not go out is tried again soon,
+    // then less and less often (50 ms, doubling, at most 2 s), never in a
+    // tight loop; after REHOLD_TRIES it stays held (the chip says so) until
+    // the connection changes (a socket or handshake, flushHeldInput).
+    const REHOLD_TRIES = 7;
+    let reholdTries = 0, reholdTimer = 0;
+    function reholdRetry() {
+      if (reholdTimer || reholdTries >= REHOLD_TRIES) return;
+      const ms = Math.min(2000, 50 * 2 ** reholdTries++);
+      reholdTimer = setTimeout(() => { reholdTimer = 0; flushHeldInput(); }, ms);
+    }
     function deliverInput(data, n) {
       const result = sendChain.then(async () => {
-        if (!inputLive()) { holdInput(data, n); return; }
+        // Behind a key held again (its frame did not go out): held too, so
+        // none overtakes it.
+        if (!inputLive() || heldInput.length) { holdInput(data, n); return; }
         const bytes = new TextEncoder().encode(data);
         let binary = '';
         bytes.forEach(b => binary += String.fromCharCode(b));
@@ -9043,9 +9056,10 @@
         // as sent.
         if (!(await send({ type: 'data', data: btoa(binary) }))) {
           holdInput(data, n);
-          setTimeout(flushHeldInput, 50);
+          reholdRetry();
           return;
         }
+        reholdTries = 0;
         bytesSent += bytes.byteLength;
         noteKeySent(data.length);
       });

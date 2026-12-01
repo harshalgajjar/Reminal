@@ -94,6 +94,9 @@ jobs:
       - name: What may not have reached the session is said
         if: always()
         run: CASES=chip scripts/typing-stall-test/run.sh
+      - name: Held keys keep their order and are never let go unsaid
+        if: always()
+        run: CASES=late,rehold scripts/typing-stall-test/run.sh
       - name: A restart just after typing
         if: always()
         run: SCRIPT=restart.mjs scripts/typing-stall-test/run.sh

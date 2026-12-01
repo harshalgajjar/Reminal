@@ -96,11 +96,57 @@ async function chip() {
   if (!ok) console.log('     screen: ' + JSON.stringify(after.tail));
   await ctx.close();
 }
+// The send path never drops a key (stage 1c), page-level checks:
+// late: keys held past the hold limit while not connected are not discarded
+// but kept as undelivered (the chip), and Send types them once;
+// rehold: a key whose frame did not go out (its socket or handshake changed
+// while it was sealed) is held again and goes once, not counted as sent.
+async function sendPath(kind) {
+  const ctx = await browser.newContext({ ...devices['Pixel 7'] });
+  const page = await ctx.newPage();
+  await page.goto(url);
+  await page.waitForFunction(() => window.__term && window.__term.buffer.active.getLine(0).translateToString(true).trim(), null, { timeout: 60000 });
+  await page.getByText('Skip', { exact: true }).click({ timeout: 2000 }).catch(() => {});
+  await page.waitForTimeout(3000);
+  await page.evaluate(() => { const t = window.__term; t.input('\x15', true); for (const c of 'echo ') t.input(c, true); });
+  await page.waitForTimeout(800);
+  let mid = '';
+  if (kind === 'late') {
+    mid = await page.evaluate(() => {
+      holdInput('lt5', 1e9); heldSince = Date.now() - INPUT_HOLD_MS - 5000;
+      flushHeldInput();
+      return JSON.stringify({ chip: document.getElementById('held-chip-text').textContent, undelivered: typedLedger().undelivered.length });
+    });
+    await page.waitForTimeout(800);
+    await page.click('#held-send', { timeout: 3000 }).catch(() => {});
+  } else {
+    mid = await page.evaluate(async () => {
+      const realSend = send; let refused = 0;
+      send = async (m) => { if (m.type === 'data' && !refused) { refused++; return false; } return realSend(m); };
+      for (const c of 'rh7') sendInput(c);
+      await new Promise((r) => setTimeout(r, 800));
+      send = realSend;
+      return JSON.stringify({ refused, held: heldInput.length });
+    });
+  }
+  await page.waitForTimeout(1000);
+  await page.evaluate(() => window.__term.input('\r', true));
+  await page.waitForTimeout(1500);
+  const want = kind === 'late' ? 'lt5' : 'rh7';
+  const after = await page.evaluate((w) => { const b = window.__term.buffer.active; const rows = []; for (let i = 0; i < b.length; i++) rows.push(b.getLine(i).translateToString(true).trim()); return { printed: rows.filter((x) => x === w).length, tail: rows.filter((x) => x).slice(-3), left: typedLedger().undelivered.length, held: heldInput.length }; }, want);
+  const ok = after.printed === 1 && after.left === 0 && after.held === 0;
+  if (!ok) missed++;
+  console.log(`${label} | send path: ${kind} | midway ${mid} | "${want}" printed ${after.printed}x (want 1), undelivered left ${after.left}, held ${after.held} | ${ok ? 'OK' : 'FAIL'}`);
+  if (!ok) console.log('     screen: ' + JSON.stringify(after.tail));
+  await ctx.close();
+}
 const only = process.env.CASES || 'stall,flap,p2p0';
 if (only.includes('stall')) await run('relay freezes, channel healthy', '', false);
 if (only.includes('flap')) await run('relay freezes + channel closing', '', true);
 if (only.includes('p2p0')) await run('relay freezes, ?p2p=0', 'p2p=0', false);
 if (only.includes('replace')) await run('socket dies holding keys, channel gone', '', false, true);
 if (only.includes('chip')) await chip();
+if (only.includes('late')) await sendPath('late');
+if (only.includes('rehold')) await sendPath('rehold');
 await browser.close();
 process.exit(missed ? 1 : 0);
