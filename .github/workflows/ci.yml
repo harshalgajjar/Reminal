@@ -87,7 +87,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Typing through a freezing relay socket
-        run: EVERY=8000 FOR=4500 CASES=stall,flap,p2p0,replace,chip scripts/typing-stall-test/run.sh
+        run: EVERY=8000 FOR=4500 CASES=stall,flap,p2p0 scripts/typing-stall-test/run.sh
+      - name: A socket that dies holding keys
+        if: always()
+        run: DROP=1 EVERY=12000 FOR=5000 CASES=replace scripts/typing-stall-test/run.sh
+      - name: What may not have reached the session is said
+        if: always()
+        run: CASES=chip scripts/typing-stall-test/run.sh
       - name: A restart just after typing
         if: always()
         run: SCRIPT=restart.mjs scripts/typing-stall-test/run.sh

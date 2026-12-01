@@ -89,10 +89,11 @@ async function chip() {
   await page.waitForTimeout(800);
   await page.evaluate(() => window.__term.input('\r', true));
   await page.waitForTimeout(1200);
-  const after = await page.evaluate(() => { const b = window.__term.buffer.active; const rows = []; for (let i = 0; i < b.length; i++) rows.push(b.getLine(i).translateToString(true).trim()); return { printed: rows.filter((x) => x === 'zq9').length, hidden: document.getElementById('held-chip').hidden, left: typedLedger().undelivered.length }; });
+  const after = await page.evaluate(() => { const b = window.__term.buffer.active; const rows = []; for (let i = 0; i < b.length; i++) rows.push(b.getLine(i).translateToString(true).trim()); return { tail: rows.filter((x) => x).slice(-4), sent: window.__td ? window.__td.log.filter((x) => x.k === 'ws-out' && /data/.test((x.type || '') + (x.inner || ''))).length : -1, printed: rows.filter((x) => x === 'zq9').length, hidden: document.getElementById('held-chip').hidden, left: typedLedger().undelivered.length }; });
   const ok = !shown.hidden && shown.send && /^3 characters typed may not have reached the session$/.test(shown.text) && !shown.text.includes('zq9') && after.printed === 1 && after.hidden && after.left === 0;
   console.log(`${label} | undelivered chip | chip ${shown.hidden ? 'hidden' : 'shown'}: "${shown.text}", Send ${shown.send ? 'shown' : 'hidden'} | after Send: typed ${after.printed}x (want 1), chip ${after.hidden ? 'gone' : 'still shown'}, ledger ${after.left} left | ${ok ? 'OK' : 'FAIL'}`);
   if (!ok) missed++;
+  if (!ok) console.log('     screen: ' + JSON.stringify(after.tail));
   await ctx.close();
 }
 const only = process.env.CASES || 'stall,flap,p2p0';
