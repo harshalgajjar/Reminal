@@ -3443,7 +3443,7 @@
     let authed = false;       // received auth_ok
     let agentLive = false;    // agent is currently connected on the relay
     let lastSeq = 0;          // highest seq we've received from agent
-    let typeDiag = null;      // ?typediag=1: the typing readout (see "typing diagnostics")
+    let typeDiag = null;      // the typing readout's live state (TypeLog, Settings -> Typing debug)
     // While nonzero (a deadline), this viewer is owed a fresh snapshot paint —
     // set on any fresh attach / refresh, cleared when a wipe-signature frame
     // lands. Gates the stale-tag dedup bypass in the data handler.
@@ -6845,18 +6845,146 @@
     function scheduleFit() { TermSize.schedule(); }
     function relayout() { TermSize.schedule(); }
 
+    // A floating debug panel, one per Settings toggle (Size debug, Typing
+    // debug): a handle to drag it by (where it was left is kept), a copy
+    // button, and a body painted every o.every ms while it is on. On or off
+    // is kept in localStorage under o.key, so a test turns one on by setting
+    // it before the page loads. o.start / o.stop run as it shows and goes.
+    const debugPanels = [];
+    function debugPanelsOn() { return debugPanels.some((p) => p.isOn()); }
+    function debugPanel(o) {
+      let on = false;
+      try { on = !!o.urlOn || localStorage.getItem(o.key) === '1'; } catch (_) {}
+      let box = null, body = null, timer = 0;
+      function clamp(el, x, y) {
+        const w = el.offsetWidth || 160;
+        const maxX = Math.max(0, window.innerWidth - w);
+        const maxY = Math.max(0, window.innerHeight - 36);
+        return {
+          x: Math.min(maxX, Math.max(0, x)),
+          y: Math.min(maxY, Math.max(0, y)),
+        };
+      }
+      function place(el, x, y) {
+        const p = clamp(el, x, y);
+        el.style.left = p.x + 'px';
+        el.style.top = p.y + 'px';
+        el.style.right = 'auto';
+        el.style.bottom = 'auto';
+        return p;
+      }
+      function savePos(p) {
+        try { localStorage.setItem(o.posKey, JSON.stringify(p)); } catch (_) {}
+      }
+      function loadPos() {
+        try {
+          const v = JSON.parse(localStorage.getItem(o.posKey) || 'null');
+          if (v && Number.isFinite(v.x) && Number.isFinite(v.y)) return v;
+        } catch (_) {}
+        return null;
+      }
+      function bindDrag(handle, el) {
+        let drag = null;
+        handle.addEventListener('pointerdown', (e) => {
+          if (e.button !== 0) return;
+          e.stopPropagation();
+          handle.setPointerCapture(e.pointerId);
+          const r = el.getBoundingClientRect();
+          drag = { dx: e.clientX - r.left, dy: e.clientY - r.top };
+          handle.classList.add('dragging');
+        });
+        handle.addEventListener('pointermove', (e) => {
+          if (!drag) return;
+          e.preventDefault();
+          e.stopPropagation();
+          place(el, e.clientX - drag.dx, e.clientY - drag.dy);
+        });
+        const end = (e) => {
+          if (!drag) return;
+          handle.classList.remove('dragging');
+          const r = el.getBoundingClientRect();
+          savePos(place(el, r.left, r.top));
+          drag = null;
+          if (e) e.stopPropagation();
+        };
+        handle.addEventListener('pointerup', end);
+        handle.addEventListener('pointercancel', end);
+      }
+      function mount() {
+        if (box) return;
+        if (o.start) o.start();
+        box = document.createElement('div');
+        box.id = o.id;
+        const handle = document.createElement('div');
+        handle.className = 'sizelog-handle';
+        handle.textContent = o.title;
+        // The record, copied to go with a screenshot of what went wrong.
+        const copy = document.createElement('button');
+        copy.type = 'button';
+        copy.className = 'sizelog-copy';
+        copy.textContent = 'copy';
+        copy.addEventListener('click', async () => {
+          try { await navigator.clipboard.writeText(o.copyText()); copy.textContent = 'copied'; } catch (_) { copy.textContent = 'no clipboard'; }
+          setTimeout(() => { copy.textContent = 'copy'; }, 1500);
+        });
+        body = document.createElement('div');
+        body.className = 'sizelog-body';
+        box.appendChild(handle);
+        box.appendChild(copy);
+        box.appendChild(body);
+        box.addEventListener('touchstart', (e) => e.stopPropagation(), { passive: true });
+        box.addEventListener('touchmove', (e) => e.stopPropagation(), { passive: true });
+        box.addEventListener('wheel', (e) => e.stopPropagation(), { passive: true });
+        document.body.appendChild(box);
+        bindDrag(handle, box);
+        // Paint off the synchronous path: a panel whose toggle was left on
+        // mounts while this module is still running, before the top-level
+        // state a readout reads (the typing one reads rtcTerm, heldInput and
+        // more, declared further down) exists — a synchronous first paint
+        // would touch it in its temporal dead zone and throw, stopping the
+        // rest of load. A microtask paints once load is done; the interval
+        // keeps it fresh after.
+        queueMicrotask(() => { if (box) o.paint(); });
+        const saved = loadPos();
+        if (saved) place(box, saved.x, saved.y);
+        else {
+          // Never first shown on top of another panel: below it.
+          const other = debugPanels.find((p) => p.box() && p.box() !== box);
+          if (other) { const r = other.box().getBoundingClientRect(); place(box, r.left, r.bottom + 6); }
+        }
+        timer = setInterval(() => o.paint(), o.every);
+      }
+      function unmount() {
+        if (timer) { clearInterval(timer); timer = 0; }
+        const was = !!box;
+        if (box) { box.remove(); box = null; }
+        body = null;
+        if (was && o.stop) o.stop();
+      }
+      function set(v) {
+        on = !!v;
+        try { localStorage.setItem(o.key, on ? '1' : '0'); } catch (_) {}
+        if (on) mount(); else unmount();
+        const sb = document.getElementById('settings-btn');
+        if (sb) sb.classList.toggle('on', debugPanelsOn());
+      }
+      const panel = { set, isOn: () => on, body: () => body, box: () => box, start: () => { if (on) set(true); } };
+      debugPanels.push(panel);
+      return panel;
+    }
+
     // Size debug HUD. Reads TermSize.snapshot() only — never measure(),
     // never report(), never lastW. Dragging the handle moves the overlay
     // and does not schedule a wrap.
     const SizeLog = (() => {
-      const KEY = 'reminal:sizelog';
-      const POS_KEY = 'reminal:sizelog-pos';
       const lines = [];
-      let on = false;
-      try { on = params.has('sizelog') || localStorage.getItem(KEY) === '1'; } catch (_) {}
-      let box = null, body = null, timer = 0;
+      const panel = debugPanel({
+        id: 'sizelog', key: 'reminal:sizelog', posKey: 'reminal:sizelog-pos', title: 'SIZE  ·  drag',
+        urlOn: params.has('sizelog'), every: 400, paint: () => paint(), copyText: () => diagText(),
+      });
 
       function paint(line) {
+        const body = panel.body();
         if (!body) return;
         if (line) {
           lines.push((performance.now() / 1000 % 1000).toFixed(1) + ' ' + line);
@@ -6898,113 +7026,80 @@
         ].join('\n');
         body.scrollTop = y;
       }
-      function clamp(el, x, y) {
-        const w = el.offsetWidth || 160;
-        const maxX = Math.max(0, window.innerWidth - w);
-        const maxY = Math.max(0, window.innerHeight - 36);
-        return {
-          x: Math.min(maxX, Math.max(0, x)),
-          y: Math.min(maxY, Math.max(0, y)),
-        };
-      }
-      function place(el, x, y) {
-        const p = clamp(el, x, y);
-        el.style.left = p.x + 'px';
-        el.style.top = p.y + 'px';
-        el.style.right = 'auto';
-        el.style.bottom = 'auto';
-        return p;
-      }
-      function savePos(p) {
-        try { localStorage.setItem(POS_KEY, JSON.stringify(p)); } catch (_) {}
-      }
-      function loadPos() {
-        try {
-          const v = JSON.parse(localStorage.getItem(POS_KEY) || 'null');
-          if (v && Number.isFinite(v.x) && Number.isFinite(v.y)) return v;
-        } catch (_) {}
-        return null;
-      }
-      function bindDrag(handle, el) {
-        let drag = null;
-        handle.addEventListener('pointerdown', (e) => {
-          if (e.button !== 0) return;
-          e.stopPropagation();
-          handle.setPointerCapture(e.pointerId);
-          const r = el.getBoundingClientRect();
-          drag = { dx: e.clientX - r.left, dy: e.clientY - r.top };
-          handle.classList.add('dragging');
-        });
-        handle.addEventListener('pointermove', (e) => {
-          if (!drag) return;
-          e.preventDefault();
-          e.stopPropagation();
-          place(el, e.clientX - drag.dx, e.clientY - drag.dy);
-        });
-        const end = (e) => {
-          if (!drag) return;
-          handle.classList.remove('dragging');
-          const r = el.getBoundingClientRect();
-          savePos(place(el, r.left, r.top));
-          drag = null;
-          if (e) e.stopPropagation();
-        };
-        handle.addEventListener('pointerup', end);
-        handle.addEventListener('pointercancel', end);
-      }
-      function mount() {
-        if (box) return;
-        box = document.createElement('div');
-        box.id = 'sizelog';
-        const handle = document.createElement('div');
-        handle.className = 'sizelog-handle';
-        handle.textContent = 'SIZE  ·  drag';
-        // The record, copied to go with a screenshot of what went wrong.
-        const copy = document.createElement('button');
-        copy.type = 'button';
-        copy.className = 'sizelog-copy';
-        copy.textContent = 'copy';
-        copy.addEventListener('click', async () => {
-          try { await navigator.clipboard.writeText(diagText()); copy.textContent = 'copied'; } catch (_) { copy.textContent = 'no clipboard'; }
-          setTimeout(() => { copy.textContent = 'copy'; }, 1500);
-        });
-        body = document.createElement('div');
-        body.className = 'sizelog-body';
-        box.appendChild(handle);
-        box.appendChild(copy);
-        box.appendChild(body);
-        box.addEventListener('touchstart', (e) => e.stopPropagation(), { passive: true });
-        box.addEventListener('touchmove', (e) => e.stopPropagation(), { passive: true });
-        box.addEventListener('wheel', (e) => e.stopPropagation(), { passive: true });
-        document.body.appendChild(box);
-        bindDrag(handle, box);
-        paint();
-        const saved = loadPos();
-        if (saved) place(box, saved.x, saved.y);
-        timer = setInterval(() => paint(), 400);
-      }
-      function unmount() {
-        if (timer) { clearInterval(timer); timer = 0; }
-        if (box) { box.remove(); box = null; }
-        body = null;
-      }
-      function set(v) {
-        on = !!v;
-        try { localStorage.setItem(KEY, on ? '1' : '0'); } catch (_) {}
-        if (on) mount(); else unmount();
-        const sb = document.getElementById('settings-btn');
-        if (sb) sb.classList.toggle('on', on);
-      }
-      if (on) set(true);
-      return { set, isOn: () => on, trace: paint };
+      panel.start();
+      return { set: panel.set, isOn: panel.isOn, trace: paint };
     })();
     window.__sizeLogPaint = SizeLog.trace;
+
+    // Typing debug (Settings → Typing debug): where typing is, live: the
+    // keyboard's last events, the keys the page took, what went out on the
+    // relay's socket and on the direct channel, what came back on each, and
+    // what was drawn. Counts, lengths and times only: never a character
+    // typed or shown, and a key by its kind, never which key. For a phone
+    // whose typing shows late: one screenshot says where the text stopped.
+    // Off, typeDiag is null and each hook costs one check.
+    const TypeLog = (() => {
+      const EVENTS = ['keydown', 'beforeinput', 'input', 'compositionstart', 'compositionupdate', 'compositionend'];
+      const STATES = ['connecting', 'open', 'closing', 'closed'];
+      let t0 = 0;
+      const ms = () => Math.round(performance.now() - t0);
+      const ago = (at) => (at ? (ms() - at) + 'ms ago' : '-');
+      const keyKind = (k) => (k === 229 ? 'ime' : k === 13 ? 'enter' : k === 8 ? 'backspace' : 'key');
+      // The hidden field's events: their kind and length only.
+      const onEvent = (e) => {
+        const d = typeDiag;
+        if (!d || !e.target || !e.target.classList || !e.target.classList.contains('xterm-helper-textarea')) return;
+        d.ev.push(e.type + (e.inputType ? ':' + e.inputType : '') + (e.type === 'keydown' ? ' ' + keyKind(e.keyCode) : '') + ' ' + ((e.data || '').length) + 'c @' + ms());
+        if (d.ev.length > 4) d.ev.shift();
+      };
+      function text() {
+        const d = typeDiag;
+        if (!d) return '';
+        return [
+          'now ' + ms() + ' | socket ' + (ws ? STATES[ws.readyState] + ' buffered ' + ws.bufferedAmount : 'none') +
+            ' | live ' + inputLive() + ' held ' + heldInput.length + ' unechoed ' + unechoed,
+          'direct ' + (rtcTerm ? rtcTerm.readyState + ' buffered ' + rtcTerm.bufferedAmount : 'none') +
+            ' | numbered ' + (termLive ? 'yes' : 'no') + ' n ' + termN,
+          'typed ' + d.keys + 'c ' + ago(d.keyAt) + ' | out socket ' + d.out.ws.n + ' ' + ago(d.out.ws.at) +
+            ', direct ' + d.out.direct.n + ' ' + ago(d.out.direct.at),
+          'in relay #' + d.in.relay.seq + ' ' + ago(d.in.relay.at) + ', direct #' + d.in.term.seq + ' ' + ago(d.in.term.at) +
+            ' | drawn #' + lastSeq + ' ' + ago(d.drawnAt) +
+            (awaitingSnapshotUntil > Date.now() ? ' | screen owed' : '') + (snapAsm ? ' | gathering' : ''),
+          ...d.ev,
+        ].join('\n');
+      }
+      const panel = debugPanel({
+        id: 'typelog', key: 'reminal:typelog', posKey: 'reminal:typelog-pos', title: 'TYPING  ·  drag',
+        every: 250, copyText: text,
+        paint: () => { const body = panel.body(); if (body) body.textContent = text(); },
+        start: () => {
+          t0 = performance.now();
+          const d = typeDiag = {
+            ev: [], keys: 0, keyAt: 0,
+            out: { ws: { n: 0, at: 0 }, direct: { n: 0, at: 0 } },
+            in: { relay: { seq: 0, at: 0 }, term: { seq: 0, at: 0 } },
+            drawnAt: 0,
+            key(n) { d.keys += n; d.keyAt = ms(); },
+            sent(path) { const p = d.out[path]; p.n++; p.at = ms(); },
+            got(path, seq) { const p = d.in[path]; p.seq = seq; p.at = ms(); },
+            drew() { d.drawnAt = ms(); },
+          };
+          for (const k of EVENTS) document.addEventListener(k, onEvent, true);
+        },
+        stop: () => {
+          typeDiag = null;
+          for (const k of EVENTS) document.removeEventListener(k, onEvent, true);
+        },
+      });
+      panel.start();
+      return { set: panel.set, isOn: panel.isOn };
+    })();
 
     (function initSettings() {
       const dock = document.getElementById('settdock');
       const btn = document.getElementById('settings-btn');
       if (!dock || !btn) return;
-      btn.classList.toggle('on', SizeLog.isOn());
+      btn.classList.toggle('on', debugPanelsOn());
       function render() {
         dock.innerHTML = '';
         const row = document.createElement('button');
@@ -7017,6 +7112,16 @@
           render();
         });
         dock.appendChild(row);
+        const trow = document.createElement('button');
+        trow.type = 'button';
+        trow.className = 'sett-row' + (TypeLog.isOn() ? ' on' : '');
+        trow.innerHTML = '<span>Typing debug</span><span class="sett-sw">' + (TypeLog.isOn() ? 'On' : 'Off') + '</span>';
+        trow.addEventListener('click', (e) => {
+          e.stopPropagation();
+          TypeLog.set(!TypeLog.isOn());
+          render();
+        });
+        dock.appendChild(trow);
         const tour = document.createElement('button');
         tour.type = 'button';
         tour.className = 'sett-row';
@@ -7393,54 +7498,6 @@
     function noteKeySent(n) {
       unechoed += n;
       if (!echoWatch && !probe) echoWatch = setTimeout(() => { echoWatch = 0; probeSocket('no echo'); }, probeDeadline());
-    }
-    // Typing diagnostics (?typediag=1): a small strip over the page that
-    // says, live, where typing is: the keyboard's last events, the keys the
-    // page took, what went out on the relay's socket and on the direct
-    // channel, what came back on each, and what was drawn. Counts, lengths
-    // and times only: never a character typed or shown. For a phone whose
-    // typing shows late: one screenshot says where the text stopped.
-    if (/[?&]typediag=1/.test(location.search)) {
-      const t0 = performance.now();
-      const ms = () => Math.round(performance.now() - t0);
-      const ago = (at) => (at ? (ms() - at) + 'ms ago' : '-');
-      const d = typeDiag = {
-        ev: [], keys: 0, keyAt: 0,
-        out: { ws: { n: 0, at: 0 }, direct: { n: 0, at: 0 } },
-        in: { relay: { seq: 0, at: 0 }, term: { seq: 0, at: 0 } },
-        drawnAt: 0,
-        key(n) { d.keys += n; d.keyAt = ms(); },
-        sent(path) { const p = d.out[path]; p.n++; p.at = ms(); },
-        got(path, seq) { const p = d.in[path]; p.seq = seq; p.at = ms(); },
-        drew() { d.drawnAt = ms(); },
-      };
-      // The hidden field's events: their kind and length only.
-      // A key is named by its kind, never by which key it is.
-      const keyKind = (k) => (k === 229 ? 'ime' : k === 13 ? 'enter' : k === 8 ? 'backspace' : 'key');
-      const onEvent = (e) => {
-        if (!e.target || !e.target.classList || !e.target.classList.contains('xterm-helper-textarea')) return;
-        d.ev.push(e.type + (e.inputType ? ':' + e.inputType : '') + (e.type === 'keydown' ? ' ' + keyKind(e.keyCode) : '') + ' ' + ((e.data || '').length) + 'c @' + ms());
-        if (d.ev.length > 4) d.ev.shift();
-      };
-      for (const k of ['keydown', 'beforeinput', 'input', 'compositionstart', 'compositionupdate', 'compositionend']) document.addEventListener(k, onEvent, true);
-      const box = document.createElement('div');
-      box.style.cssText = 'position:fixed;left:0;top:0;z-index:99999;pointer-events:none;background:rgba(0,0,0,.85);color:#8f8;font:10px/1.3 ui-monospace,monospace;padding:2px 4px;white-space:pre;max-width:100vw;overflow:hidden';
-      document.body.appendChild(box);
-      const STATES = ['connecting', 'open', 'closing', 'closed'];
-      setInterval(() => {
-        box.textContent = [
-          'now ' + ms() + ' | socket ' + (ws ? STATES[ws.readyState] + ' buffered ' + ws.bufferedAmount : 'none') +
-            ' | live ' + inputLive() + ' held ' + heldInput.length + ' unechoed ' + unechoed,
-          'direct ' + (rtcTerm ? rtcTerm.readyState + ' buffered ' + rtcTerm.bufferedAmount : 'none') +
-            ' | numbered ' + (termLive ? 'yes' : 'no') + ' n ' + termN,
-          'typed ' + d.keys + 'c ' + ago(d.keyAt) + ' | out socket ' + d.out.ws.n + ' ' + ago(d.out.ws.at) +
-            ', direct ' + d.out.direct.n + ' ' + ago(d.out.direct.at),
-          'in relay #' + d.in.relay.seq + ' ' + ago(d.in.relay.at) + ', direct #' + d.in.term.seq + ' ' + ago(d.in.term.at) +
-            ' | drawn #' + lastSeq + ' ' + ago(d.drawnAt) +
-            (awaitingSnapshotUntil > Date.now() ? ' | screen owed' : '') + (snapAsm ? ' | gathering' : ''),
-          ...d.ev,
-        ].join('\n');
-      }, 250);
     }
     function socketDead(why) {
       liveLost(sealState);

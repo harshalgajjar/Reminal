@@ -811,7 +811,7 @@
     #settdock .sett-row:active { background: #30363d; }
     #settdock .sett-sw { color: #8b949e; font-variant-numeric: tabular-nums; }
     #settdock .sett-row.on .sett-sw { color: #3fb950; font-weight: 600; }
-    #sizelog {
+    #sizelog, #typelog {
       position: fixed;
       left: 6px;
       top: 56px;
@@ -829,7 +829,7 @@
       overflow: hidden;
     }
     /* Size debug handle is the drag; the body still scrolls. */
-    #sizelog .sizelog-handle {
+    #sizelog .sizelog-handle, #typelog .sizelog-handle {
       flex: 0 0 auto;
       padding: 8px 10px 6px;
       cursor: grab;
@@ -842,8 +842,10 @@
       border-bottom: 1px solid #238636;
     }
     #sizelog .sizelog-handle:active,
-    #sizelog .sizelog-handle.dragging { cursor: grabbing; }
-    #sizelog .sizelog-copy {
+    #sizelog .sizelog-handle.dragging,
+    #typelog .sizelog-handle:active,
+    #typelog .sizelog-handle.dragging { cursor: grabbing; }
+    #sizelog .sizelog-copy, #typelog .sizelog-copy {
       flex: 0 0 auto;
       align-self: flex-start;
       margin: 4px 10px 0;
@@ -855,7 +857,7 @@
       border-radius: 4px;
       cursor: pointer;
     }
-    #sizelog .sizelog-body {
+    #sizelog .sizelog-body, #typelog .sizelog-body {
       flex: 1 1 auto;
       min-height: 0;
       padding: 6px 10px 8px;
