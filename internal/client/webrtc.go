@@ -50,8 +50,33 @@ func rtcSettings(goos string) webrtc.SettingEngine {
 	if goos == "windows" {
 		se.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
 	}
+	se.SetSCTPRTOMax(rtcSCTPRTOMax)
 	return se
 }
+
+// rtcSCTPRTOMax caps how long the machine's side of a peer waits before it
+// sends again what its viewer has not acknowledged. pion doubles that wait
+// on every timeout, up to 60 s by default: a phone's link that froze for a
+// few seconds (every packet lost, then back) found the machine backed off,
+// and its terminal was heard again only at the next retransmission.
+//
+// Set equal to pion's RTO floor (1 s): the RTO is then 1 s, and the cap's
+// only effect is that it no longer doubles while a link is frozen. It never
+// sets the RTO below what pion itself takes as its minimum. It is the
+// whole association's (frames, ctl, input and term share it) and the
+// sender's own timer, not negotiated: a viewer's browser keeps its own. On
+// a path whose round trip (with its variance) is over 1 s, chunks are sent
+// again before their acknowledgement can arrive, as pion's floor does too.
+//
+// Measured (TestFreezeRecoveryTable, the machine's output to a browser's
+// viewer, from the link's return after a 3-5 s freeze): uncapped 0.7-1.1 s;
+// capped at 500 ms about 10 ms (one run of six 560 ms); capped at 1 s
+// 2 ms to 1.0 s.
+//
+// The ICE timeouts stay pion's (disconnected after 5 s, failed 25 s later):
+// a peer is torn down only on Failed or Closed (handleWebRTCHello), so a
+// 3-5 s freeze never tears one down.
+const rtcSCTPRTOMax = time.Second
 
 // rtcProbeWindow is how long a connected-but-unconfirmed DataChannel is probed
 // (frames sent over both it and WS) before we give up on it. A channel that
