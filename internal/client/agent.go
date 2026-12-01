@@ -3791,10 +3791,17 @@ func (a *Agent) runSender(conn *websocket.Conn, cursorCh <-chan uint64, stop <-c
 			case <-notify:
 				// Parked, new output: a peer's grace may have begun after
 				// it parked (the count drops before the grace starts), and
-				// its channel is owed this output (below).
-				if !local && a.peersInGrace() > 0 {
-					sending = true
+				// its channel is owed this output (below). Otherwise it stays
+				// parked: going on without a resume, it sent from cursor 0
+				// what no viewer asked for (a snapshot before a joiner was
+				// noted, TestAPacedSnapshot...). Taking the notify here loses
+				// nothing: it is one signal for any number of appends (a
+				// channel of one, sent to without blocking, read only here),
+				// and the resume that ends the park sends from its cursor on.
+				if local || a.peersInGrace() == 0 {
+					continue
 				}
+				sending = true
 			}
 		}
 
