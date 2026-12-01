@@ -111,6 +111,15 @@ jobs:
       - name: A restart just after typing
         if: always()
         run: SCRIPT=restart.mjs scripts/typing-stall-test/run.sh
+      - name: Typed keys confirmed by the machine across a reconnect, never typed twice or out of order
+        if: always()
+        run: SCRIPT=stage2.mjs CASES=a,b,c,d,e,f,g,h,i scripts/typing-stall-test/run.sh
+      - name: The chip counts what was typed and is not shown yet, while the relay freezes
+        if: always()
+        run: EVERY=6000 FOR=4000 SCRIPT=stage2.mjs CASES=j scripts/typing-stall-test/run.sh
+      - name: No chip while typing on a normal link
+        if: always()
+        run: SCRIPT=stage2.mjs CASES=k scripts/typing-stall-test/run.sh
 
   # Releases build one platform per job, so a break on a platform this machine
   # is not gets found at tag time, when the fix costs a re-tag. Compile them all
