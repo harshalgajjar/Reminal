@@ -233,6 +233,8 @@ type rtcPeer struct {
 	// term carries the terminal as well as the relay does (termchannel.go).
 	// Nil for a viewer that did not ask for it.
 	term      *webrtc.DataChannel
+	termAck   bool        // its viewer takes acknowledgements of its input on term (rtcHelloMsg.TermAck)
+	viewer    string      // its viewer's per-tab tag (rtcHelloMsg.Viewer; the peer id for one without)
 	v2        bool        // viewer speaks the split-channel protocol
 	h264      bool        // viewer declared WebCodecs H.264 decode in its hello
 	open      atomic.Bool // true once the DataChannel is ready to carry frames
@@ -242,6 +244,7 @@ type rtcPeer struct {
 	mu         sync.Mutex
 	openedAt   time.Time                 // when probing with frames started; zero until a stream first asks (guarded by mu)
 	restUntil  time.Time                 // no frames are tried on it until then (rest; guarded by mu)
+	graceUntil time.Time                 // in its grace until then: zero when not (inGrace; guarded by mu)
 	haveRemote bool                      // remote description applied yet?
 	pendingICE []webrtc.ICECandidateInit // candidates that arrived early
 }
@@ -396,7 +399,7 @@ func (a *Agent) onRTCViewerMsg(peer *rtcPeer, data []byte, viaFrames bool) {
 // path gets from app-layer AES-GCM, so it needs no further decryption. It funnels
 // into exactly the same injection path as a relayed window_input, minus the
 // relay round-trip that made every click and keystroke feel remote.
-func (a *Agent) onRTCInput(data []byte) {
+func (a *Agent) onRTCInput(peer *rtcPeer, data []byte) {
 	// Runs in pion's read goroutine on viewer-supplied bytes, outside every
 	// other recover — contain any panic so a crafted message can't crash the
 	// agent.
@@ -405,6 +408,11 @@ func (a *Agent) onRTCInput(data []byte) {
 			recoverLog("input.OnMessage", r)
 		}
 	}()
+	// A peer in its grace (its viewer may have left the relay): no desktop
+	// input. Only the terminal input its viewer already holds goes on.
+	if peer != nil && peer.inGrace() {
+		return
+	}
 	// Copy: pion may reuse the message buffer once this returns, and the darwin
 	// path forwards the bytes to the daemon asynchronously.
 	a.applyInputPayload(append([]byte(nil), data...))
@@ -429,6 +437,10 @@ type rtcHelloMsg struct {
 	// a viewer from before it takes any channel it does not know for the
 	// frame channel.
 	Term bool `json:"term,omitempty"`
+	// TermAck: this viewer takes acknowledgements of its numbered input on
+	// the term channel ({"ack": {"s", "n"}}), and sends again what is not
+	// acknowledged. One from before them is sent none.
+	TermAck bool `json:"termAck,omitempty"`
 	// Viewer is a STABLE per-tab id. Peer churns across renegotiation
 	// attempts, so keying capability records by it left one stale record per
 	// attempt — fine for "can anyone decode h264", useless for counting how
@@ -449,6 +461,18 @@ type rtcSDPMsg struct {
 	Peer string          `json:"peer"`
 	SDP  string          `json:"sdp"`
 	ICE  []iceServerJSON `json:"ice,omitempty"` // agent→viewer on the offer only
+	// TermLink, on the offer: this machine takes TypeTermLink, and keeps a
+	// lone viewer's peers through a relay reconnect (rtcViewerGrace). A
+	// viewer links its new stream only to a machine that says so: one that
+	// does not drops the unknown sealed type unheard.
+	TermLink bool `json:"termLink,omitempty"`
+	// TermAck, on the offer: this machine acknowledges typed input (term_ack)
+	// when asked. Said on its own, not read from TermLink, so a build that
+	// ever has one without the other is told apart.
+	TermAck bool `json:"termAck,omitempty"`
+	// TermEpoch, on the offer: this process's tag (termEpoch), the same one
+	// its acknowledgements and link answers carry.
+	TermEpoch string `json:"termEpoch,omitempty"`
 }
 type rtcICEMsg struct {
 	Peer      string  `json:"peer"`
@@ -460,7 +484,7 @@ type rtcICEMsg struct {
 // handleWebRTCHello answers a viewer's offer request: build a PeerConnection
 // with a frames DataChannel, create an offer, and send it back. ICE candidates
 // are trickled as they're gathered.
-func (a *Agent) handleWebRTCHello(conn *websocket.Conn, encData string) {
+func (a *Agent) handleWebRTCHello(conn *websocket.Conn, encData string, stream uint32) {
 	// Runs in its own goroutine (go a.handleWebRTCHello), so a panic here escapes
 	// runConnection's recover and would crash the agent. Contain it: a malformed
 	// viewer hello must at worst drop this P2P attempt (WS fallback covers it).
@@ -484,6 +508,10 @@ func (a *Agent) handleWebRTCHello(conn *websocket.Conn, encData string) {
 		capKey = hello.Peer
 	}
 	a.noteViewerCap(capKey, hello.H264, hello.Panes)
+	// Sealed on its stream, by its tab: that tab is here, and the stream is
+	// its (term_link binds to it).
+	a.peerViewerSeen(hello.Viewer)
+	a.noteStreamViewer(stream, hello.Viewer)
 	if hello.CapsOnly {
 		return // a record refresh, not a connection request
 	}
@@ -493,7 +521,7 @@ func (a *Agent) handleWebRTCHello(conn *websocket.Conn, encData string) {
 	if err != nil {
 		return // frames stay on the WS fallback
 	}
-	peer := &rtcPeer{id: hello.Peer, pc: pc, h264: hello.H264, v2: hello.V2}
+	peer := &rtcPeer{id: hello.Peer, pc: pc, h264: hello.H264, v2: hello.V2, viewer: capKey}
 
 	// The frame channel. A v1 viewer gets the reliable ordered channel it has
 	// always had. A v2 viewer gets PARTIAL reliability instead: an access unit
@@ -545,12 +573,12 @@ func (a *Agent) handleWebRTCHello(conn *websocket.Conn, encData string) {
 		in, ierr := pc.CreateDataChannel("input", nil)
 		if ierr == nil {
 			peer.in = in
-			in.OnMessage(func(m webrtc.DataChannelMessage) { a.onRTCInput(m.Data) })
+			in.OnMessage(func(m webrtc.DataChannelMessage) { a.onRTCInput(peer, m.Data) })
 		}
 		if hello.Term {
 			if term, terr := pc.CreateDataChannel("term", nil); terr == nil {
-				peer.term = term
-				term.OnMessage(func(m webrtc.DataChannelMessage) { a.onRTCTerm(append([]byte(nil), m.Data...)) })
+				peer.term, peer.termAck = term, hello.TermAck
+				term.OnMessage(func(m webrtc.DataChannelMessage) { a.onRTCTerm(peer, append([]byte(nil), m.Data...)) })
 			}
 		}
 	}
@@ -610,7 +638,7 @@ func (a *Agent) handleWebRTCHello(conn *websocket.Conn, encData string) {
 		}
 	})
 
-	a.sendWindowMsg(conn, protocol.TypeWebRTCOffer, rtcSDPMsg{Peer: hello.Peer, SDP: offer.SDP, ICE: viewerICE})
+	a.sendWindowMsg(conn, protocol.TypeWebRTCOffer, rtcSDPMsg{Peer: hello.Peer, SDP: offer.SDP, ICE: viewerICE, TermLink: true, TermAck: true, TermEpoch: termEpoch})
 }
 
 // handleWebRTCAnswer applies the viewer's answer to the matching connection and
@@ -708,6 +736,120 @@ func (a *Agent) dropRTCPeer(id string, p *rtcPeer) {
 	_ = p.pc.Close()
 }
 
+// rtcViewerGrace is how long a peer is kept, in its grace, after a viewer's
+// relay socket closed when the relay cannot say whose (it sends only a
+// count). A viewer whose socket is reconnecting (dropped, or closed by the
+// page for being slow) has its new socket in within seconds, and its direct
+// channel meanwhile carries the input it already holds. Short, and per peer:
+// only that peer's own viewer coming back ends its grace (peerViewerSeen).
+var rtcViewerGrace = 15 * time.Second
+
+// inGrace reports whether the peer is in its grace: its viewer may have left
+// the relay and has not been seen again. Such a peer carries the terminal:
+// the input its viewer already holds (onRTCTerm) and the output
+// (sentTermOutput); it is sent no frames, and its desktop input is refused.
+func (p *rtcPeer) inGrace() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return !p.graceUntil.IsZero()
+}
+
+// peersEnterGrace starts the grace of every peer not already in one: a
+// viewer's relay socket closed, and the relay does not say whose. Each
+// peer's viewer that is still there says so within the grace (the agent
+// asks the rest to re-publish their size; a viewer coming back reports it);
+// a peer whose viewer does not is closed when its own grace ends. It reports
+// how many peers began a grace.
+func (a *Agent) peersEnterGrace() int {
+	until := time.Now().Add(rtcViewerGrace)
+	a.rtcMu.Lock()
+	var started []*rtcPeer
+	ids := map[*rtcPeer]string{}
+	for id, p := range a.rtcPeers {
+		p.mu.Lock()
+		if p.graceUntil.IsZero() {
+			p.graceUntil = until
+			started = append(started, p)
+			ids[p] = id
+		}
+		p.mu.Unlock()
+	}
+	a.rtcMu.Unlock()
+	for _, p := range started {
+		id, p := ids[p], p
+		time.AfterFunc(rtcViewerGrace, func() { a.endGrace(id, p) })
+	}
+	return len(started)
+}
+
+// viewerCountDrop says what the relay's viewer count going from prev to
+// count calls for: on every drop, a grace for every peer (the relay does not
+// say whose socket closed); and whenever anyone is left, asking them all to
+// re-publish their size (the cols=0 sentinel), which is how each tab still
+// there is seen again (peerViewerSeen) and its peer's grace ends at once.
+// With no one left there is no one to ask: a tab coming back reports its
+// size by itself.
+func viewerCountDrop(prev, count int) (grace, askSizes bool) {
+	if count >= prev {
+		return false, false
+	}
+	return true, count > 0
+}
+
+// endGrace closes a peer whose grace ran out with its viewer not seen again.
+func (a *Agent) endGrace(id string, p *rtcPeer) {
+	p.mu.Lock()
+	over := !p.graceUntil.IsZero() && !time.Now().Before(p.graceUntil)
+	p.mu.Unlock()
+	if !over {
+		return
+	}
+	a.dropRTCPeer(id, p)
+	agentNotify("  [%s] A viewer's direct channel closed: that viewer did not come back\n",
+		time.Now().Format("15:04:05"))
+	a.viewerSizeMu.Lock()
+	n := a.viewerCount
+	a.viewerSizeMu.Unlock()
+	a.updateActiveViewers(n + a.peersInGrace())
+}
+
+// peersInGrace is how many peers are in their grace: counted with the
+// relay's viewers, so a channel still open shows as a viewer on the host.
+func (a *Agent) peersInGrace() int {
+	a.rtcMu.Lock()
+	peers := make([]*rtcPeer, 0, len(a.rtcPeers))
+	for _, p := range a.rtcPeers {
+		peers = append(peers, p)
+	}
+	a.rtcMu.Unlock()
+	n := 0
+	for _, p := range peers {
+		if p.inGrace() {
+			n++
+		}
+	}
+	return n
+}
+
+// peerViewerSeen ends the grace of the peers whose viewer (its per-tab tag)
+// is seen on the relay again: in a sealed message that carries the tag
+// (its size, its WebRTC hello). Another viewer's coming ends no one else's.
+func (a *Agent) peerViewerSeen(viewer string) {
+	if viewer == "" {
+		return
+	}
+	a.rtcMu.Lock()
+	defer a.rtcMu.Unlock()
+	for _, p := range a.rtcPeers {
+		if p.viewer != viewer {
+			continue
+		}
+		p.mu.Lock()
+		p.graceUntil = time.Time{}
+		p.mu.Unlock()
+	}
+}
+
 // closeAllRTCPeers tears down every peer connection (e.g. last viewer left).
 func (a *Agent) closeAllRTCPeers() {
 	a.rtcMu.Lock()
@@ -735,6 +877,8 @@ func (a *Agent) rtcSinks() (confirmed, probing []*rtcPeer, allH264 bool) {
 		switch {
 		case !p.open.Load():
 			// not ready yet
+		case p.inGrace():
+			// its viewer may have left the relay: no frames until it is seen
 		case p.confirmed.Load():
 			confirmed = append(confirmed, p)
 			if !p.h264 {
