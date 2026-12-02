@@ -10,12 +10,14 @@
 //   tts-worker.js    Kokoro's audio, in a worker (g2p.js: its phonemes)
 //   turn-model.js    whether you have finished, from how you sounded
 //   level.js         loudness, for the viewer's mic button
+//   stored.js        which starts have their files stored on this device
 //   panel.js         what is shown; tuning.js: every timing and threshold
 //
 // The voice-activity model (Silero, through vad-web) and the ONNX runtime it
 // uses run in the page; every file comes from /voice-assets/, checked first.
 import { ORT_PAGE_SCRIPT, VAD, VAD_SCRIPT, pageRuntime } from './assets.js';
-import { guardFetch, guardWorklets, loadScript, describe, refusal, whenRefused } from './integrity.js';
+import { guardFetch, guardWorklets, loadScript, describe, refusal, whenRefused, fetchedBytes } from './integrity.js';
+import { keptKey, isKept, noteKept, keepForGood } from './stored.js';
 import { T } from './tuning.js';
 import { Speakable } from './speakable.js';
 import { Speaker } from './speaker.js';
@@ -29,6 +31,11 @@ const { $ } = panel;
 const log = (...a) => console.log('[voice]', ...a);
 
 let ctx, mic, stt, tts, speaker, wakeLock, starting = false;
+// kept: this start's files are all stored here already (integrity.js), so
+// nothing should be downloaded and no download is shown, unless bytes do
+// come from the server after all (netAtStart: how many had, in this page,
+// when this start began).
+let kept = false, netAtStart = 0;
 // The device's voice failed this run: switching (Auto: the natural voice is
 // being got ready) or voiceless (nothing can say the agent's lines). run
 // counts starts and stops, so a switch that ends after a Stop is dropped.
@@ -63,6 +70,8 @@ async function loadPageScripts() {
 function plainError(e) {
   const why = describe(e);
   const bad = /^refused (.+)$/.exec(why);
+  const cut = /^cut short (.+)$/.exec(why);
+  if (cut) return `A voice file kept ending early as it downloaded, so voice could not start (${cut[1]}). Check the connection, then Start again.`;
   if (bad) return `A voice file did not match the version this reminal expects, so it was not used (${bad[1]}).`;
   if (/Failed to fetch|NetworkError|Load failed|404|502/.test(why)) return 'Voice could not download its models. Its relay gets them from live.reminal.app (or the address in REMINAL_VOICE_ASSETS) and could not reach it.';
   if (/Permission|NotAllowed/i.test(why)) return 'The microphone was not allowed. Allow it for this site, then Start again.';
@@ -79,6 +88,9 @@ function progress(who, p) {
   downloads[who + p.file] = [p.loaded, p.total];
   let got = 0, all = 0;
   for (const k in downloads) { got += downloads[k][0]; all += downloads[k][1]; }
+  // p.net: bytes that worker has had from the server.
+  if (kept && (p.net > 0 || fetchedBytes() > netAtStart)) kept = false; // a real download: shown as one
+  if (kept) { panel.loadingNote('Getting hearing and voice ready (a few seconds).'); return; }
   panel.loadingNote(got >= all ? 'Downloaded. Getting hearing and voice ready (a few seconds).' : `Downloading models, once: ${(got / 1e6).toFixed(0)} of ${(all / 1e6).toFixed(0)} MB`);
 }
 
@@ -135,6 +147,9 @@ async function start() {
     if (s.voice !== 'kokoro') speechSynthesis.speak(new SpeechSynthesisUtterance(' '));
     panel.status('Loading');
     const t0 = performance.now();
+    const wanted = keptKey(s, panel.naturalVoiceChosen());
+    kept = await isKept(localStorage, wanted);
+    netAtStart = fetchedBytes();
     await loadPageScripts();
     const { natural, speed, turnModel } = await loadModels(s);
     speaker = new Speaker(speakerEvents());
@@ -162,7 +177,10 @@ async function start() {
     panel.showRunning(true);
     startLevels({ agentLevel: talk.agentLevel, muted: () => talk.muted });
     if (refusal()) refusedWhileOn(); // refused while it was starting
-    log('started', Math.round(performance.now() - t0) + ' ms', natural ? 'kokoro' : 'built-in');
+    // Everything this start used is stored now: the same start again downloads nothing.
+    noteKept(localStorage, wanted); noteKept(localStorage, keptKey(s, natural));
+    keepForGood(localStorage); // now that there is something to keep
+    log('started', Math.round(performance.now() - t0) + ' ms', natural ? 'kokoro' : 'built-in', kept ? 'from storage' : 'downloaded');
   } catch (e) {
     starting = false;
     log('could not start', String((e && e.message) || e));
@@ -191,6 +209,7 @@ function shutDown() {
   // Its destroy may be async and refuse when stopped as it was starting.
   try { const r = mic && mic.destroy(); if (r && r.catch) r.catch(() => {}); } catch (_) {}
   try { wakeLock && wakeLock.release(); } catch (_) {}
+  kept = false;
   if (speaker) speaker.close();
   [stt, tts].forEach((w) => w && w.terminate());
   try { ctx && ctx.close(); } catch (_) {}
@@ -238,7 +257,7 @@ function deviceVoiceFailed(r, text, why) {
 
 async function switchToNatural() {
   const mine = run, s = panel.settings();
-  switching = true;
+  switching = true; kept = false; // the natural voice may still have to download
   panel.loadingNote('This device has no voice of its own, so the natural voice is used. Getting it ready (it downloads once).');
   let w;
   try {

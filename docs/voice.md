@@ -56,6 +56,7 @@ Other agents, and these with no box on screen, are typed into as before.
 | `tuning.js` | Every timing and threshold, in one place, with what each is for. |
 | `bridge.js` | postMessage to and from the viewer, and the message list. |
 | `assets.js`, `integrity.js`, `hashes.js` | Where libraries and models come from, and the check every file passes before use. |
+| `stored.js` | Which starts have all their files stored on this device, and asking the browser to keep them. |
 | `size.js` | Tells the viewer the panel's height before the libraries load. |
 | `NOTICE` | Licences of what the frame loads. |
 
@@ -73,6 +74,24 @@ other hosts in its Content-Security-Policy.
 - `voice/assets/manifest.json` lists every file with its size and SHA-256.
   `voice/assets/mirror.mjs fetch OUT` downloads them and refuses any that
   do not match.
+
+### Downloaded once
+
+Each file is downloaded once per browser and kept in the browser's Cache
+storage under its SHA-256, so a later start, a reload or a new reminal
+version loads it from there; a file is downloaded again only when its hash
+in `hashes.js` changes. Storage belongs to the address the viewer is opened
+at, so the same browser on another address has its own copy. The browser is
+asked to keep this storage for good (`navigator.storage.persist()`, once a
+start has stored its files and only while it is not kept already; once only
+in Firefox, which asks the person), and
+the panel says "Voice is stored on this device" instead of a download size
+when a start with the chosen settings has worked there before.
+
+A download that ends early is picked up where it stopped. A long answer
+through a proxy can end before the file does and look finished; the rest is
+then asked for from the byte reached (at most 40 times for a file, each after a longer wait, and four tries in a row when that brings
+nothing), and all of it is checked as the one file.
 
 ### Integrity
 

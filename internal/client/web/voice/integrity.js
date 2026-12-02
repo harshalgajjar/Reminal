@@ -36,6 +36,8 @@ const plainFetch = self.fetch.bind(self);
 // library makes of a body that failed (often "Failed to fetch"), and from a
 // worker only as text: describe() says what really happened.
 let refused = null;
+// The last file whose download kept ending early and was given up on.
+let cutShort = null;
 export const refusal = () => refused;
 // Told of every refusal as it happens: a library may load a file late (the
 // voice-activity model loads its worklet once listening starts) and carry on
@@ -43,7 +45,8 @@ export const refusal = () => refused;
 let onRefused = () => {};
 export function whenRefused(f) { onRefused = f; }
 export function describe(err) {
-  return refused ? `refused ${refused}` : String((err && err.message) || err);
+  // Whichever happened last: a refusal clears a download given up on before it.
+  return cutShort ? `cut short ${cutShort}` : refused ? `refused ${refused}` : String((err && err.message) || err);
 }
 
 // The checked body of the response to one /voice-assets/ file, whose pinned
@@ -56,7 +59,7 @@ export function describe(err) {
 function checkedBody(path, body) {
   const [want, size] = PINNED[path], hash = new Sha256(), reader = body.getReader();
   let seen = 0, last = null;
-  const refuse = (out, why) => { refused = path; reader.cancel().catch(() => {}); out.error(new AssetRefused(path, why)); onRefused(path); };
+  const refuse = (out, why) => { refused = path; cutShort = null; reader.cancel().catch(() => {}); out.error(new AssetRefused(path, why)); onRefused(path); };
   return new ReadableStream({
     async pull(out) {
       const { done, value } = await reader.read();
@@ -100,6 +103,67 @@ function oneAtATime(path, f) {
   });
 }
 
+// A download that ends early is picked up where it stopped. A long answer
+// through a proxy can end before the file does and look finished (a 92 MB
+// model arrived as 67, 32 and 68 MB in three tries through one), and the
+// whole file would then be refused. So the rest is asked for, from the byte
+// reached, as often as that brings more of it, and a few times when it
+// brings nothing; all of it is then checked as the one file, against its
+// hash, as before. The file still comes as one streamed answer when nothing
+// goes wrong. An answer that was encoded (its bytes on the wire are not the
+// file's) is not picked up: its place in the file is not known.
+// It ends: at most `max` asks for the rest of one file, each after a wait
+// that grows with the asks made (so a proxy that cuts every answer after a
+// little cannot draw thousands of requests), and `tries` in a row that bring
+// nothing. Then the start fails, saying the download kept ending early.
+export const RESUME = { tries: 4, max: 40, waitMs: 400, maxWaitMs: 5000 };
+
+// How many bytes have come from the server here (this page, or this worker),
+// as against from the copies kept: what tells a real download from a start
+// that only reads what is stored.
+let fetched = 0;
+export const fetchedBytes = () => fetched;
+// A library's download progress as a worker passes it to the page, or null
+// when what the library reported is not progress. net: fetchedBytes there.
+export const progressMessage = (p) => (p.status === 'progress' && p.total ? { type: 'progress', file: p.file, loaded: p.loaded, total: p.total, net: fetched } : null);
+
+// The file's bytes: `first` is the answer to asking for all of it.
+function resumable(path, href, size, first) {
+  const can = !first.headers.get('content-encoding');
+  let reader = first.body.getReader(), seen = 0, idle = 0, asks = 0;
+  // The rest, from `seen`: a reader, or null when it could not be had.
+  const rest = async () => {
+    try {
+      // no-store: the checked copy is kept in the Cache below; the browser's own cache has no use for a part.
+      const res = await plainFetch(href, { method: 'GET', credentials: 'same-origin', cache: 'no-store', headers: { range: `bytes=${seen}-` } });
+      const m = /^bytes (\d+)-/.exec(res.headers.get('content-range') || '');
+      // Not an encoded part: its bytes would not be the file's.
+      if (res.status === 206 && res.body && m && +m[1] === seen && !res.headers.get('content-encoding')) return res.body.getReader();
+      if (res.body) res.body.cancel().catch(() => {});
+    } catch (_) {}
+    return null;
+  };
+  return new ReadableStream({
+    async pull(out) {
+      for (;;) {
+        let step = null;
+        try { step = await reader.read(); } catch (_) {}
+        if (step && !step.done) { seen += step.value.length; fetched += step.value.length; idle = 0; out.enqueue(step.value); return; }
+        if (step && (seen >= size || !can)) { out.close(); return; } // ended: whole, or as much as can be had; checked next
+        let next = null;
+        while (!next && can && idle < RESUME.tries && asks < RESUME.max) {
+          if (asks) await new Promise((r) => setTimeout(r, Math.min(RESUME.waitMs * asks, RESUME.maxWaitMs)));
+          idle++; asks++;
+          next = await rest();
+        }
+        if (!next) { if (can) cutShort = path; out.error(new TypeError('Failed to fetch')); return; }
+        reader = next;
+      }
+    },
+    cancel(why) { return reader.cancel(why); },
+  }, { highWaterMark: 0 });
+}
+
 async function fetchChecked(url, init = {}) {
   const path = assetPath(url);
   if (!PINNED[path]) return new Response('not a voice asset', { status: 404 });
@@ -111,14 +175,16 @@ async function fetchChecked(url, init = {}) {
     const cache = await openCache();
     const kept = cache && await cache.match(key).catch(() => null);
     if (kept) { release(); return kept; }
-    // The whole file, always: a range could not be checked against its hash.
-    // Not stopped by the caller's signal: the copy being kept still needs it.
+    // The whole file, always: only all of it can be checked against its
+    // hash. Not stopped by the caller's signal: the copy being kept still
+    // needs it.
+    if (cutShort === path) cutShort = null; // tried afresh
     const res = await plainFetch(href, { method: 'GET', credentials: 'same-origin', cache: init.cache });
     if (!res.ok || !res.body) { release(); return res; }
     // Only headers that say what the checked body is, never the server's
     // length or encoding (the body here is already decoded).
     const headers = new Headers({ 'content-type': res.headers.get('content-type') || 'application/octet-stream', 'content-length': String(PINNED[path][1]) });
-    const checked = new Response(checkedBody(path, res.body), { status: 200, statusText: 'OK', headers });
+    const checked = new Response(checkedBody(path, resumable(path, href, PINNED[path][1], res)), { status: 200, statusText: 'OK', headers });
     if (!cache) { release(); return checked; }
     cache.put(key, checked.clone()).catch(() => {}).finally(release);
     return checked;
