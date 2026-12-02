@@ -248,7 +248,18 @@ const (
 	//   {"req_id":"abc","status":200,
 	//    "headers":{"Content-Type":"text/html", ...},
 	//    "body":"<base64>"}
+	// A longer body streams as several, each with "more" (true: another
+	// follows) and only the first with status and headers; the first also
+	// carries "length" when the backend stated one, and a last one with
+	// "error" ends the body as a failure.
 	TypeTunnelResp MessageType = "tunnel_resp"
+	// TypeTunnelRespAck is relay→agent, for a tunnel that advertised the
+	// "resp_acks" cap and a request the relay marked "resp_acks": how many
+	// bytes of a streamed response the visitor has taken, so the agent keeps
+	// only a bounded window in flight. Payload (Data, JSON):
+	//   {"req_id":"abc","acked":1048576}
+	// or {"req_id":"abc","stop":true} once the visitor has gone.
+	TypeTunnelRespAck MessageType = "tunnel_resp_ack"
 
 	// ---- Port-forward WebSocket proxying ----
 	// A visitor WebSocket to /p/<id>/… is multiplexed over the same tunnel

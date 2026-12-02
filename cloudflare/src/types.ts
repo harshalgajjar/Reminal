@@ -48,4 +48,9 @@ export type TunnelMeta = {
   // Agent advertised "long_pin": its PIN is long enough that wrong PINs are
   // held per source only (see gateWait). Absent on a short PIN.
   longPin?: boolean;
+  // Agent advertised "resp_acks": it reads tunnel_resp_ack, so the relay marks
+  // its requests resp_acks and tells it what the visitor has taken of a
+  // streamed response; the agent then keeps a bounded window in flight instead
+  // of capping the body. Absent on older agents, which cap it.
+  respAcks?: boolean;
 };
