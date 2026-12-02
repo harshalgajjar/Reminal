@@ -840,6 +840,19 @@ export class SessionRoom {
       return;
     }
 
+    // Its first chunk counts against the room's bound too: past it, nothing
+    // is on the wire yet, so the visitor gets a plain 503 and the agent stops.
+    if (this.tunnelHeld() + chunk.byteLength > TUNNEL_ROOM_HELD_MAX) {
+      this.pendingTunnelReqs.delete(reqID);
+      if (entry.acks) this.sendTunnelAck(reqID, { stop: true });
+      entry.resolve({
+        status: 503,
+        headers: { "Content-Type": "text/plain", "Retry-After": "5" },
+        body: new TextEncoder().encode("reminal: too many slow downloads through this tunnel at once; try again shortly\n"),
+      });
+      return;
+    }
+
     // Multi-chunk: hand the Response back now with a stream the visitor pulls
     // from. Later chunks queue until it reads (highWaterMark 0: nothing is
     // pulled ahead of the visitor), and each read is acknowledged to an agent

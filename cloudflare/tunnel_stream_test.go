@@ -103,6 +103,25 @@ const stream = async (id, acks, body, opts = {}) => {
   out.push("room held " + (held <= TUNNEL_ROOM_HELD_MAX) + " first " + alive.slice(0, 5).every(Boolean) + " failed " + alive.filter((a) => !a).length + " first whole " + (first.byteLength === 20 * CH));
   for (let k = 1; k < 7; k++) room.pendingTunnelReqs.delete("G" + k);
 }
+{ // with the room full, a new streamed response is refused before its head goes out: a 503, and the agent stops
+  const piece = b64(bytes(CH, 8));
+  let full = false;
+  for (let k = 0; k < 12 && !full; k++) {
+    const id = "H" + k;
+    const p = pend(id, true);
+    resp({ req_id: id, status: 200, headers: {}, body: "", more: true });
+    await p;
+    for (let i = 0; i < 20; i++) {
+      if (room.tunnelHeld() + CH > TUNNEL_ROOM_HELD_MAX) { full = true; break; }
+      resp({ req_id: id, body: piece, more: true });
+    }
+  }
+  const p = pend("HX", true);
+  resp({ req_id: "HX", status: 200, headers: {}, body: piece, more: true });
+  const r = await p;
+  out.push("full head " + r.status + " stop " + acksFor("HX").some((a) => a.stop) + " gone " + !room.pendingTunnelReqs.has("HX"));
+  for (let k = 0; k < 12; k++) room.pendingTunnelReqs.delete("H" + k);
+}
 { // an upstream that hangs up: the visitor's read fails
   const body = bytes(4 * 1024 * 1024, 4);
   const r = await stream("D", true, body, { length: body.byteLength, cut: 2 * 1024 * 1024, error: "unexpected EOF" });
@@ -134,6 +153,7 @@ process.exit(0);
 		"unacked whole true acks 0",
 		"bound held true fails true stop true limits 16777216/68157440",
 		"room held true first true failed 2 first whole true",
+		"full head 503 stop true gone true",
 		"abort fails true",
 		"short fails true",
 		"cancel stop true gone true",
