@@ -13,7 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const frame = process.env.VOICE_FRAME || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'internal', 'client', 'web', 'voice');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-route-'));
 fs.writeFileSync(path.join(tmp, 'route.mjs'), fs.readFileSync(path.join(frame, 'route.js')));
-const { onBluetooth, routePlan, routeNow, joinNote, listsRoutes } = await import(pathToFileURL(path.join(tmp, 'route.mjs')));
+const { onBluetooth, routePlan, routeNow, changeNote, listsRoutes } = await import(pathToFileURL(path.join(tmp, 'route.mjs')));
 
 const mic = (deviceId, label) => ({ kind: 'audioinput', deviceId, label });
 // The lists a phone gave, alone and connected to a car.
@@ -74,27 +74,27 @@ test('a list that cannot be read changes nothing', async () => {
   assert.deepEqual(await routeNow(media, 'auto', true), NOTHING);
 });
 
-// ---------- a car that joins a run under way ----------
+// ---------- a car that joins or leaves a run under way ----------
 test('a car joins a run on the natural voice played through the echo guard: Stop, then Start, is said', () => {
   // Started with nothing connected: the natural voice, guard on, so through its audio element.
   assert.equal(routePlan('kokoro', true, ALONE).direct, false);
-  assert.equal(joinNote(routePlan('kokoro', true, CAR), true, true), 'restart');
-  assert.equal(joinNote(routePlan('auto', true, CAR), true, true), 'restart');
+  assert.equal(changeNote(routePlan('kokoro', true, CAR), true, true), 'restart');
+  assert.equal(changeNote(routePlan('auto', true, CAR), true, true), 'restart');
 });
 
 test('a car joins a run on the natural voice played straight through Web Audio: nothing to say', () => {
-  assert.equal(joinNote(routePlan('kokoro', true, CAR), true, false), '');
+  assert.equal(changeNote(routePlan('kokoro', true, CAR), true, false), '');
 });
 
 test('a car joins a run on the phone\'s own voice: Stop, then Start, is said (Auto), or that it may not be heard (picked)', () => {
-  assert.equal(joinNote(routePlan('auto', true, CAR), false, false), 'restart');
-  assert.equal(joinNote(routePlan('builtin', true, CAR), false, false), 'own');
+  assert.equal(changeNote(routePlan('auto', true, CAR), false, false), 'restart');
+  assert.equal(changeNote(routePlan('builtin', true, CAR), false, false), 'own');
 });
 
 test('nothing has joined, or no plan: nothing to say', () => {
-  assert.equal(joinNote(routePlan('auto', true, ALONE), false, false), '');
-  assert.equal(joinNote(routePlan('kokoro', true, ALONE), true, true), '');
-  assert.equal(joinNote(null, true, true), '');
+  assert.equal(changeNote(routePlan('auto', true, ALONE), false, false), '');
+  assert.equal(changeNote(routePlan('kokoro', true, ALONE), true, true), '');
+  assert.equal(changeNote(null, true, true), '');
 });
 
 // ---------- which browsers open the microphone before loading ----------
@@ -111,4 +111,24 @@ test('only Chrome for Android is asked for its list', () => {
   assert.equal(listsRoutes({ userAgent: UA.iphone }), false);
   assert.equal(listsRoutes({ userAgent: UA.chromeDesktop, userAgentData: { mobile: false } }), false);
   assert.equal(listsRoutes(null), false);
+});
+
+// ---------- a car that leaves ----------
+test('the car leaves a run played straight through Web Audio with the echo guard wanted: Stop, then Start, is said', () => {
+  // Started in the car: direct, though the Echo guard setting is on.
+  assert.equal(routePlan('auto', true, CAR).direct, true);
+  assert.equal(changeNote(routePlan('auto', true, ALONE), true, false, true), 'left');
+});
+
+test('the car leaves a run with the echo guard switched off: nothing to say', () => {
+  assert.equal(changeNote(routePlan('auto', true, ALONE), true, false, false), '');
+});
+
+test('the car leaves a run on the phone\'s own voice, or one already behind the guard: nothing to say', () => {
+  assert.equal(changeNote(routePlan('builtin', true, ALONE), false, false, true), '');
+  assert.equal(changeNote(routePlan('kokoro', true, ALONE), true, true, true), '');
+});
+
+test('a computer on the natural voice with the echo guard off is never told a car left', () => {
+  assert.equal(changeNote(routePlan('auto', false, []), true, false, false), '');
 });

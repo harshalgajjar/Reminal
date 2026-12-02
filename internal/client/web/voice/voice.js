@@ -22,7 +22,7 @@ import { Speakable } from './speakable.js';
 import { Speaker } from './speaker.js';
 import { loadTurnModel } from './turn-model.js';
 import { startLevels, stopLevels, recentLevels } from './level.js';
-import { routeNow, joinNote, listsRoutes } from './route.js';
+import { routeNow, changeNote, listsRoutes } from './route.js';
 import { send, onMessage } from './bridge.js';
 import * as panel from './panel.js';
 import * as talk from './conversation.js';
@@ -32,16 +32,17 @@ const log = (...a) => console.log('[voice]', ...a);
 
 let ctx, mic, stt, tts, speaker, wakeLock, starting = false;
 // held: the microphone opened early on a phone (route.js needs its list of
-// names), kept for the voice-activity model. routed: a note about a car or a
+// names), kept for the voice-activity model. routed: which note about a car or a
 // Bluetooth headset is showing. usesNatural: the voice this run speaks with;
 // guarded: it plays through the echo guard's audio element. LISTS: this
 // browser lists the places a call can play (route.js).
-let held = null, routed = false, usesNatural = false, guarded = false;
+let held = null, routed = '', usesNatural = false, guarded = false, guardWanted = false;
 const LISTS = listsRoutes(navigator);
 const MIC = { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true };
 const IN_CAR = 'A car or a Bluetooth headset is connected, so the natural voice is used: the phone\'s own voice is not heard there.';
 const IN_CAR_OWN = 'A car or a Bluetooth headset is connected, and the phone\'s own voice may not be heard there. Pick Auto or Natural in the settings, then Start again.';
 const CAR_JOINED = 'A car or a Bluetooth headset has connected. Tap Stop, then Start, to hear the agent there.';
+const CAR_LEFT = 'The car or Bluetooth headset has disconnected. Tap Stop, then Start, so the agent does not hear its own voice from the loudspeaker.';
 // The device's voice failed this run: switching (Auto: the natural voice is
 // being got ready) or voiceless (nothing can say the agent's lines). run
 // counts starts and stops, so a switch that ends after a Stop is dropped.
@@ -155,9 +156,9 @@ async function start() {
     const route = await routeNow(navigator.mediaDevices, s.voice, LISTS);
     await loadPageScripts();
     const { natural, speed, turnModel } = await loadModels(s, route);
-    usesNatural = natural; guarded = natural && s.guard && !route.direct;
-    routed = route.natural || route.warn;
-    if (routed) panel.loadingNote(route.warn ? IN_CAR_OWN : IN_CAR);
+    usesNatural = natural; guardWanted = s.guard; guarded = natural && s.guard && !route.direct;
+    routed = route.warn ? 'own' : route.natural ? 'start' : '';
+    if (routed) panel.loadingNote(routed === 'own' ? IN_CAR_OWN : IN_CAR);
     speaker = new Speaker(speakerEvents());
     await speaker.open({ ctx, natural, tts, speed, guard: guarded, pace: s.pace, voice: s.who });
     const runtime = await pageRuntime();
@@ -217,7 +218,7 @@ function shutDown() {
   try { const r = mic && mic.destroy(); if (r && r.catch) r.catch(() => {}); } catch (_) {}
   try { wakeLock && wakeLock.release(); } catch (_) {}
   try { held && held.getTracks().forEach((t) => t.stop()); } catch (_) {} // opened early, never handed on
-  held = null; routed = usesNatural = guarded = false;
+  held = null; routed = ''; usesNatural = guarded = guardWanted = false;
   if (speaker) speaker.close();
   [stt, tts].forEach((w) => w && w.terminate());
   try { ctx && ctx.close(); } catch (_) {}
@@ -240,7 +241,7 @@ document.addEventListener('visibilitychange', async () => {
 // A car or a Bluetooth headset that joins while voice is on. The browser
 // moves the call there by itself; the phone's own voice does not follow, and
 // neither does the echo guard's audio element, so a run on either says how
-// to be heard there (route.js: joinNote). The note goes when the
+// to be heard there (route.js: changeNote). The note goes when the
 // car or headset does.
 if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
   navigator.mediaDevices.addEventListener('devicechange', async () => {
@@ -248,9 +249,9 @@ if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
     const mine = run, s = panel.settings();
     const route = await routeNow(navigator.mediaDevices, s.voice, LISTS);
     if (mine !== run || !talk.running) return;
-    const note = joinNote(route, usesNatural, guarded);
-    if (note) { routed = true; panel.loadingNote(note === 'own' ? IN_CAR_OWN : CAR_JOINED); }
-    else if (routed && !route.there) { routed = false; panel.loadingNote(''); }
+    const note = changeNote(route, usesNatural, guarded, guardWanted);
+    if (note) { routed = note; panel.loadingNote({ own: IN_CAR_OWN, restart: CAR_JOINED, left: CAR_LEFT }[note]); }
+    else if (routed && (routed === 'left') === route.there) { routed = ''; panel.loadingNote(''); } // what the note was about is over
   });
 }
 
@@ -295,7 +296,7 @@ async function switchToNatural() {
     await next.open({ ctx, natural: true, tts: w, speed: got.m.speed, guard: s.guard && !route.direct, pace: s.pace, voice: s.who });
     if (mine !== run) { next.close(); w.terminate(); return; }
     speaker.close();
-    tts = w; speaker = next; usesNatural = true; guarded = s.guard && !route.direct;
+    tts = w; speaker = next; usesNatural = true; guardWanted = s.guard; guarded = s.guard && !route.direct;
     talk.useSpeaker(next);
     switching = voiceless = false;
     listening();

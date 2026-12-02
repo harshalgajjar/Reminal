@@ -47,15 +47,19 @@ export function listsRoutes(nav) {
   return !!nav && /Android/i.test(nav.userAgent || '') && !!nav.userAgentData;
 }
 
-// What to say when a car or a Bluetooth headset joins a run under way.
+// What to say when a car or a Bluetooth headset joins or leaves a run under way.
 // plan: routePlan now. natural: the run speaks with the natural voice.
 // guarded: that voice plays through the echo guard's audio element, which
-// is not heard there either.
+// is not heard there either. guardWanted: the Echo guard setting is on.
 //   'own'     the person picked the phone's own voice: it may not be heard
 //   'restart' Stop, then Start, moves the voice to where it is heard
-//   ''        nothing: it is heard there already, or nothing has joined
-export function joinNote(plan, natural, guarded) {
-  if (!plan || !plan.there) return '';
+//   'left'    it has left a run playing straight through Web Audio though the
+//             echo guard is wanted: the loudspeaker now plays it unguarded, and
+//             Stop, then Start, puts the guard back
+//   ''        nothing to say
+export function changeNote(plan, natural, guarded, guardWanted) {
+  if (!plan) return '';
+  if (!plan.there) return natural && !guarded && guardWanted ? 'left' : '';
   if (!natural) return plan.warn ? 'own' : 'restart';
   return guarded ? 'restart' : '';
 }
