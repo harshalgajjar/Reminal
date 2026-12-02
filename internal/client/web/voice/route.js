@@ -38,3 +38,24 @@ export async function routeNow(media, choice, phone) {
   try { devices = await media.enumerateDevices(); } catch (_) {}
   return routePlan(choice, phone, devices);
 }
+
+// Whether this browser gives that list at all: Chrome for Android, and the
+// browsers built on it. Only there is the microphone opened before loading
+// (to read the list); every other phone opens it when it always did.
+// nav: navigator, or a stand-in.
+export function listsRoutes(nav) {
+  return !!nav && /Android/i.test(nav.userAgent || '') && !!nav.userAgentData;
+}
+
+// What to say when a car or a Bluetooth headset joins a run under way.
+// plan: routePlan now. natural: the run speaks with the natural voice.
+// guarded: that voice plays through the echo guard's audio element, which
+// is not heard there either.
+//   'own'     the person picked the phone's own voice: it may not be heard
+//   'restart' Stop, then Start, moves the voice to where it is heard
+//   ''        nothing: it is heard there already, or nothing has joined
+export function joinNote(plan, natural, guarded) {
+  if (!plan || !plan.there) return '';
+  if (!natural) return plan.warn ? 'own' : 'restart';
+  return guarded ? 'restart' : '';
+}

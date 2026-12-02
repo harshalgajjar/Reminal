@@ -13,7 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const frame = process.env.VOICE_FRAME || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'internal', 'client', 'web', 'voice');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-route-'));
 fs.writeFileSync(path.join(tmp, 'route.mjs'), fs.readFileSync(path.join(frame, 'route.js')));
-const { onBluetooth, routePlan, routeNow } = await import(pathToFileURL(path.join(tmp, 'route.mjs')));
+const { onBluetooth, routePlan, routeNow, joinNote, listsRoutes } = await import(pathToFileURL(path.join(tmp, 'route.mjs')));
 
 const mic = (deviceId, label) => ({ kind: 'audioinput', deviceId, label });
 // The lists a phone gave, alone and connected to a car.
@@ -72,4 +72,43 @@ test('the browser\'s own list is read, and never a microphone opened', async () 
 test('a list that cannot be read changes nothing', async () => {
   const media = { enumerateDevices: async () => { throw new Error('no'); } };
   assert.deepEqual(await routeNow(media, 'auto', true), NOTHING);
+});
+
+// ---------- a car that joins a run under way ----------
+test('a car joins a run on the natural voice played through the echo guard: Stop, then Start, is said', () => {
+  // Started with nothing connected: the natural voice, guard on, so through its audio element.
+  assert.equal(routePlan('kokoro', true, ALONE).direct, false);
+  assert.equal(joinNote(routePlan('kokoro', true, CAR), true, true), 'restart');
+  assert.equal(joinNote(routePlan('auto', true, CAR), true, true), 'restart');
+});
+
+test('a car joins a run on the natural voice played straight through Web Audio: nothing to say', () => {
+  assert.equal(joinNote(routePlan('kokoro', true, CAR), true, false), '');
+});
+
+test('a car joins a run on the phone\'s own voice: Stop, then Start, is said (Auto), or that it may not be heard (picked)', () => {
+  assert.equal(joinNote(routePlan('auto', true, CAR), false, false), 'restart');
+  assert.equal(joinNote(routePlan('builtin', true, CAR), false, false), 'own');
+});
+
+test('nothing has joined, or no plan: nothing to say', () => {
+  assert.equal(joinNote(routePlan('auto', true, ALONE), false, false), '');
+  assert.equal(joinNote(routePlan('kokoro', true, ALONE), true, true), '');
+  assert.equal(joinNote(null, true, true), '');
+});
+
+// ---------- which browsers open the microphone before loading ----------
+const UA = {
+  chromeAndroid: 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36',
+  firefoxAndroid: 'Mozilla/5.0 (Android 14; Mobile; rv:133.0) Gecko/133.0 Firefox/133.0',
+  iphone: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1',
+  chromeDesktop: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36',
+};
+
+test('only Chrome for Android is asked for its list', () => {
+  assert.equal(listsRoutes({ userAgent: UA.chromeAndroid, userAgentData: { mobile: true } }), true);
+  assert.equal(listsRoutes({ userAgent: UA.firefoxAndroid }), false);
+  assert.equal(listsRoutes({ userAgent: UA.iphone }), false);
+  assert.equal(listsRoutes({ userAgent: UA.chromeDesktop, userAgentData: { mobile: false } }), false);
+  assert.equal(listsRoutes(null), false);
 });
