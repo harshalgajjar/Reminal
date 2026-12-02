@@ -1,0 +1,20 @@
+──────────────────────────────────────────────────────────────────────────────────────────────────────────
+← ☐ Test target ☐Fixhandling✔Submit→
+
+│Whichtestshouldtheovernightlooprun?(Ifoundseveral—eachsoakisheavy,needsatokenfile,
+│andrunsoneatatime;hostloadishighrightnowsoI'llletthemqueue.)
+
+❯1.soak-a
+scripts/soak/soak-a.sh—localrig,realagent,redeploy/unsettled/earlycases.Thecanonicalsoak.
+2.soak-b
+scripts/soak/soak-b.sh—workflowssoak(save/run/share/sleep-wake/pin),againststaging.
+3.lighterrig
+Thelighterrig(twopeopleamongtheagents,everyplacement,seeded).
+4.TOKEN_FILEpath
+Idon'thavethetokenpathforthesoakrigs.TellmewhichtestANDthetokenfilepath,orpoint
+meatalightertestthatneedsnologin.
+5.Typesomething.
+──────────────────────────────────────────────────────────────────────────────────────────────────────────
+6.Chataboutthis
+
+Entertoselect·Tab/Arrowkeystonavigate·Esctocancel

@@ -2,6 +2,7 @@ package client
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -264,9 +265,9 @@ func TestResolveAttn(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got, _ := resolveAttn(c.screen, c.hs, c.lastOutput, time.Time{}, 0, c.screen == "input", false, false, false)
+			got, _ := resolveAttn(c.screen, c.hs, c.lastOutput, time.Time{}, 0, c.screen == "input", false, false, false, false)
 			if got != c.want {
-				t.Errorf("resolveAttn(screen=%q, false) = %q, want %q", c.screen, got, c.want)
+				t.Errorf("resolveAttn(screen=%q, false, false) = %q, want %q", c.screen, got, c.want)
 			}
 		})
 	}
@@ -302,7 +303,7 @@ func TestResolveAttnDisbelievesAHookWhenTheScreenKnowsBetter(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got, _ := resolveAttn(c.screen, c.hs, now.Add(-30*time.Second), c.fgAt, c.idleMs, c.prompt, false, false, false)
+			got, _ := resolveAttn(c.screen, c.hs, now.Add(-30*time.Second), c.fgAt, c.idleMs, c.prompt, false, false, false, false)
 			if got != c.want {
 				t.Errorf("got %q, want %q", got, c.want)
 			}
@@ -369,13 +370,13 @@ func TestBusyFooterKeepsATurnWorking(t *testing.T) {
 	}
 	now := time.Now()
 	hook := &session.HookState{State: "done", TS: now.Add(-time.Second)}
-	if got, src := resolveAttn("done", hook, now.Add(-2*time.Second), time.Time{}, 0, false, true, false, false); got != "working" || src != "screen(busy)" {
+	if got, src := resolveAttn("done", hook, now.Add(-2*time.Second), time.Time{}, 0, false, true, false, false, false); got != "working" || src != "screen(busy)" {
 		t.Fatalf("a done hook under a busy footer read as %q (%s), want working (screen(busy))", got, src)
 	}
-	if got, _ := resolveAttn("done", hook, now.Add(-2*time.Second), time.Time{}, 0, false, false, false, false); got != "done" {
+	if got, _ := resolveAttn("done", hook, now.Add(-2*time.Second), time.Time{}, 0, false, false, false, false, false); got != "done" {
 		t.Fatalf("without the footer a fresh done hook should stand, got %q", got)
 	}
-	if got, _ := resolveAttn("input", hook, now.Add(-2*time.Second), time.Time{}, 0, true, true, false, false); got != "input" {
+	if got, _ := resolveAttn("input", hook, now.Add(-2*time.Second), time.Time{}, 0, true, true, false, false, false); got != "input" {
 		t.Fatalf("a question on screen still wins over the footer, got %q", got)
 	}
 }
@@ -545,21 +546,21 @@ func TestAHookOutlivesARestartOfReminalButNotOfTheHarness(t *testing.T) {
 	started := time.Now().Add(-time.Hour) // the harness, long before reminal restarted
 	hook := &session.HookState{State: "done", TS: time.Now().Add(-10 * time.Minute)}
 	// The screen guessed "input" from the agent's prose; the hook said done.
-	if s, src := resolveAttn("input", hook, hook.TS, started, 600000, false, false, false, false); s != "done" || src != "hook" {
+	if s, src := resolveAttn("input", hook, hook.TS, started, 600000, false, false, false, false, false); s != "done" || src != "hook" {
 		t.Errorf("the harness's own done was overruled after a restart: %s (%s)", s, src)
 	}
 	// A harness started after the hook: the hook was another program's.
-	if s, _ := resolveAttn("input", hook, hook.TS, time.Now(), 600000, false, false, false, false); s != "input" {
+	if s, _ := resolveAttn("input", hook, hook.TS, time.Now(), 600000, false, false, false, false, false); s != "input" {
 		t.Errorf("a hook older than the program in the foreground was believed: %s", s)
 	}
 	// A resting hook stands however long the harness rests; a "working" one
 	// does not outlast HookStateTTL.
 	old := &session.HookState{State: "done", TS: time.Now().Add(-6 * time.Hour)}
-	if s, src := resolveAttn("input", old, old.TS, started.Add(-6*time.Hour), 600000, false, false, false, false); s != "done" || src != "hook" {
+	if s, src := resolveAttn("input", old, old.TS, started.Add(-6*time.Hour), 600000, false, false, false, false, false); s != "done" || src != "hook" {
 		t.Errorf("a harness at rest for hours lost its done: %s (%s)", s, src)
 	}
 	stuck := &session.HookState{State: "working", TS: time.Now().Add(-time.Hour)}
-	if s, _ := resolveAttn("done", stuck, time.Now(), started.Add(-6*time.Hour), 0, false, false, false, false); s != "done" {
+	if s, _ := resolveAttn("done", stuck, time.Now(), started.Add(-6*time.Hour), 0, false, false, false, false, false); s != "done" {
 		t.Errorf("an hour-old working outlived its TTL: %s", s)
 	}
 	// noteForeground takes the program's start from the kernel — not a
@@ -598,22 +599,22 @@ func TestARestingHarnessThatReportsItsTurnsIgnoresItsOwnRepaint(t *testing.T) {
 	done := &session.HookState{State: "done", TS: now.Add(-3 * time.Hour)}
 	input := &session.HookState{State: "input", TS: now.Add(-5 * time.Minute)}
 	// The footer just changed: the screen reads "working" for a beat.
-	if s, src := resolveAttn("working", done, now, time.Time{}, 0, false, false, true, false); s != "done" || src != "hook" {
+	if s, src := resolveAttn("working", done, now, time.Time{}, 0, false, false, true, false, false); s != "done" || src != "hook" {
 		t.Fatalf("a repaint of a resting claude read as %q (%s), want done (hook)", s, src)
 	}
-	if s, _ := resolveAttn("working", input, now, time.Time{}, 0, true, false, true, false); s != "input" {
+	if s, _ := resolveAttn("working", input, now, time.Time{}, 0, true, false, true, false, false); s != "input" {
 		t.Fatalf("a repaint under a question read as %q, want input", s)
 	}
 	// A turn shows itself: the busy footer — after a fresh prompt, or after a
 	// permission answer, whose hook still says "needs you".
-	if s, _ := resolveAttn("working", done, now, time.Time{}, 0, false, true, true, false); s != "working" {
+	if s, _ := resolveAttn("working", done, now, time.Time{}, 0, false, true, true, false, false); s != "working" {
 		t.Fatalf("a busy footer after done read as %q, want working", s)
 	}
-	if s, src := resolveAttn("working", input, now, time.Time{}, 0, false, true, true, false); s != "working" || src != "screen(busy)" {
+	if s, src := resolveAttn("working", input, now, time.Time{}, 0, false, true, true, false, false); s != "working" || src != "screen(busy)" {
 		t.Fatalf("work after a permission answer read as %q (%s), want working (screen(busy))", s, src)
 	}
 	// A harness that does not report its turns keeps the resumed reading.
-	if s, src := resolveAttn("working", done, now, time.Time{}, 0, false, false, false, false); s != "working" || src != "screen(resumed)" {
+	if s, src := resolveAttn("working", done, now, time.Time{}, 0, false, false, false, false, false); s != "working" || src != "screen(resumed)" {
 		t.Fatalf("output after done from a harness without turn hooks read as %q (%s), want working (screen(resumed))", s, src)
 	}
 }
@@ -654,25 +655,25 @@ func TestASecondHarnessWithNoTurnYetIgnoresItsOwnRepaint(t *testing.T) {
 	now := time.Now()
 	old := &session.HookState{State: "done", TS: now.Add(-15 * time.Minute)}
 	started := now.Add(-10 * time.Minute) // after the hook: another program's
-	if s, src := resolveAttn("working", old, now, started, 0, false, false, true, true); s != "done" || src != "screen(no turn yet)" {
+	if s, src := resolveAttn("working", old, now, started, 0, false, false, true, true, false); s != "done" || src != "screen(no turn yet)" {
 		t.Fatalf("a repaint of a second claude with no turn yet read as %q (%s), want done (screen(no turn yet))", s, src)
 	}
 	// Its first turn shows on the busy footer even before the hook is read.
-	if s, src := resolveAttn("working", old, now, started, 0, false, true, true, true); s != "working" || src != "screen(busy)" {
+	if s, src := resolveAttn("working", old, now, started, 0, false, true, true, true, false); s != "working" || src != "screen(busy)" {
 		t.Fatalf("a second claude's busy footer read as %q (%s), want working (screen(busy))", s, src)
 	}
 	// A question it asks at its start (a trust-this-folder dialog) still
 	// needs you.
-	if s, _ := resolveAttn("input", old, now, started, 0, true, false, true, true); s != "input" {
+	if s, _ := resolveAttn("input", old, now, started, 0, true, false, true, true, false); s != "input" {
 		t.Fatalf("a second claude's question read as %q, want input", s)
 	}
 	// The hook that last spoke came from another kind of program, or none of
 	// this one's ever did here: nothing says how its turns are marked, so the
 	// screen is read as it was.
-	if s, src := resolveAttn("working", old, now, started, 0, false, false, true, false); s != "working" || src != "screen" {
+	if s, src := resolveAttn("working", old, now, started, 0, false, false, true, false, false); s != "working" || src != "screen" {
 		t.Fatalf("a program whose hook never spoke here read as %q (%s), want working (screen)", s, src)
 	}
-	if s, src := resolveAttn("working", old, now, started, 0, false, false, false, true); s != "working" || src != "screen" {
+	if s, src := resolveAttn("working", old, now, started, 0, false, false, false, true, false); s != "working" || src != "screen" {
 		t.Fatalf("a harness without turn hooks read as %q (%s), want working (screen)", s, src)
 	}
 }
@@ -742,5 +743,90 @@ func TestShellsOnScreenUnderATallBoxAndFooter(t *testing.T) {
 	}, "\n")
 	if got := attnShellsOnScreen(true, render); got != 1 {
 		t.Fatalf("shells on screen = %d, want the footer's 1", got)
+	}
+}
+
+// A question or an approval dismissed with Esc ends the turn by an
+// interrupt, and Claude Code fires no Stop for an interrupt, so nothing after
+// the question's "needs you" says the turn ended: the hook stays "input",
+// and an idle notice a minute later says "input" again. The screen settles on
+// the harness's own empty input box, no chooser, nothing running: at rest, so
+// done, and its mail is typed in. A question or an approval still on screen
+// (its chooser in place of the box) stays "needs you".
+func TestAnEmptyInputBoxAtRestOverrulesAStaleNeedsYou(t *testing.T) {
+	now := time.Now()
+	rule := strings.Repeat("─", 60)
+	// What the session showed after Esc on a question: the interrupt's
+	// note, the turn's summary, the empty box and its footer.
+	dismissed := "⏺ User declined to answer questions\n" +
+		"✻ Worked for 2m 53s\n" +
+		rule + "\n❯ \n" + rule + "\n" +
+		"  ⏵⏵ bypass permissions on (shift+tab to cycle)\n" +
+		"  ✔ Update installed · Restart to update"
+	question := "⏺ Two ways to do this.\n" + rule + "\n ☐ Approach\n Which one?\n ❯ 1. Event-driven\n   2. Polling\n Enter to select · ↑/↓ to navigate · Esc to cancel"
+	approval := "⏺ I'll run the tests.\n" + rule + "\n Bash command\n   go test ./...\n Do you want to proceed?\n ❯ 1. Yes\n   2. No, and tell Claude what to do differently\n Esc to cancel · Tab to amend"
+	running := rule + "\n❯ \n" + rule + "\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt"
+	typed := rule + "\n❯ fix the flaky test\n" + rule + "\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
+
+	if !attnEmptyBoxAtBottom(dismissed) {
+		t.Fatalf("the dismissed question's screen is not read as at rest:\n%s", dismissed)
+	}
+	for _, s := range []string{question, approval, typed} {
+		if attnEmptyBoxAtBottom(s) {
+			t.Errorf("read as an empty box at rest:\n%s", s)
+		}
+	}
+
+	read := func(screen string, hookAgo time.Duration) (string, string) {
+		hs := &session.HookState{State: "input", TS: now.Add(-hookAgo)}
+		st, asking := classifyAttn(true, screen, 5000), attnLooksLikePrompt(screen)
+		return resolveAttn(st, hs, hs.TS, time.Time{}, 5000, asking, attnLooksBusy(screen), true, true, attnEmptyBoxAtBottom(screen))
+	}
+	cases := []struct {
+		name    string
+		screen  string
+		hookAgo time.Duration
+		want    string
+	}{
+		{"question dismissed with Esc", dismissed, 4 * time.Minute, "done"},
+		{"an idle notice again on the empty box", dismissed, 10 * time.Second, "done"},
+		{"just after the hook, the box may be the question's before it draws", dismissed, time.Second, "input"},
+		{"a question still on screen", question, 4 * time.Minute, "input"},
+		{"an approval still on screen", approval, 4 * time.Minute, "input"},
+		{"an answer carrying the turn on", running, 4 * time.Minute, "working"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got, src := read(c.screen, c.hookAgo); got != c.want {
+				t.Errorf("got %q (%s), want %q", got, src, c.want)
+			}
+		})
+	}
+}
+
+// The same, on screens recorded from Claude Code (the layout and the
+// interrupt's rows as drawn; the question's own words replaced): its
+// AskUserQuestion chooser, and the screen after Esc dismissed it. The
+// chooser is a question; after Esc, the empty box at the bottom is rest.
+func TestARecordedQuestionDismissedWithEscReadsDone(t *testing.T) {
+	read := func(name string) string {
+		b, err := os.ReadFile(filepath.Join("testdata", "attn-screens", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	hs := &session.HookState{State: "input", TS: time.Now().Add(-4 * time.Minute)}
+	at := func(screen string) string {
+		bottom := attentionProbeTail(screen, attnPromptRows)
+		st, asking := attnReadScreen("claude", true, screen, 5000, time.Hour, true)
+		got, _ := resolveAttn(st, hs, hs.TS, time.Time{}, 5000, asking, attnLooksBusy(bottom), true, true, attnEmptyBoxAtBottom(bottom))
+		return got
+	}
+	if got := at(read("claude-askuser-question.txt")); got != "input" {
+		t.Errorf("the question on screen reads %q, want input", got)
+	}
+	if got := at(read("claude-askuser-dismissed.txt")); got != "done" {
+		t.Errorf("the screen after Esc reads %q, want done", got)
 	}
 }

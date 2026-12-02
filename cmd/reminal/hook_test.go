@@ -41,6 +41,16 @@ func TestClassifyNotify(t *testing.T) {
 		{"idle mid-turn (working)", "working", `{"message":"Claude is waiting for your input"}`, "input"},
 		{"idle while already input", "input", `{"message":"Claude is waiting for your input"}`, "input"},
 
+		// A payload that says its kind is read by it. "idle_prompt" is Claude
+		// Code's "finished responding about 60 seconds ago": at rest, whatever
+		// was said before. A question dismissed with Esc ends its turn by an
+		// interrupt, with no Stop, and the idle ping after it re-asserted
+		// "needs you" over an empty prompt.
+		{"idle_prompt after a dismissed question", "input", `{"message":"Claude is waiting for your input","notification_type":"idle_prompt"}`, "done"},
+		{"idle_prompt after an interrupted turn", "working", `{"message":"Claude is waiting for your input","notification_type":"idle_prompt"}`, "done"},
+		{"permission_prompt", "done", `{"message":"Claude needs your permission to use Bash","notification_type":"permission_prompt"}`, "input"},
+		{"elicitation_dialog", "working", `{"message":"An MCP server is asking for input","notification_type":"elicitation_dialog"}`, "input"},
+
 		// Unknown / unparseable payloads follow the same turn-state rule.
 		{"empty after done", "done", `{}`, "done"},
 		{"empty mid-turn", "working", ``, "input"},
