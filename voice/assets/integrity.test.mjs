@@ -34,15 +34,18 @@ const bodies = {
 };
 
 let serving = 'good', requests = 0;
-// A server that does ranges, behind a proxy that ends some answers early and
-// cleanly (no length sent, so nothing says they are short): `cuts` answers
-// are cut to half. Asked for the whole file at once, it is always cut.
-let cuts = 0;
+// A server that does ranges, behind a proxy that ends answers early and
+// cleanly (no length sent, so nothing says they are short). Asked for the
+// whole file, it sends the first half. Asked for the rest from a byte, it
+// sends half of that while `cuts` lasts, then all of it; `dead`, it sends
+// nothing more at all.
+let cuts = 0, dead = false;
 function ranged(req, res) {
-  const m = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range || '');
+  const m = /^bytes=(\d+)-$/.exec(req.headers.range || '');
   if (!m) { res.writeHead(200); res.end(good.subarray(0, good.length >> 1)); return; }
-  const part = good.subarray(+m[1], +m[2] + 1);
-  res.writeHead(206, { 'content-range': `bytes ${m[1]}-${m[2]}/${good.length}` });
+  const part = good.subarray(+m[1]);
+  res.writeHead(206, { 'content-range': `bytes ${m[1]}-${good.length - 1}/${good.length}` });
+  if (dead) { res.end(); return; }
   if (cuts > 0) { cuts--; res.end(part.subarray(0, part.length >> 1)); return; }
   res.end(part);
 }
@@ -134,14 +137,14 @@ test('a checked copy is kept, a refused one is not, and a copy under another pin
 
 
 // ---------- downloads that end early ----------
-test('a download that keeps ending early still arrives whole, piece by piece, and is kept', async () => {
+test('a download that keeps ending early is picked up where it stopped, arrives whole, and is kept', async () => {
   await quiet(); stored.clear();
-  serving = 'ranged'; cuts = 2;
-  Object.assign(integrity.PIECES, { bytes: 100000, waitMs: 1 });
+  serving = 'ranged'; cuts = 2; dead = false;
+  integrity.RESUME.waitMs = 1;
   const before = requests;
   const got = Buffer.from(await (await fetch(`${base}/voice-assets/${FILE}`)).arrayBuffer());
   assert.ok(got.equals(good), 'the file arrives whole');
-  assert.equal(requests - before, 5, 'three pieces, two of them asked for again');
+  assert.equal(requests - before, 4, 'the file once, then the rest three times');
   await quiet();
   assert.equal(stored.size, 1, 'the checked copy is kept');
 });
@@ -154,27 +157,26 @@ test('a second start asks the server for nothing', async () => {
   assert.equal(requests, before, 'read from the copy kept, no request');
 });
 
-test('a piece that never comes whole is given up on after a few tries, and nothing is kept', async () => {
+test('a download whose rest never comes is given up on after a few tries, and nothing is kept', async () => {
   await quiet(); stored.clear();
-  serving = 'ranged'; cuts = Infinity;
+  serving = 'ranged'; cuts = 0; dead = true;
   const before = requests;
-  const res = await fetch(`${base}/voice-assets/${FILE}`);
-  assert.equal(res.ok, false, 'no file is handed on');
-  assert.equal(requests - before, integrity.PIECES.tries);
+  await assert.rejects((await fetch(`${base}/voice-assets/${FILE}`)).arrayBuffer(), /Failed to fetch/);
+  assert.equal(requests - before, 1 + integrity.RESUME.tries);
   await quiet();
   assert.equal(stored.size, 0);
-  cuts = 0;
+  dead = false;
 });
 
-test('a later piece that never comes whole fails the read, and nothing is kept', async () => {
+test('the rest of a file that is not the pinned one is still refused, and nothing is kept', async () => {
   await quiet(); stored.clear();
   serving = 'ranged'; cuts = 0;
-  const res = await fetch(`${base}/voice-assets/${FILE}`);
-  cuts = Infinity; // the first piece is in hand; the rest never come whole
-  await assert.rejects(res.arrayBuffer());
+  const old = PINNED[FILE];
+  PINNED[FILE] = [crypto.createHash('sha256').update(bad).digest('hex'), bad.length];
+  await assert.rejects((await fetch(`${base}/voice-assets/${FILE}`)).arrayBuffer(), /do not match/);
+  PINNED[FILE] = old;
   await quiet();
   assert.equal(stored.size, 0);
-  cuts = 0;
 });
 
 // ---------- what is already here ----------

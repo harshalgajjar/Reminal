@@ -86,10 +86,10 @@ asked to keep this storage for good (`navigator.storage.persist()`), and
 the panel says "Voice is stored on this device" instead of a download size
 when a start with the chosen settings has worked there before.
 
-Files are asked for in 4 MB pieces, one after another. A long download
-through a proxy can end early and look finished; a piece that comes short is
-asked for again (four tries) and the pieces are checked together as the one
-file. A server that does not do ranges is read whole, as before.
+A download that ends early is picked up where it stopped. A long answer
+through a proxy can end before the file does and look finished; the rest is
+then asked for from the byte reached (a few tries when that brings
+nothing), and all of it is checked as the one file.
 
 ### Integrity
 
