@@ -11,8 +11,9 @@ import (
 // A streamed response from a forwarded port, through the room's real code:
 // the visitor reads it whole; an agent that keeps a window (resp_acks) is told
 // what the visitor has taken, an older one is told nothing and still works;
-// what the room holds for one response is bounded; and a body that ends short
-// of its length fails for the visitor instead of ending as if complete.
+// what the room holds for one response, and for all of them, is bounded;
+// and a body that ends short of its length fails for the visitor instead of
+// ending as if complete.
 //
 // FixedLengthStream is the runtime's; here it is a stand-in that fails a body
 // longer or shorter than its length, as the runtime's does.
@@ -28,7 +29,7 @@ globalThis.FixedLengthStream = class extends TransformStream {
     });
   }
 };
-const { SessionRoom, TUNNEL_STREAM_HELD_ACKED, TUNNEL_STREAM_HELD_UNACKED } = await import("SRC/session.ts");
+const { SessionRoom, TUNNEL_STREAM_HELD_ACKED, TUNNEL_STREAM_HELD_UNACKED, TUNNEL_ROOM_HELD_MAX } = await import("SRC/session.ts");
 const sent = [];
 const tunnel = { readyState: WebSocket.OPEN, deserializeAttachment: () => ({ role: "tunnel", authed: true }), send: (m) => sent.push(JSON.parse(m)) };
 const state = { setWebSocketAutoResponse() {}, getWebSockets: () => [tunnel],
@@ -85,6 +86,23 @@ const stream = async (id, acks, body, opts = {}) => {
   try { await readAll(r.body); } catch (e) { err = String(e.message); }
   out.push("bound held " + (n * CH <= TUNNEL_STREAM_HELD_ACKED + CH) + " fails " + /outran/.test(err) + " stop " + acksFor("C").some((a) => a.stop) + " limits " + TUNNEL_STREAM_HELD_ACKED + "/" + TUNNEL_STREAM_HELD_UNACKED);
 }
+{ // what the room's responses hold together is bounded: the one that would pass it fails, the others go on
+  const piece = b64(bytes(CH, 7));
+  const rs = [];
+  for (let k = 0; k < 7; k++) {
+    const id = "G" + k;
+    const p = pend(id, true);
+    resp({ req_id: id, status: 200, headers: {}, body: "", more: true });
+    rs.push(await p);
+    for (let i = 0; i < 20 && room.pendingTunnelReqs.has(id); i++) resp({ req_id: id, body: piece, more: true });
+  }
+  const alive = rs.map((_, k) => room.pendingTunnelReqs.has("G" + k));
+  const held = room.tunnelHeld();
+  resp({ req_id: "G0", body: "", more: false });
+  const first = await readAll(rs[0].body);
+  out.push("room held " + (held <= TUNNEL_ROOM_HELD_MAX) + " first " + alive.slice(0, 5).every(Boolean) + " failed " + alive.filter((a) => !a).length + " first whole " + (first.byteLength === 20 * CH));
+  for (let k = 1; k < 7; k++) room.pendingTunnelReqs.delete("G" + k);
+}
 { // an upstream that hangs up: the visitor's read fails
   const body = bytes(4 * 1024 * 1024, 4);
   const r = await stream("D", true, body, { length: body.byteLength, cut: 2 * 1024 * 1024, error: "unexpected EOF" });
@@ -115,6 +133,7 @@ process.exit(0);
 		"acked whole true acks true rising true last true",
 		"unacked whole true acks 0",
 		"bound held true fails true stop true limits 16777216/68157440",
+		"room held true first true failed 2 first whole true",
 		"abort fails true",
 		"short fails true",
 		"cancel stop true gone true",

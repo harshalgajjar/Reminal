@@ -234,9 +234,8 @@ func (w *respWindow) wait(end, window int64, idle time.Duration) error {
 		}
 		if w.acked != last {
 			last = w.acked
-			if !t.Stop() {
-				<-t.C
-			}
+			// Go 1.23+ timers: Reset alone discards a value not yet received
+			// (draining after a failed Stop would block for ever).
 			t.Reset(idle)
 		}
 		w.mu.Unlock()

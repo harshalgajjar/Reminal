@@ -70,6 +70,14 @@ export function tunnelStreamHeldMax(acks: boolean): number {
   return acks ? TUNNEL_STREAM_HELD_ACKED : TUNNEL_STREAM_HELD_UNACKED;
 }
 
+// What all of a room's streamed tunnel responses may hold together: under the
+// room's ~128 MiB with room for everything else it keeps. Many slow visitors
+// at once (each within its own bound) could otherwise reach it and take the
+// session's viewers down with the room. A chunk that would pass it fails its
+// own response, and the others go on. One older agent's response at its cap
+// fits beside a few windowed ones.
+export const TUNNEL_ROOM_HELD_MAX = 80 * 1024 * 1024;
+
 type TunnelReply = { status: number; headers: Record<string, string>; setCookies?: string[]; multiHeaders?: Record<string, string[]>; body: ReadableStream<Uint8Array> | Uint8Array };
 
 // TunnelStream is a streamed tunnel response on its way to the visitor: the
@@ -802,6 +810,11 @@ export class SessionRoom {
           this.failTunnelStream(reqID, entry, "reminal: tunnel response outran its window");
           return;
         }
+        // And what they all hold together (TUNNEL_ROOM_HELD_MAX).
+        if (this.tunnelHeld() + chunk.byteLength > TUNNEL_ROOM_HELD_MAX) {
+          this.failTunnelStream(reqID, entry, "reminal: too many slow downloads through this tunnel at once");
+          return;
+        }
         entry.stream.queue.push(chunk);
         entry.stream.held += chunk.byteLength;
       }
@@ -898,10 +911,21 @@ export class SessionRoom {
     if (!s || s.failed) return;
     s.failed = true;
     s.queue = [];
+    s.held = 0;
     try { s.controller?.error(new Error(why)); } catch { /* already closed */ }
     this.pendingTunnelReqs.delete(reqID);
     if (entry.acks) this.sendTunnelAck(reqID, { stop: true });
     s.wake?.();
+  }
+
+  // tunnelHeld is what this room's streamed responses hold, read by nobody
+  // yet. Summed afresh each time (a few entries), so it cannot drift.
+  private tunnelHeld(): number {
+    let n = 0;
+    for (const e of this.pendingTunnelReqs.values()) {
+      if (e.stream && !e.stream.failed) n += e.stream.held;
+    }
+    return n;
   }
 
   // sendTunnelAck tells the agent what the visitor has taken of reqID's
