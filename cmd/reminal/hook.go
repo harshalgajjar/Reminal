@@ -239,12 +239,16 @@ func readCappedStdin() []byte {
 func classifyNotify(payload []byte, id string) string {
 	// A payload that says its kind is read by it (Claude Code's
 	// notification_type). "idle_prompt" is "finished responding about 60
-	// seconds ago": at rest, whatever was said before. A question dismissed
-	// with Esc ends its turn by an interrupt, which fires no Stop, and the
-	// idle ping after it said "needs you" again over an empty prompt. A
-	// permission prompt or a dialog asking for input needs you.
+	// seconds ago": a turn left at "working" by an interrupt (no Stop fires
+	// for one) is at rest. One already at "needs you" keeps it: a question
+	// may still be on screen, and only the screen can tell it was dismissed
+	// (the attention probe's empty-input-box rule does). A permission prompt
+	// or a dialog asking for input needs you.
 	switch notifyType(payload) {
 	case "idle_prompt":
+		if cur := session.ReadHookState(id); cur != nil && cur.State == "input" {
+			return "input"
+		}
 		return "done"
 	case "permission_prompt", "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input":
 		return "input"
