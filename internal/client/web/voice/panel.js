@@ -1,9 +1,10 @@
 // The panel: everything shown in voice.html, and nothing else. The
 // conversation calls these; none of them decides anything.
 
+import { isPhone as phoneHere, naturalChosen } from './engine.js';
 export const $ = (id) => document.getElementById(id);
 
-const MOBILE = (navigator.userAgentData && navigator.userAgentData.mobile) || /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+const MOBILE = phoneHere(navigator, !!self.matchMedia && matchMedia('(pointer: coarse)').matches);
 export const isPhone = MOBILE;
 
 // ---------- status ----------
@@ -60,8 +61,7 @@ export function settings() {
 // Whether Auto picks the natural voice here: a phone makes it at a fraction
 // of real time, so Auto uses the device's own voice there.
 export function naturalVoiceChosen() {
-  const s = settings();
-  return s.voice === 'kokoro' || (s.voice === 'auto' && !MOBILE);
+  return naturalChosen(settings().voice, MOBILE);
 }
 
 // What a first start downloads, in MB, from the mirror's manifest: the
