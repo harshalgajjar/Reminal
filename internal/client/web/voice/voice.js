@@ -16,7 +16,7 @@
 // The voice-activity model (Silero, through vad-web) and the ONNX runtime it
 // uses run in the page; every file comes from /voice-assets/, checked first.
 import { ORT_PAGE_SCRIPT, VAD, VAD_SCRIPT, pageRuntime } from './assets.js';
-import { guardFetch, guardWorklets, loadScript, describe, refusal, whenRefused, keptKey, isKept, noteKept, keepForGood } from './integrity.js';
+import { guardFetch, guardWorklets, loadScript, describe, refusal, whenRefused, keptKey, isKept, noteKept, keepForGood, fetchedBytes } from './integrity.js';
 import { T } from './tuning.js';
 import { Speakable } from './speakable.js';
 import { Speaker } from './speaker.js';
@@ -38,8 +38,10 @@ let ctx, mic, stt, tts, speaker, wakeLock, starting = false;
 // browser lists the places a call can play (route.js).
 let held = null, routed = '', usesNatural = false, guarded = false, guardWanted = false;
 // kept: this start's files are all stored here already (integrity.js), so
-// nothing is downloaded and no download is shown.
-let kept = false;
+// nothing should be downloaded and no download is shown, unless bytes do
+// come from the server after all (netAtStart: how many had, in this page,
+// when this start began).
+let kept = false, netAtStart = 0;
 const LISTS = listsRoutes(navigator);
 const MIC = { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true };
 const IN_CAR = 'A car or a Bluetooth headset is connected, so the natural voice is used: the phone\'s own voice is not heard there.';
@@ -96,6 +98,8 @@ function progress(who, p) {
   downloads[who + p.file] = [p.loaded, p.total];
   let got = 0, all = 0;
   for (const k in downloads) { got += downloads[k][0]; all += downloads[k][1]; }
+  // p.net: bytes that worker has had from the server.
+  if (kept && (p.net > 0 || fetchedBytes() > netAtStart)) kept = false; // a real download: shown as one
   if (kept) { panel.loadingNote('Getting hearing and voice ready (a few seconds).'); return; }
   panel.loadingNote(got >= all ? 'Downloaded. Getting hearing and voice ready (a few seconds).' : `Downloading models, once: ${(got / 1e6).toFixed(0)} of ${(all / 1e6).toFixed(0)} MB`);
 }
@@ -160,7 +164,8 @@ async function start() {
     const route = await routeNow(navigator.mediaDevices, s.voice, LISTS);
     const wanted = keptKey(s, panel.naturalVoiceChosen() || route.natural);
     kept = await isKept(localStorage, wanted);
-    keepForGood();
+    netAtStart = fetchedBytes();
+    keepForGood(localStorage);
     await loadPageScripts();
     const { natural, speed, turnModel } = await loadModels(s, route);
     usesNatural = natural; guardWanted = s.guard; guarded = natural && s.guard && !route.direct;

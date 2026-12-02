@@ -111,6 +111,12 @@ function oneAtATime(path, f) {
 // file's) is not picked up: its place in the file is not known.
 export const RESUME = { tries: 4, waitMs: 400 };
 
+// How many bytes have come from the server here (this page, or this worker),
+// as against from the copies kept: what tells a real download from a start
+// that only reads what is stored.
+let fetched = 0;
+export const fetchedBytes = () => fetched;
+
 // The file's bytes: `first` is the answer to asking for all of it.
 function resumable(href, size, first) {
   const can = !first.headers.get('content-encoding');
@@ -121,7 +127,8 @@ function resumable(href, size, first) {
       // no-store: the checked copy is kept in the Cache below; the browser's own cache has no use for a part.
       const res = await plainFetch(href, { method: 'GET', credentials: 'same-origin', cache: 'no-store', headers: { range: `bytes=${seen}-` } });
       const m = /^bytes (\d+)-/.exec(res.headers.get('content-range') || '');
-      if (res.status === 206 && res.body && m && +m[1] === seen) return res.body.getReader();
+      // Not an encoded part: its bytes would not be the file's.
+      if (res.status === 206 && res.body && m && +m[1] === seen && !res.headers.get('content-encoding')) return res.body.getReader();
       if (res.body) res.body.cancel().catch(() => {});
     } catch (_) {}
     return null;
@@ -131,7 +138,7 @@ function resumable(href, size, first) {
       for (;;) {
         let step = null;
         try { step = await reader.read(); } catch (_) {}
-        if (step && !step.done) { seen += step.value.length; idle = 0; out.enqueue(step.value); return; }
+        if (step && !step.done) { seen += step.value.length; fetched += step.value.length; idle = 0; out.enqueue(step.value); return; }
         if (step && (seen >= size || !can)) { out.close(); return; } // ended: whole, or as much as can be had; checked next
         let next = null;
         while (!next && can && idle < RESUME.tries) {
@@ -320,7 +327,15 @@ export class Sha256 {
 // asked to keep this origin's storage for good, so the models are not
 // cleared when the device runs short of space.
 const KEPT = 'reminal.voice.stored';
-export const keptKey = (s, natural) => `${s.stt}|${s.gpu ? 'gpu' : 'cpu'}|${natural ? 'natural' : 'own'}`;
+// The files' hashes are part of what is remembered: when reminal expects
+// another version of any file, nothing counts as stored until a start with
+// the new ones has worked.
+export function pinsDigest(pins = PINNED) {
+  const h = new Sha256();
+  h.update(new TextEncoder().encode(Object.keys(pins).sort().map((p) => p + ' ' + pins[p][0]).join('\n')));
+  return h.hex().slice(0, 16);
+}
+export const keptKey = (s, natural, pins = PINNED) => `${pinsDigest(pins)}|${s.stt}|${s.gpu ? 'gpu' : 'cpu'}|${natural ? 'natural' : 'own'}`;
 const keptList = (store) => { try { const l = JSON.parse(store.getItem(KEPT) || '[]'); return Array.isArray(l) ? l : []; } catch (_) { return []; } };
 export function noteKept(store, key) {
   try { const l = keptList(store); if (!l.includes(key)) store.setItem(KEPT, JSON.stringify([...l, key])); } catch (_) {}
@@ -331,6 +346,17 @@ export function noteKept(store, key) {
 export async function isKept(store, key) {
   try { return keptList(store).includes(key) && !!self.caches && await caches.has(CHECKED_CACHE); } catch (_) { return false; }
 }
-export function keepForGood() {
-  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (_) {}
+// Asked at each start where the browser decides by itself (it may say no
+// at first and yes once the site is used more). Firefox asks the person
+// instead, so there it is asked once and the fact remembered.
+const ASKED = 'reminal.voice.keepAsked';
+export function keepForGood(store, nav = self.navigator) {
+  try {
+    if (!nav || !nav.storage || !nav.storage.persist) return;
+    if (/Firefox\//.test(nav.userAgent || '')) {
+      if (store.getItem(ASKED)) return;
+      store.setItem(ASKED, '1');
+    }
+    nav.storage.persist().catch(() => {});
+  } catch (_) {}
 }

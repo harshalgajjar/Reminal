@@ -205,6 +205,49 @@ test('a browser whose stored files were cleared is not told they are there', asy
   assert.equal(await integrity.isKept(store, key), false);
   assert.equal(await integrity.isKept({ getItem: () => 'not json', setItem() {} }, key), false);
 });
+
+test('after a file\'s hash changes, nothing counts as stored until a start with the new files has worked', async () => {
+  const store = shelf();
+  globalThis.caches.has = async () => true;
+  const s = { stt: 'tiny', gpu: false };
+  const before = { 'a.onnx': ['1111', 10], 'b.js': ['2222', 20] };
+  const after = { 'a.onnx': ['9999', 12], 'b.js': ['2222', 20] }; // a release with another a.onnx
+  integrity.noteKept(store, integrity.keptKey(s, false, before));
+  assert.equal(await integrity.isKept(store, integrity.keptKey(s, false, before)), true);
+  assert.equal(await integrity.isKept(store, integrity.keptKey(s, false, after)), false, 'the download note, not "stored"');
+  integrity.noteKept(store, integrity.keptKey(s, false, after));
+  assert.equal(await integrity.isKept(store, integrity.keptKey(s, false, after)), true);
+  // The same files listed in another order are the same files.
+  assert.equal(integrity.pinsDigest({ 'b.js': ['2222', 20], 'a.onnx': ['1111', 10] }), integrity.pinsDigest(before));
+});
+
+test('bytes from the server are counted, bytes from the kept copy are not: a real download is seen as one', async () => {
+  await quiet(); stored.clear();
+  serving = 'good';
+  let n = integrity.fetchedBytes();
+  await (await fetch(`${base}/voice-assets/${FILE}`)).arrayBuffer();
+  assert.equal(integrity.fetchedBytes() - n, good.length, 'the download is counted');
+  await quiet();
+  n = integrity.fetchedBytes();
+  await (await fetch(`${base}/voice-assets/${FILE}`)).arrayBuffer();
+  assert.equal(integrity.fetchedBytes(), n, 'a read of the kept copy is not');
+  // The file's hash changes: the same start downloads again, and it shows.
+  const old = PINNED[FILE];
+  PINNED[FILE] = [crypto.createHash('sha256').update(bad).digest('hex'), bad.length];
+  await (await fetch(`${base}/voice-assets/${FILE}`)).arrayBuffer().catch(() => {});
+  assert.ok(integrity.fetchedBytes() > n, 'bytes came from the server again');
+  PINNED[FILE] = old;
+});
+
+test('a browser that asks the person about keeping storage is asked once; one that decides by itself, at every start', () => {
+  const nav = (userAgent) => { const n = { userAgent, asked: 0, storage: { persist: async () => { n.asked++; return true; } } }; return n; };
+  const firefox = nav('Mozilla/5.0 (Android 14; Mobile; rv:133.0) Gecko/133.0 Firefox/133.0'), chrome = nav('Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36');
+  const a = shelf(), b = shelf();
+  for (let i = 0; i < 3; i++) { integrity.keepForGood(a, firefox); integrity.keepForGood(b, chrome); }
+  assert.equal(firefox.asked, 1);
+  assert.equal(chrome.asked, 3);
+  integrity.keepForGood(shelf(), { userAgent: 'x' }); // no storage manager: nothing happens
+});
 // Connections first: one may still be busy (the last test refused a body
 // the server is still sending), and close() alone waits for it to end.
 test.after(() => { server.closeAllConnections(); server.close(); fs.rmSync(tmp, { recursive: true, force: true }); });

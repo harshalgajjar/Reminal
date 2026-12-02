@@ -5,7 +5,7 @@
 // the rest is still being written.
 import { load as loadKokoro, generate } from './kokoro.js';
 import { loadG2P, phonemize } from './g2p.js';
-import { describe } from './integrity.js';
+import { describe, fetchedBytes } from './integrity.js';
 
 let voice = 'af_heart', speed = 1;
 const gens = new Map(); // gen -> { splitter, cancelled }
@@ -71,7 +71,7 @@ async function load({ v }) {
       dtype: 'q8',
       device,
       progress_callback: (p) => {
-        if (p.status === 'progress' && p.total) postMessage({ type: 'progress', file: p.file, loaded: p.loaded, total: p.total });
+        if (p.status === 'progress' && p.total) postMessage({ type: 'progress', file: p.file, loaded: p.loaded, total: p.total, net: fetchedBytes() });
       },
     }),
   ]);
