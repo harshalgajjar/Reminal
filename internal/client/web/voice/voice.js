@@ -23,7 +23,7 @@ import { Speaker } from './speaker.js';
 import { loadTurnModel } from './turn-model.js';
 import { startLevels, stopLevels, recentLevels } from './level.js';
 import { send, onMessage } from './bridge.js';
-import { afterMiss, naturalKept, NATURAL_MIN_SPEED } from './engine.js';
+import { afterMiss, naturalKept, keepsUp } from './engine.js';
 import * as panel from './panel.js';
 import * as talk from './conversation.js';
 
@@ -36,10 +36,8 @@ let ctx, mic, stt, tts, speaker, wakeLock, starting = false;
 // counts starts and stops, so a switch that ends after a Stop is dropped.
 let switching = false, voiceless = false, run = 0;
 // spoke: a line has been said out loud in this run. misses: lines in a row
-// the device's voice failed. naturalSlow: the natural voice was measured
-// in this run and cannot keep up here (engine.js).
-let spoke = false, misses = 0, naturalSlow = false;
-const TOO_SLOW = 'This device\'s own voice missed a line. The natural voice is too slow on this device to keep up, so its own voice stays in use. Pick Natural in the settings to use it anyway.';
+// the device's voice failed (engine.js).
+let spoke = false, misses = 0;
 
 // Before anything is loaded: every file from /voice-assets/ is checked
 // against reminal's own list of hashes (integrity.js).
@@ -117,7 +115,7 @@ async function loadModels(s) {
   const voice = !natural ? Promise.resolve(notes.push('voice built-in')) : loadWorker('tts-worker.js', { v: s.who }, (m) => speaker.onWorker(m)).then(({ w, m }) => {
     let note = `Kokoro ${m.device}${m.device === 'wasm' ? (m.isolated ? ' multi-thread' : ' one thread') : ''}, ${m.speed.toFixed(1)}x real time (${(m.ms / 1000).toFixed(1)} s)`;
     if (!naturalKept(s.voice, m.speed)) { note += ': too slow here, so the built-in voice is used'; natural = false; w.terminate(); }
-    else { tts = w; if (m.speed < NATURAL_MIN_SPEED) note += ' (slow here: the built-in voice will feel quicker)'; }
+    else { tts = w; if (!keepsUp(m.speed)) note += ' (slow here: the built-in voice will feel quicker)'; }
     notes.push(note);
     return m.speed;
   });
@@ -202,7 +200,7 @@ function shutDown() {
   [stt, tts].forEach((w) => w && w.terminate());
   try { ctx && ctx.close(); } catch (_) {}
   mic = stt = tts = speaker = wakeLock = null;
-  spoke = naturalSlow = false; misses = 0;
+  spoke = false; misses = 0;
   switching = voiceless = false; run++;
   stopLevels();
   panel.startButton({ label: 'Start' });
@@ -232,15 +230,16 @@ const speakerEvents = () => ({ started: talk.replyStarted, heard, finished: talk
 // A line the device's voice could not say (a browser with no speech engine
 // reports "synthesis-failed" for every line, and makes no sound): not heard,
 // and the session is told. One failed line is not that (engine.js: afterMiss):
-// the voice is kept. A voice that has said nothing and keeps failing has Auto
-// get the natural voice ready, which is used if it keeps up here; a person
-// who picked the device's voice is told it has none.
+// the voice is kept. A voice that has said nothing and keeps failing has
+// none: Auto uses the natural voice from then on, however slow it is here
+// (slow speech is better than none), and a person who picked the device's
+// voice is told it has none.
 function deviceVoiceFailed(r, text, why) {
   if (!talk.running) return;
   talk.lineUnheard(r, text);
   if (switching || voiceless) return;
   misses++;
-  const what = afterMiss({ choice: panel.settings().voice, spoke, misses, slow: naturalSlow });
+  const what = afterMiss({ choice: panel.settings().voice, spoke, misses });
   log('device voice failed:', why, what);
   if (what === 'stay') return;
   voiceless = true;
@@ -258,14 +257,6 @@ async function switchToNatural() {
     const got = await loadWorker('tts-worker.js', { v: s.who }, (m) => speaker && speaker.onWorker(m));
     w = got.w;
     if (mine !== run) { w.terminate(); return; } // stopped meanwhile
-    if (!naturalKept(s.voice, got.m.speed)) { // too slow to keep up: the device's voice stays
-      w.terminate();
-      naturalSlow = true; switching = voiceless = false; misses = 0;
-      listening();
-      panel.loadingNote(TOO_SLOW);
-      log('natural voice too slow here', got.m.speed.toFixed(1) + 'x');
-      return;
-    }
     const next = new Speaker(speakerEvents());
     await next.open({ ctx, natural: true, tts: w, speed: got.m.speed, guard: s.guard, pace: s.pace, voice: s.who });
     if (mine !== run) { next.close(); w.terminate(); return; }
@@ -274,7 +265,7 @@ async function switchToNatural() {
     talk.useSpeaker(next);
     switching = voiceless = false;
     listening();
-    panel.loadingNote('This device has no voice of its own, so the natural voice is used.');
+    panel.loadingNote('This device has no voice of its own, so the natural voice is used.' + (keepsUp(got.m.speed) ? '' : ' It is slow on this device, so answers take a while to start.'));
     log('switched to the natural voice', got.m.speed.toFixed(1) + 'x');
   } catch (e) {
     if (mine !== run) return;

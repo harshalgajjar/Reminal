@@ -14,21 +14,34 @@ const frame = process.env.VOICE_FRAME || path.join(path.dirname(fileURLToPath(im
 // The frame's files are ES modules named .js, which an older node reads as
 // CommonJS: copied as .mjs to load them here.
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-engine-'));
-fs.writeFileSync(path.join(tmp, 'engine.mjs'), fs.readFileSync(path.join(frame, 'engine.js')));
+fs.writeFileSync(path.join(tmp, 'tuning.mjs'), fs.readFileSync(path.join(frame, 'tuning.js')));
+fs.writeFileSync(path.join(tmp, 'engine.mjs'), fs.readFileSync(path.join(frame, 'engine.js'), 'utf8').replace("from './tuning.js'", "from './tuning.mjs'"));
+const { T } = await import(pathToFileURL(path.join(tmp, 'tuning.mjs')).href);
 const engine = await import(pathToFileURL(path.join(tmp, 'engine.mjs')).href);
 test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 const PHONE = 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36';
 const DESKTOP = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36';
 
+// What a browser answers to the two media queries asked: its main pointer,
+// and whether any pointer it has is a fine one (a mouse, a trackpad).
+const media = (coarse, anyFine) => (q) => (q === '(pointer: coarse)' ? coarse : q === '(any-pointer: fine)' ? anyFine : assert.fail('asked ' + q));
+
 test('a phone is a phone, also when its browser asks for the desktop site', () => {
-  assert.equal(engine.isPhone({ userAgent: PHONE, userAgentData: { mobile: true }, maxTouchPoints: 5 }, true), true);
-  assert.equal(engine.isPhone({ userAgent: PHONE, maxTouchPoints: 5 }, true), true, 'by its name alone');
-  // The desktop site: a computer's name and mobile false, on a touch screen.
-  assert.equal(engine.isPhone({ userAgent: DESKTOP, userAgentData: { mobile: false }, maxTouchPoints: 5 }, true), true);
-  assert.equal(engine.isPhone({ userAgent: DESKTOP, userAgentData: { mobile: false }, maxTouchPoints: 0 }, false), false, 'a computer');
-  assert.equal(engine.isPhone({ userAgent: DESKTOP, userAgentData: { mobile: false }, maxTouchPoints: 10 }, false), false, 'a laptop with a touch screen and a mouse');
-  assert.equal(engine.isPhone({}, false), false);
+  assert.equal(engine.isPhone({ userAgent: PHONE, userAgentData: { mobile: true }, maxTouchPoints: 5 }, media(true, false)), true);
+  assert.equal(engine.isPhone({ userAgent: PHONE, maxTouchPoints: 5 }), true, 'by its name alone');
+  // The desktop site: a computer's name and mobile false, on a touch screen with no mouse.
+  const desktopSite = { userAgent: DESKTOP, userAgentData: { mobile: false }, maxTouchPoints: 5 };
+  assert.equal(engine.isPhone(desktopSite, media(true, false)), true);
+});
+
+test('a computer is not a phone: no touch, a touch screen beside a trackpad, or a tablet with a keyboard and trackpad on', () => {
+  const named = { userAgent: DESKTOP, userAgentData: { mobile: false } };
+  assert.equal(engine.isPhone({ ...named, maxTouchPoints: 0 }, media(false, true)), false, 'a computer');
+  assert.equal(engine.isPhone({ ...named, maxTouchPoints: 10 }, media(false, true)), false, 'a laptop with a touch screen');
+  assert.equal(engine.isPhone({ ...named, maxTouchPoints: 10 }, media(true, true)), false, 'touch first, but a trackpad is attached');
+  assert.equal(engine.isPhone({ ...named, maxTouchPoints: 0 }, media(true, false)), false, 'no touch points at all');
+  assert.equal(engine.isPhone({}), false);
 });
 
 test('Auto loads the natural voice on a computer only; a voice picked by name is the one loaded', () => {
@@ -39,24 +52,24 @@ test('Auto loads the natural voice on a computer only; a voice picked by name is
 });
 
 test('Auto keeps the natural voice only when it keeps up; picked by name it is kept however slow', () => {
-  assert.equal(engine.naturalKept('auto', engine.NATURAL_MIN_SPEED), true);
-  assert.equal(engine.naturalKept('auto', engine.NATURAL_MIN_SPEED - 0.1), false);
+  assert.equal(engine.naturalKept('auto', T.naturalMinSpeed), true);
+  assert.equal(engine.naturalKept('auto', T.naturalMinSpeed - 0.1), false);
   assert.equal(engine.naturalKept('auto', 0.3), false, 'a phone');
   assert.equal(engine.naturalKept('kokoro', 0.3), true);
 });
 
 test('one failed line keeps the device\'s voice, and so does any failure once it has spoken', () => {
-  assert.equal(engine.afterMiss({ choice: 'auto', spoke: false, misses: 1, slow: false }), 'stay');
-  assert.equal(engine.afterMiss({ choice: 'builtin', spoke: false, misses: 1, slow: false }), 'stay');
-  for (const misses of [1, 2, 9]) {
-    assert.equal(engine.afterMiss({ choice: 'auto', spoke: true, misses, slow: false }), 'stay');
-    assert.equal(engine.afterMiss({ choice: 'builtin', spoke: true, misses, slow: false }), 'stay');
+  for (const choice of ['auto', 'builtin']) {
+    for (let misses = 1; misses < T.missesBeforeSwitch; misses++) assert.equal(engine.afterMiss({ choice, spoke: false, misses }), 'stay');
+    for (const misses of [1, T.missesBeforeSwitch, 9]) assert.equal(engine.afterMiss({ choice, spoke: true, misses }), 'stay');
   }
 });
 
-test('a voice that has said nothing and keeps failing: Auto tries the natural voice, unless it is known to be too slow here', () => {
-  const n = engine.MISSES_BEFORE_SWITCH;
-  assert.equal(engine.afterMiss({ choice: 'auto', spoke: false, misses: n, slow: false }), 'switch');
-  assert.equal(engine.afterMiss({ choice: 'auto', spoke: false, misses: n, slow: true }), 'stay');
-  assert.equal(engine.afterMiss({ choice: 'builtin', spoke: false, misses: n, slow: false }), 'tell');
+test('a voice that has said nothing and keeps failing has none: Auto goes to the natural voice, however slow, and never to silence', () => {
+  assert.equal(engine.afterMiss({ choice: 'auto', spoke: false, misses: T.missesBeforeSwitch }), 'switch');
+  assert.equal(engine.afterMiss({ choice: 'auto', spoke: false, misses: T.missesBeforeSwitch + 3 }), 'switch');
+  assert.equal(engine.afterMiss({ choice: 'builtin', spoke: false, misses: T.missesBeforeSwitch }), 'tell');
+  // The rule that drops a slow natural voice is for a start, where the device's voice is there instead.
+  assert.equal(engine.keepsUp(0.3), false);
+  assert.equal(engine.keepsUp(T.naturalMinSpeed), true);
 });

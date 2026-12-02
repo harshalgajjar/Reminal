@@ -4,7 +4,8 @@
 import { isPhone as phoneHere, naturalChosen } from './engine.js';
 export const $ = (id) => document.getElementById(id);
 
-const MOBILE = phoneHere(navigator, !!self.matchMedia && matchMedia('(pointer: coarse)').matches);
+// Read once, as the panel loads: a keyboard attached later counts from the next load.
+const MOBILE = phoneHere(navigator, (q) => !!self.matchMedia && matchMedia(q).matches);
 export const isPhone = MOBILE;
 
 // ---------- status ----------
