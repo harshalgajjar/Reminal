@@ -1,50 +1,40 @@
 // Where a phone plays the agent's voice. Chrome on Android treats an open
-// microphone as a call, and a call nobody chose a device for plays in the
-// earpiece, at call volume. It lists the places a call can play as
-// microphones, under fixed English names, and the sound goes with the one
-// the microphone is opened on. So voice opens it on the first of: a wired
-// headset, a USB one, Bluetooth (a headset, a car), the loudspeaker; never
-// the earpiece. Browsers without that list keep their own choice.
-const ORDER = ['Wired headset', 'USB audio', 'Bluetooth headset', 'Speakerphone'];
-const NAMES = [...ORDER, 'Headset earpiece'];
+// microphone as a call and plays the call where it thinks best: a car or a
+// Bluetooth headset when one is connected, else the loudspeaker. It moves the
+// call by itself when one joins or leaves, as long as the microphone was
+// opened without naming a device, so voice never names one.
+//
+// What it does not move is the phone's own voice (speechSynthesis): that is
+// spoken by the phone's speech engine, outside the call. Measured on Chrome
+// 158 with a car connected: the phone's voice was not heard in any state of
+// the microphone, a sound played by an audio element was not heard either,
+// and Web Audio was heard from the car. So with a car or a Bluetooth headset
+// connected, Auto speaks with the natural voice, straight through Web Audio.
+//
+// Chrome for Android lists the places a call can play as microphones, under
+// fixed English names; the names show once the microphone is allowed.
+const BLUETOOTH = 'Bluetooth headset', PHONE = 'Speakerphone';
 
-// The id of the microphone to open, from enumerateDevices(); '' to leave the
-// choice to the browser (no such list here, or its names are still hidden).
-export function pickRoute(devices) {
-  const mics = (devices || []).filter((d) => d && d.kind === 'audioinput' && d.deviceId && NAMES.includes(d.label));
-  if (!mics.some((d) => d.label === 'Speakerphone')) return '';
-  for (const name of ORDER) {
-    const d = mics.find((x) => x.label === name);
-    if (d) return d.deviceId;
-  }
-  return '';
+// Whether a car or a Bluetooth headset is among Chrome for Android's list.
+export function onBluetooth(devices) {
+  const names = (devices || []).filter((d) => d && d.kind === 'audioinput').map((d) => d.label);
+  return names.includes(PHONE) && names.includes(BLUETOOTH);
 }
 
-// The microphone, opened where pickRoute says. The names show only once the
-// microphone is allowed, so a first run opens it, reads them, and opens it
-// again on the one picked. A pick that cannot be opened falls back to the
-// browser's own choice. media: navigator.mediaDevices, or a stand-in.
-export async function openMic(media, audio) {
-  const list = async () => { try { return await media.enumerateDevices(); } catch (_) { return []; } };
-  const on = (id) => media.getUserMedia({ audio: { ...audio, deviceId: { exact: id } } });
-  const plain = () => media.getUserMedia({ audio });
-  const first = pickRoute(await list());
-  if (first) { try { return await on(first); } catch (_) {} }
-  const stream = await plain();
-  if (first) return stream;
-  const id = pickRoute(await list());
-  const track = stream.getAudioTracks()[0];
-  const now = track && track.getSettings ? track.getSettings().deviceId : '';
-  if (!id || id === now) return stream;
-  stream.getTracks().forEach((t) => t.stop());
-  try { return await on(id); } catch (_) { return plain(); }
+// What a start does about it. choice: the Engine setting (auto, kokoro,
+// builtin). phone: this is a phone.
+//   natural  Auto uses the natural voice, even where it is slow
+//   direct   the voice plays straight through Web Audio, not the echo guard's audio element
+//   warn     the person picked the phone's own voice, which may not be heard there
+export function routePlan(choice, phone, devices) {
+  const there = !!phone && onBluetooth(devices);
+  return { there, natural: there && choice === 'auto', direct: there, warn: there && choice === 'builtin' };
 }
 
-// Whether the place picked has changed since `id` was opened (a headset or a
-// car joined or left).
-export async function routeChanged(media, id) {
+// The same, from the browser's own list. media: navigator.mediaDevices, or a
+// stand-in. A list that cannot be read changes nothing.
+export async function routeNow(media, choice, phone) {
   let devices = [];
   try { devices = await media.enumerateDevices(); } catch (_) {}
-  const next = pickRoute(devices);
-  return !!next && next !== id ? next : '';
+  return routePlan(choice, phone, devices);
 }

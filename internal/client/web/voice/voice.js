@@ -10,7 +10,7 @@
 //   tts-worker.js    Kokoro's audio, in a worker (g2p.js: its phonemes)
 //   turn-model.js    whether you have finished, from how you sounded
 //   level.js         loudness, for the viewer's mic button
-//   route.js         where a phone plays its voice (the loudspeaker, not the earpiece)
+//   route.js         a phone in a car or on a Bluetooth headset: which voice is heard there
 //   panel.js         what is shown; tuning.js: every timing and threshold
 //
 // The voice-activity model (Silero, through vad-web) and the ONNX runtime it
@@ -22,7 +22,7 @@ import { Speakable } from './speakable.js';
 import { Speaker } from './speaker.js';
 import { loadTurnModel } from './turn-model.js';
 import { startLevels, stopLevels, recentLevels } from './level.js';
-import { openMic, routeChanged } from './route.js';
+import { routeNow } from './route.js';
 import { send, onMessage } from './bridge.js';
 import * as panel from './panel.js';
 import * as talk from './conversation.js';
@@ -30,7 +30,15 @@ import * as talk from './conversation.js';
 const { $ } = panel;
 const log = (...a) => console.log('[voice]', ...a);
 
-let ctx, mic, stt, tts, speaker, wakeLock, starting = false, micId = '';
+let ctx, mic, stt, tts, speaker, wakeLock, starting = false;
+// held: the microphone opened early on a phone (route.js needs its list of
+// names), kept for the voice-activity model. routed: a note about a car or a
+// Bluetooth headset is showing. usesNatural: the voice this run speaks with.
+let held = null, routed = false, usesNatural = false;
+const MIC = { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+const IN_CAR = 'A car or a Bluetooth headset is connected, so the natural voice is used: the phone\'s own voice is not heard there.';
+const IN_CAR_OWN = 'A car or a Bluetooth headset is connected, and the phone\'s own voice may not be heard there. Pick Auto or Natural in the settings, then Start again.';
+const CAR_JOINED = 'A car or a Bluetooth headset has connected. Tap Stop, then Start, to hear the agent there.';
 // The device's voice failed this run: switching (Auto: the natural voice is
 // being got ready) or voiceless (nothing can say the agent's lines). run
 // counts starts and stops, so a switch that ends after a Stop is dropped.
@@ -103,15 +111,15 @@ function loadWorker(file, load, onMsg) {
 // Your words, the natural voice if it is used, and the turn model, at once.
 // The natural voice slower than 1.5x real time cannot keep ahead of itself
 // (every answer starts late): Auto uses the device's voice then.
-async function loadModels(s) {
-  let natural = panel.naturalVoiceChosen();
+async function loadModels(s, route) {
+  let natural = panel.naturalVoiceChosen() || route.natural;
   const notes = [];
   const hearing = loadWorker('stt-worker.js', { model: s.stt, gpu: s.gpu }, (m) => talk.onWords(m)).then(({ w, m }) => {
     stt = w; notes.push(`hearing ${m.device} (${(m.ms / 1000).toFixed(1)} s)`);
   });
   const voice = !natural ? Promise.resolve(notes.push('voice built-in')) : loadWorker('tts-worker.js', { v: s.who }, (m) => speaker.onWorker(m)).then(({ w, m }) => {
     let note = `Kokoro ${m.device}${m.device === 'wasm' ? (m.isolated ? ' multi-thread' : ' one thread') : ''}, ${m.speed.toFixed(1)}x real time (${(m.ms / 1000).toFixed(1)} s)`;
-    if (m.speed < 1.5 && s.voice === 'auto') { note += ': too slow here, so the built-in voice is used'; natural = false; w.terminate(); }
+    if (m.speed < 1.5 && s.voice === 'auto' && !route.natural) { note += ': too slow here, so the built-in voice is used'; natural = false; w.terminate(); }
     else { tts = w; if (m.speed < 1.5) note += ' (slow here: the built-in voice will feel quicker)'; }
     notes.push(note);
     return m.speed;
@@ -137,18 +145,29 @@ async function start() {
     if (s.voice !== 'kokoro') speechSynthesis.speak(new SpeechSynthesisUtterance(' '));
     panel.status('Loading');
     const t0 = performance.now();
+    // A phone lists a car or a Bluetooth headset only once the microphone is
+    // allowed, and the voice is chosen from that list: so a phone opens the
+    // microphone first, and the voice-activity model is handed the same one.
+    if (panel.isPhone) held = await navigator.mediaDevices.getUserMedia({ audio: MIC });
+    const route = await routeNow(navigator.mediaDevices, s.voice, panel.isPhone);
     await loadPageScripts();
-    const { natural, speed, turnModel } = await loadModels(s);
+    const { natural, speed, turnModel } = await loadModels(s, route);
+    usesNatural = natural;
+    routed = route.natural || route.warn;
+    if (routed) panel.loadingNote(route.warn ? IN_CAR_OWN : IN_CAR);
     speaker = new Speaker(speakerEvents());
-    await speaker.open({ ctx, natural, tts, speed, guard: s.guard, pace: s.pace, voice: s.who });
+    await speaker.open({ ctx, natural, tts, speed, guard: s.guard && !route.direct, pace: s.pace, voice: s.who });
     const runtime = await pageRuntime();
     mic = await vad.MicVAD.new({
       model: 'v5', baseAssetPath: VAD, startOnLoad: false,
       ortConfig: (o) => { o.env.wasm.wasmPaths = runtime; }, // its runtime, checked (it sets its own first)
       onFrameProcessed: talk.onFrame,
       getStream: async () => {
-        const stream = await openMic(navigator.mediaDevices, { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true });
-        micId = (stream.getAudioTracks()[0].getSettings() || {}).deviceId || '';
+        // No device is named: the browser then moves the sound by itself
+        // when a car or a headset joins or leaves.
+        const early = held && held.getAudioTracks().some((t) => t.readyState === 'live') ? held : null;
+        held = null;
+        const stream = early || await navigator.mediaDevices.getUserMedia({ audio: MIC });
         // A phone call or another app can take the mic away: say so, never
         // sit there looking like it is listening.
         stream.getAudioTracks().forEach((t) => { t.onended = () => { if (talk.running) panel.status('The microphone was taken away (a call?). Tap Stop, then Start.'); }; });
@@ -194,6 +213,8 @@ function shutDown() {
   // Its destroy may be async and refuse when stopped as it was starting.
   try { const r = mic && mic.destroy(); if (r && r.catch) r.catch(() => {}); } catch (_) {}
   try { wakeLock && wakeLock.release(); } catch (_) {}
+  try { held && held.getTracks().forEach((t) => t.stop()); } catch (_) {} // opened early, never handed on
+  held = null; routed = usesNatural = false;
   if (speaker) speaker.close();
   [stt, tts].forEach((w) => w && w.terminate());
   try { ctx && ctx.close(); } catch (_) {}
@@ -213,12 +234,18 @@ document.addEventListener('visibilitychange', async () => {
   try { wakeLock = await navigator.wakeLock.request('screen'); } catch (_) {}
 });
 
-// A headset or a car that joins or leaves while voice is on: the microphone
-// is open where it was, so the person is told how to move the sound.
+// A car or a Bluetooth headset that joins while voice is on. The browser
+// moves the call there by itself; the phone's own voice does not follow, so
+// a run speaking with it says how to be heard there. The note goes when the
+// car or headset does.
 if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
   navigator.mediaDevices.addEventListener('devicechange', async () => {
-    if (!talk.running || !micId) return;
-    if (await routeChanged(navigator.mediaDevices, micId)) panel.loadingNote('Its voice can play somewhere else now (a headset, a car or the loudspeaker). Tap Stop, then Start, to move it.');
+    if (!talk.running || usesNatural) return;
+    const mine = run, s = panel.settings();
+    const route = await routeNow(navigator.mediaDevices, s.voice, panel.isPhone);
+    if (mine !== run || !talk.running || usesNatural) return;
+    if (route.there) { routed = true; panel.loadingNote(route.warn ? IN_CAR_OWN : CAR_JOINED); }
+    else if (routed) { routed = false; panel.loadingNote(''); }
   });
 }
 
@@ -261,7 +288,7 @@ async function switchToNatural() {
     await next.open({ ctx, natural: true, tts: w, speed: got.m.speed, guard: s.guard, pace: s.pace, voice: s.who });
     if (mine !== run) { next.close(); w.terminate(); return; }
     speaker.close();
-    tts = w; speaker = next;
+    tts = w; speaker = next; usesNatural = true;
     talk.useSpeaker(next);
     switching = voiceless = false;
     listening();

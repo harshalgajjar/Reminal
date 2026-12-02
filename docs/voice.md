@@ -52,7 +52,7 @@ Other agents, and these with no box on screen, are typed into as before.
 | `tts-worker.js`, `kokoro.js`, `g2p.js`, `cmudict.txt` | The natural voice: Kokoro-82M in a worker, with our own phonemizer from CMUdict. |
 | `turn-model.js` | Whether the person has finished, from how they sounded (smart-turn v3.2). |
 | `level.js` | Loudness for the viewer's mic button. |
-| `route.js` | Where a phone plays the voice: the microphone is opened on the loudspeaker, or a headset or car, never the earpiece. |
+| `route.js` | A phone in a car or on a Bluetooth headset: Auto speaks with the natural voice there, where the phone's own voice is not heard. No microphone is ever named. |
 | `panel.js` | Everything shown. Decides nothing. |
 | `tuning.js` | Every timing and threshold, in one place, with what each is for. |
 | `bridge.js` | postMessage to and from the viewer, and the message list. |
