@@ -5,7 +5,7 @@
 // the rest is still being written.
 import { load as loadKokoro, generate } from './kokoro.js';
 import { loadG2P, phonemize } from './g2p.js';
-import { describe, progressMessage } from './integrity.js';
+import { describe, progressMessage, allStored } from './integrity.js';
 
 let voice = 'af_heart', speed = 1;
 const gens = new Map(); // gen -> { splitter, cancelled }
@@ -80,7 +80,7 @@ async function load({ v }) {
   const s0 = performance.now();
   const a = await say('This is a short test of how quickly the voice can talk.', { voice });
   const speed = (a.audio.length / a.sampling_rate) / ((performance.now() - s0) / 1000);
-  postMessage({ type: 'ready', device, ms: Math.round(performance.now() - t0), isolated: self.crossOriginIsolated, speed });
+  postMessage({ type: 'ready', device, ms: Math.round(performance.now() - t0), isolated: self.crossOriginIsolated, speed, stored: await allStored() });
 }
 
 // One job on the model at a time: it cannot run two at once, and a reply cut

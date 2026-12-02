@@ -130,12 +130,15 @@ export const progressMessage = (p) => (p.status === 'progress' && p.total ? { ty
 // The file's bytes: `first` is the answer to asking for all of it.
 function resumable(path, href, size, first) {
   const can = !first.headers.get('content-encoding');
+  // The rest must be of the same file: a server whose file changed meanwhile
+  // then answers with all of the new one, which is not taken as the rest.
+  const tag = first.headers.get('etag'), same = tag && !tag.startsWith('W/') ? { 'if-range': tag } : {};
   let reader = first.body.getReader(), seen = 0, idle = 0, asks = 0;
   // The rest, from `seen`: a reader, or null when it could not be had.
   const rest = async () => {
     try {
       // no-store: the checked copy is kept in the Cache below; the browser's own cache has no use for a part.
-      const res = await plainFetch(href, { method: 'GET', credentials: 'same-origin', cache: 'no-store', headers: { range: `bytes=${seen}-` } });
+      const res = await plainFetch(href, { method: 'GET', credentials: 'same-origin', cache: 'no-store', headers: { range: `bytes=${seen}-`, ...same } });
       const m = /^bytes (\d+)-/.exec(res.headers.get('content-range') || '');
       // Not an encoded part: its bytes would not be the file's.
       if (res.status === 206 && res.body && m && +m[1] === seen && !res.headers.get('content-encoding')) return res.body.getReader();
@@ -164,6 +167,38 @@ function resumable(path, href, size, first) {
   }, { highWaterMark: 0 });
 }
 
+// Files whose checked copy could not be stored here (no Cache, or the
+// device is out of space), and the stores still going on. A start is
+// remembered as stored (stored.js) only when there are none.
+const unstored = new Set(), storing = new Set();
+const STORE_WAIT_MS = 10000;
+// Whether every file fetched here has its checked copy stored, once the
+// stores under way have ended (or, after a while, not).
+export async function allStored() {
+  let timer;
+  const late = new Promise((r) => { timer = setTimeout(() => r(false), STORE_WAIT_MS); });
+  const ended = await Promise.race([Promise.all([...storing]).then(() => true), late]);
+  clearTimeout(timer);
+  return ended && unstored.size === 0;
+}
+
+// Copies no start reads any more are removed: a file whose hash has
+// changed leaves its old copy behind under the old hash, and storage that
+// the browser keeps for good would otherwise only grow. How many went.
+export async function dropSuperseded() {
+  let dropped = 0;
+  try {
+    const cache = await openCache();
+    for (const req of (cache ? await cache.keys() : [])) {
+      const u = new URL(req.url), pin = u.searchParams.get('sha256');
+      const now = PINNED[assetPath(u.href)];
+      if (now && now[0] === pin) continue;
+      if (await cache.delete(req)) dropped++;
+    }
+  } catch (_) {}
+  return dropped;
+}
+
 async function fetchChecked(url, init = {}) {
   const path = assetPath(url);
   if (!PINNED[path]) return new Response('not a voice asset', { status: 404 });
@@ -174,7 +209,7 @@ async function fetchChecked(url, init = {}) {
   return oneAtATime(path, async (release) => {
     const cache = await openCache();
     const kept = cache && await cache.match(key).catch(() => null);
-    if (kept) { release(); return kept; }
+    if (kept) { unstored.delete(path); release(); return kept; }
     // The whole file, always: only all of it can be checked against its
     // hash. Not stopped by the caller's signal: the copy being kept still
     // needs it.
@@ -185,8 +220,9 @@ async function fetchChecked(url, init = {}) {
     // length or encoding (the body here is already decoded).
     const headers = new Headers({ 'content-type': res.headers.get('content-type') || 'application/octet-stream', 'content-length': String(PINNED[path][1]) });
     const checked = new Response(checkedBody(path, resumable(path, href, PINNED[path][1], res)), { status: 200, statusText: 'OK', headers });
-    if (!cache) { release(); return checked; }
-    cache.put(key, checked.clone()).catch(() => {}).finally(release);
+    if (!cache) { unstored.add(path); release(); return checked; }
+    const store = cache.put(key, checked.clone()).then(() => { unstored.delete(path); }, () => { unstored.add(path); }).finally(() => { storing.delete(store); release(); });
+    storing.add(store);
     return checked;
   });
 }

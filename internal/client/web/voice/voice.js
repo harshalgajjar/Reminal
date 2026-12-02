@@ -16,7 +16,7 @@
 // The voice-activity model (Silero, through vad-web) and the ONNX runtime it
 // uses run in the page; every file comes from /voice-assets/, checked first.
 import { ORT_PAGE_SCRIPT, VAD, VAD_SCRIPT, pageRuntime } from './assets.js';
-import { guardFetch, guardWorklets, loadScript, describe, refusal, whenRefused, fetchedBytes } from './integrity.js';
+import { guardFetch, guardWorklets, loadScript, describe, refusal, whenRefused, fetchedBytes, allStored, dropSuperseded } from './integrity.js';
 import { keptKey, isKept, noteKept, keepForGood } from './stored.js';
 import { T } from './tuning.js';
 import { Speakable } from './speakable.js';
@@ -115,11 +115,13 @@ function loadWorker(file, load, onMsg) {
 // (every answer starts late): Auto uses the device's voice then.
 async function loadModels(s) {
   let natural = panel.naturalVoiceChosen();
+  let stored = true; // every file the workers fetched has its copy stored (integrity.js)
   const notes = [];
   const hearing = loadWorker('stt-worker.js', { model: s.stt, gpu: s.gpu }, (m) => talk.onWords(m)).then(({ w, m }) => {
-    stt = w; notes.push(`hearing ${m.device} (${(m.ms / 1000).toFixed(1)} s)`);
+    stt = w; stored = stored && m.stored !== false; notes.push(`hearing ${m.device} (${(m.ms / 1000).toFixed(1)} s)`);
   });
   const voice = !natural ? Promise.resolve(notes.push('voice built-in')) : loadWorker('tts-worker.js', { v: s.who }, (m) => speaker.onWorker(m)).then(({ w, m }) => {
+    stored = stored && m.stored !== false;
     let note = `Kokoro ${m.device}${m.device === 'wasm' ? (m.isolated ? ' multi-thread' : ' one thread') : ''}, ${m.speed.toFixed(1)}x real time (${(m.ms / 1000).toFixed(1)} s)`;
     if (m.speed < 1.5 && s.voice === 'auto') { note += ': too slow here, so the built-in voice is used'; natural = false; w.terminate(); }
     else { tts = w; if (m.speed < 1.5) note += ' (slow here: the built-in voice will feel quicker)'; }
@@ -131,7 +133,7 @@ async function loadModels(s) {
   notes.push(`turn model ${Math.round(turnModel.ms)} ms${turnModel.slow ? ' (slow here: pauses end turns)' : ''}`);
   panel.timeModels(notes.join(', '));
   panel.loadingNote('');
-  return { natural, speed: natural ? speed : 0, turnModel };
+  return { natural, speed: natural ? speed : 0, turnModel, stored };
 }
 
 // ---------- start / stop ----------
@@ -151,7 +153,7 @@ async function start() {
     kept = await isKept(localStorage, wanted);
     netAtStart = fetchedBytes();
     await loadPageScripts();
-    const { natural, speed, turnModel } = await loadModels(s);
+    const { natural, speed, turnModel, stored } = await loadModels(s);
     speaker = new Speaker(speakerEvents());
     await speaker.open({ ctx, natural, tts, speed, guard: s.guard, pace: s.pace, voice: s.who });
     const runtime = await pageRuntime();
@@ -177,9 +179,7 @@ async function start() {
     panel.showRunning(true);
     startLevels({ agentLevel: talk.agentLevel, muted: () => talk.muted });
     if (refusal()) refusedWhileOn(); // refused while it was starting
-    // Everything this start used is stored now: the same start again downloads nothing.
-    noteKept(localStorage, wanted); noteKept(localStorage, keptKey(s, natural));
-    keepForGood(localStorage); // now that there is something to keep
+    remember(s, wanted, natural, stored).catch(() => {});
     log('started', Math.round(performance.now() - t0) + ' ms', natural ? 'kokoro' : 'built-in', kept ? 'from storage' : 'downloaded');
   } catch (e) {
     starting = false;
@@ -197,6 +197,19 @@ function refusedWhileOn() {
   stop();
   panel.status('Could not start');
   panel.loadingNote(plainError(new Error('refused ' + refusal())));
+}
+
+// A start that worked, and whose every file has its checked copy stored
+// (here and in the workers), is remembered: the same start again downloads
+// nothing, and the panel says so. A device that could not store them (out
+// of space) is not told they are there. Then the browser is asked to keep
+// the storage, and copies of files that have since changed are removed.
+async function remember(s, wanted, natural, stored) {
+  if (!stored || !(await allStored())) { log('not all voice files could be stored on this device'); return; }
+  noteKept(localStorage, wanted); noteKept(localStorage, keptKey(s, natural));
+  keepForGood(localStorage);
+  const dropped = await dropSuperseded();
+  if (dropped) log('removed', dropped, 'older voice files');
 }
 
 function stop() {

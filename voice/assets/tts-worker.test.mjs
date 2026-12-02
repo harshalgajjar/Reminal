@@ -13,7 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const frame = process.env.VOICE_FRAME || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'internal', 'client', 'web', 'voice');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-worker-'));
 fs.writeFileSync(path.join(tmp, 'g2p.mjs'), 'export async function loadG2P() {}\nexport const phonemize = (t) => t;\n');
-fs.writeFileSync(path.join(tmp, 'integrity.mjs'), 'export const describe = (e) => String((e && e.message) || e);\nexport const progressMessage = () => null;\n');
+fs.writeFileSync(path.join(tmp, 'integrity.mjs'), 'export const describe = (e) => String((e && e.message) || e);\nexport const progressMessage = () => null;\nexport const allStored = async () => true;\n');
 const source = fs.readFileSync(path.join(frame, 'tts-worker.js'), 'utf8');
 
 // A worker of its own: its model knows two voices and fails for any other, as

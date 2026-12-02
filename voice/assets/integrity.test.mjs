@@ -40,9 +40,16 @@ let serving = 'good', requests = 0;
 // sends half of that while `cuts` lasts, then all of it; `dead`, it sends
 // nothing more at all.
 let cuts = 0, dead = false, trickle = 0; // trickle: every answer for the rest is cut after this many bytes
+// etag: what the server calls the file (none: as most tests have it). A
+// rest asked for as the rest of another file is answered with all of the
+// file there now. ifRanges: what each ask for the rest named.
+let etag = '', etagAfterFirst = '';
+const ifRanges = [];
 function ranged(req, res) {
   const m = /^bytes=(\d+)-$/.exec(req.headers.range || '');
-  if (!m) { res.writeHead(200); res.end(good.subarray(0, good.length >> 1)); return; }
+  if (!m) { res.writeHead(200, etag ? { etag } : {}); res.end(good.subarray(0, good.length >> 1)); if (etagAfterFirst) etag = etagAfterFirst; return; }
+  ifRanges.push(req.headers['if-range']);
+  if (etag && req.headers['if-range'] && req.headers['if-range'] !== etag) { res.writeHead(200, { etag }); res.end(bad); return; }
   const part = good.subarray(+m[1]);
   res.writeHead(206, { 'content-range': `bytes ${m[1]}-${good.length - 1}/${good.length}` });
   if (dead) { res.end(); return; }
@@ -66,9 +73,16 @@ globalThis.self = globalThis;
 // The Cache API, as a browser has it, enough for integrity.js: a copy is
 // stored only once its body has been read to the end without error.
 const stored = new Map();
+let full = false; // the device is out of space: no copy can be stored
 globalThis.caches = { open: async () => ({
   match: async (key) => { const s = stored.get(String(key)); return s && new Response(s.body, { headers: s.headers }); },
-  put: async (key, res) => { const headers = [...res.headers]; stored.set(String(key), { body: new Uint8Array(await res.arrayBuffer()), headers }); },
+  put: async (key, res) => {
+    const headers = [...res.headers], body = new Uint8Array(await res.arrayBuffer());
+    if (full) throw new Error('QuotaExceededError');
+    stored.set(String(key), { body, headers });
+  },
+  keys: async () => [...stored.keys()].map((url) => ({ url })),
+  delete: async (req) => stored.delete(req.url),
 }) };
 const settle = () => new Promise((r) => setTimeout(r, 50)); // a store finishes after the read
 // The last store done: where a node has Web Locks (as browsers do), the
@@ -235,6 +249,60 @@ test('a proxy that cuts every answer after 64 KB: the file stops at its limit of
   assert.ok(Buffer.from(await (await fetch(`${base}/voice-assets/${FILE}`)).arrayBuffer()).equals(good));
   trickle = 0;
   await quiet();
+});
+
+// ---------- the rest of the same file ----------
+test('the rest is asked for as the rest of the file the first answer named', async () => {
+  await quiet(); stored.clear();
+  serving = 'ranged'; cuts = 1; etag = '"v1"'; ifRanges.length = 0;
+  const got = Buffer.from(await (await fetch(`${base}/voice-assets/${FILE}`)).arrayBuffer());
+  assert.ok(got.equals(good));
+  assert.deepEqual(ifRanges, ['"v1"', '"v1"']);
+  // A weak name says nothing byte for byte: it is not sent.
+  await quiet(); stored.clear();
+  cuts = 0; etag = 'W/"v1"'; ifRanges.length = 0;
+  await (await fetch(`${base}/voice-assets/${FILE}`)).arrayBuffer();
+  assert.deepEqual(ifRanges, [undefined]);
+  etag = '';
+});
+
+test('a file that changed at the server while it downloaded is not pieced together from both', async () => {
+  await quiet(); stored.clear();
+  serving = 'ranged'; cuts = 0; etag = '"v1"'; etagAfterFirst = '"v2"';
+  const before = requests;
+  await assert.rejects((await fetch(`${base}/voice-assets/${FILE}`)).arrayBuffer(), /Failed to fetch/);
+  assert.equal(requests - before, 1 + integrity.RESUME.tries, 'every answer was all of another file: none taken as the rest');
+  assert.match(integrity.describe(new Error('x')), /^cut short /, 'said as a download that could not be finished, not as a wrong file');
+  await quiet();
+  assert.equal(stored.size, 0);
+  etag = etagAfterFirst = '';
+});
+
+// ---------- what is really stored ----------
+test('a file whose copy could not be stored is not counted as stored, and is once it has been', async () => {
+  await quiet(); stored.clear();
+  serving = 'good'; full = true;
+  const got = Buffer.from(await (await fetch(`${base}/voice-assets/${FILE}`)).arrayBuffer());
+  assert.ok(got.equals(good), 'it is still used for this start');
+  await quiet();
+  assert.equal(stored.size, 0);
+  assert.equal(await integrity.allStored(), false);
+  full = false;
+  await (await fetch(`${base}/voice-assets/${FILE}`)).arrayBuffer();
+  await quiet();
+  assert.equal(await integrity.allStored(), true);
+});
+
+test('copies under a hash no longer expected, and of files no longer used, are removed; the current copy stays', async () => {
+  await quiet(); stored.clear();
+  const copy = { body: new Uint8Array(1), headers: [] };
+  const current = `${base}/voice-assets/${FILE}?sha256=${PINNED[FILE][0]}`;
+  stored.set(current, copy);
+  stored.set(`${base}/voice-assets/${FILE}?sha256=${'0'.repeat(64)}`, copy);
+  stored.set(`${base}/voice-assets/gone/model.onnx?sha256=${'1'.repeat(64)}`, copy);
+  assert.equal(await integrity.dropSuperseded(), 2);
+  assert.deepEqual([...stored.keys()], [current]);
+  assert.equal(await integrity.dropSuperseded(), 0);
 });
 
 // Connections first: one may still be busy (the last test refused a body

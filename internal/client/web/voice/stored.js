@@ -19,8 +19,15 @@ export function pinsDigest(pins = PINNED) {
 }
 export const keptKey = (s, natural, pins = PINNED) => `${pinsDigest(pins)}|${s.stt}|${s.gpu ? 'gpu' : 'cpu'}|${natural ? 'natural' : 'own'}`;
 const keptList = (store) => { try { const l = JSON.parse(store.getItem(KEPT) || '[]'); return Array.isArray(l) ? l : []; } catch (_) { return []; } };
+// Starts remembered under other hashes (an earlier release's files) are
+// dropped as one is added: they can never be asked about again.
+const digestOf = (key) => key.split('|')[0];
 export function noteKept(store, key) {
-  try { const l = keptList(store); if (!l.includes(key)) store.setItem(KEPT, JSON.stringify([...l, key])); } catch (_) {}
+  try {
+    const l = keptList(store).filter((k) => digestOf(k) === digestOf(key));
+    if (!l.includes(key)) l.push(key);
+    store.setItem(KEPT, JSON.stringify(l));
+  } catch (_) {}
 }
 // Whether a start with these settings has everything stored: it worked here
 // before, and the Cache is still there (the browser clears both together,

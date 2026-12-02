@@ -16,6 +16,7 @@ for (const f of ['hashes', 'integrity', 'stored']) {
   fs.writeFileSync(path.join(tmp, f + '.mjs'), fs.readFileSync(path.join(frame, f + '.js'), 'utf8').replace(/from '\.\/(hashes|integrity)\.js'/g, "from './$1.mjs'"));
 }
 globalThis.self = globalThis;
+self.location = new URL('http://127.0.0.1/voice/voice.html'); // integrity.js reads it as it loads
 globalThis.caches = { has: async () => true };
 const stored = await import(pathToFileURL(path.join(tmp, 'stored.mjs')).href);
 test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -73,3 +74,14 @@ test('keeping storage for good is asked once there is something to keep, not whe
   await stored.keepForGood(shelf(), { userAgent: 'x' }); // no storage manager: nothing happens
 });
 
+
+test('starts remembered under an earlier release\'s files are dropped when one is remembered under the new ones', async () => {
+  const store = shelf();
+  const s = { stt: 'tiny', gpu: false };
+  const before = { 'a.onnx': ['1111', 10] }, after = { 'a.onnx': ['9999', 12] };
+  stored.noteKept(store, stored.keptKey(s, false, before));
+  stored.noteKept(store, stored.keptKey(s, true, before));
+  stored.noteKept(store, stored.keptKey(s, false, after));
+  stored.noteKept(store, stored.keptKey(s, true, after));
+  assert.deepEqual(JSON.parse(store.getItem('reminal.voice.stored')), [stored.keptKey(s, false, after), stored.keptKey(s, true, after)]);
+});
