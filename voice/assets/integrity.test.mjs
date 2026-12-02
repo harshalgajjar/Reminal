@@ -260,6 +260,25 @@ test('a proxy that cuts every answer after a little is given up on: a set number
   await quiet();
 });
 
+test('a proxy that cuts every answer after 64 KB: the file stops at its limit of asks, with the plain error, and nothing is kept', async () => {
+  await quiet(); stored.clear();
+  serving = 'ranged'; cuts = 0; dead = false; trickle = 64 * 1024;
+  const was = { ...integrity.RESUME };
+  Object.assign(integrity.RESUME, { max: 2, waitMs: 1, maxWaitMs: 5 }); // 300000 bytes would take three more
+  const before = requests;
+  let err;
+  await assert.rejects((await fetch(`${base}/voice-assets/${FILE}`)).arrayBuffer(), (e) => { err = e; return true; });
+  assert.equal(requests - before, 1 + 2, 'the file once, the rest twice, then no more');
+  assert.match(integrity.describe(err), /^cut short /);
+  await quiet();
+  assert.equal(stored.size, 0);
+  // With the limit as shipped, the same proxy is waited out and the file arrives whole.
+  Object.assign(integrity.RESUME, was, { waitMs: 1 });
+  assert.ok(Buffer.from(await (await fetch(`${base}/voice-assets/${FILE}`)).arrayBuffer()).equals(good));
+  trickle = 0;
+  await quiet();
+});
+
 test('keeping storage for good is asked once there is something to keep, not when it is already kept, and once only where the person is asked', async () => {
   const nav = (userAgent, kept = false) => { const n = { userAgent, asked: 0, storage: { persisted: async () => kept, persist: async () => { n.asked++; return false; } } }; return n; };
   const FIREFOX = 'Mozilla/5.0 (Android 14; Mobile; rv:133.0) Gecko/133.0 Firefox/133.0', CHROME = 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36';
