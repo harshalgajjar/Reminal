@@ -82,6 +82,8 @@ async function loadPageScripts() {
 function plainError(e) {
   const why = describe(e);
   const bad = /^refused (.+)$/.exec(why);
+  const cut = /^cut short (.+)$/.exec(why);
+  if (cut) return `A voice file kept ending early as it downloaded, so voice could not start (${cut[1]}). Check the connection, then Start again.`;
   if (bad) return `A voice file did not match the version this reminal expects, so it was not used (${bad[1]}).`;
   if (/Failed to fetch|NetworkError|Load failed|404|502/.test(why)) return 'Voice could not download its models. Its relay gets them from live.reminal.app (or the address in REMINAL_VOICE_ASSETS) and could not reach it.';
   if (/Permission|NotAllowed/i.test(why)) return 'The microphone was not allowed. Allow it for this site, then Start again.';
@@ -165,7 +167,6 @@ async function start() {
     const wanted = keptKey(s, panel.naturalVoiceChosen() || route.natural);
     kept = await isKept(localStorage, wanted);
     netAtStart = fetchedBytes();
-    keepForGood(localStorage);
     await loadPageScripts();
     const { natural, speed, turnModel } = await loadModels(s, route);
     usesNatural = natural; guardWanted = s.guard; guarded = natural && s.guard && !route.direct;
@@ -202,6 +203,7 @@ async function start() {
     if (refusal()) refusedWhileOn(); // refused while it was starting
     // Everything this start used is stored now: the same start again downloads nothing.
     noteKept(localStorage, wanted); noteKept(localStorage, keptKey(s, natural));
+    keepForGood(localStorage); // now that there is something to keep
     log('started', Math.round(performance.now() - t0) + ' ms', natural ? 'kokoro' : 'built-in', kept ? 'from storage' : 'downloaded');
   } catch (e) {
     starting = false;

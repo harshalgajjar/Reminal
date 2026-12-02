@@ -39,13 +39,14 @@ let serving = 'good', requests = 0;
 // whole file, it sends the first half. Asked for the rest from a byte, it
 // sends half of that while `cuts` lasts, then all of it; `dead`, it sends
 // nothing more at all.
-let cuts = 0, dead = false;
+let cuts = 0, dead = false, trickle = 0; // trickle: every answer for the rest is cut after this many bytes
 function ranged(req, res) {
   const m = /^bytes=(\d+)-$/.exec(req.headers.range || '');
   if (!m) { res.writeHead(200); res.end(good.subarray(0, good.length >> 1)); return; }
   const part = good.subarray(+m[1]);
   res.writeHead(206, { 'content-range': `bytes ${m[1]}-${good.length - 1}/${good.length}` });
   if (dead) { res.end(); return; }
+  if (trickle) { res.end(part.subarray(0, trickle)); return; }
   if (cuts > 0) { cuts--; res.end(part.subarray(0, part.length >> 1)); return; }
   res.end(part);
 }
@@ -239,15 +240,38 @@ test('bytes from the server are counted, bytes from the kept copy are not: a rea
   PINNED[FILE] = old;
 });
 
-test('a browser that asks the person about keeping storage is asked once; one that decides by itself, at every start', () => {
-  const nav = (userAgent) => { const n = { userAgent, asked: 0, storage: { persist: async () => { n.asked++; return true; } } }; return n; };
-  const firefox = nav('Mozilla/5.0 (Android 14; Mobile; rv:133.0) Gecko/133.0 Firefox/133.0'), chrome = nav('Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36');
-  const a = shelf(), b = shelf();
-  for (let i = 0; i < 3; i++) { integrity.keepForGood(a, firefox); integrity.keepForGood(b, chrome); }
-  assert.equal(firefox.asked, 1);
-  assert.equal(chrome.asked, 3);
-  integrity.keepForGood(shelf(), { userAgent: 'x' }); // no storage manager: nothing happens
+test('a proxy that cuts every answer after a little is given up on: a set number of asks, each after a longer wait, then a plain error', async () => {
+  await quiet(); stored.clear();
+  serving = 'ranged'; cuts = 0; dead = false; trickle = 100;
+  const was = { ...integrity.RESUME };
+  Object.assign(integrity.RESUME, { max: 5, waitMs: 20, maxWaitMs: 50 });
+  const before = requests, t0 = Date.now();
+  let err;
+  await assert.rejects((await fetch(`${base}/voice-assets/${FILE}`)).arrayBuffer(), (e) => { err = e; return true; });
+  assert.equal(requests - before, 1 + 5, 'the file once, then the rest five times, and no more');
+  assert.ok(Date.now() - t0 >= 20 + 40 + 50 + 50, 'each ask waits longer than the last, up to the longest wait');
+  assert.match(integrity.describe(err), new RegExp('^cut short ' + FILE.replace(/[.@/]/g, '.') + '$'), 'said as a download that kept ending early');
+  await quiet();
+  assert.equal(stored.size, 0, 'nothing kept');
+  // Tried afresh on a server that sends it whole: it arrives, and the error is gone.
+  trickle = 0; Object.assign(integrity.RESUME, was, { waitMs: 1 });
+  assert.ok(Buffer.from(await (await fetch(`${base}/voice-assets/${FILE}`)).arrayBuffer()).equals(good));
+  assert.doesNotMatch(integrity.describe(new Error('x')), /cut short/);
+  await quiet();
 });
+
+test('keeping storage for good is asked once there is something to keep, not when it is already kept, and once only where the person is asked', async () => {
+  const nav = (userAgent, kept = false) => { const n = { userAgent, asked: 0, storage: { persisted: async () => kept, persist: async () => { n.asked++; return false; } } }; return n; };
+  const FIREFOX = 'Mozilla/5.0 (Android 14; Mobile; rv:133.0) Gecko/133.0 Firefox/133.0', CHROME = 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36';
+  const firefox = nav(FIREFOX), chrome = nav(CHROME), keptAlready = nav(CHROME, true);
+  const a = shelf(), b = shelf(), c = shelf();
+  for (let i = 0; i < 3; i++) { await integrity.keepForGood(a, firefox); await integrity.keepForGood(b, chrome); await integrity.keepForGood(c, keptAlready); }
+  assert.equal(firefox.asked, 1, 'the person is asked once');
+  assert.equal(chrome.asked, 3, 'a browser that decides by itself is asked again while it says no');
+  assert.equal(keptAlready.asked, 0, 'already kept: not asked');
+  await integrity.keepForGood(shelf(), { userAgent: 'x' }); // no storage manager: nothing happens
+});
+
 // Connections first: one may still be busy (the last test refused a body
 // the server is still sending), and close() alone waits for it to end.
 test.after(() => { server.closeAllConnections(); server.close(); fs.rmSync(tmp, { recursive: true, force: true }); });

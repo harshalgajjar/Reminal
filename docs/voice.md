@@ -82,13 +82,15 @@ storage under its SHA-256, so a later start, a reload or a new reminal
 version loads it from there; a file is downloaded again only when its hash
 in `hashes.js` changes. Storage belongs to the address the viewer is opened
 at, so the same browser on another address has its own copy. The browser is
-asked to keep this storage for good (`navigator.storage.persist()`), and
+asked to keep this storage for good (`navigator.storage.persist()`, once a
+start has stored its files and only while it is not kept already; once only
+in Firefox, which asks the person), and
 the panel says "Voice is stored on this device" instead of a download size
 when a start with the chosen settings has worked there before.
 
 A download that ends early is picked up where it stopped. A long answer
 through a proxy can end before the file does and look finished; the rest is
-then asked for from the byte reached (a few tries when that brings
+then asked for from the byte reached (at most 40 times for a file, each after a longer wait, and four tries in a row when that brings
 nothing), and all of it is checked as the one file.
 
 ### Integrity

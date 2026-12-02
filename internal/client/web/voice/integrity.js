@@ -36,6 +36,8 @@ const plainFetch = self.fetch.bind(self);
 // library makes of a body that failed (often "Failed to fetch"), and from a
 // worker only as text: describe() says what really happened.
 let refused = null;
+// The last file whose download kept ending early and was given up on.
+let cutShort = null;
 export const refusal = () => refused;
 // Told of every refusal as it happens: a library may load a file late (the
 // voice-activity model loads its worklet once listening starts) and carry on
@@ -43,7 +45,8 @@ export const refusal = () => refused;
 let onRefused = () => {};
 export function whenRefused(f) { onRefused = f; }
 export function describe(err) {
-  return refused ? `refused ${refused}` : String((err && err.message) || err);
+  // Whichever happened last: a refusal clears a download given up on before it.
+  return cutShort ? `cut short ${cutShort}` : refused ? `refused ${refused}` : String((err && err.message) || err);
 }
 
 // The checked body of the response to one /voice-assets/ file, whose pinned
@@ -56,7 +59,7 @@ export function describe(err) {
 function checkedBody(path, body) {
   const [want, size] = PINNED[path], hash = new Sha256(), reader = body.getReader();
   let seen = 0, last = null;
-  const refuse = (out, why) => { refused = path; reader.cancel().catch(() => {}); out.error(new AssetRefused(path, why)); onRefused(path); };
+  const refuse = (out, why) => { refused = path; cutShort = null; reader.cancel().catch(() => {}); out.error(new AssetRefused(path, why)); onRefused(path); };
   return new ReadableStream({
     async pull(out) {
       const { done, value } = await reader.read();
@@ -109,7 +112,11 @@ function oneAtATime(path, f) {
 // hash, as before. The file still comes as one streamed answer when nothing
 // goes wrong. An answer that was encoded (its bytes on the wire are not the
 // file's) is not picked up: its place in the file is not known.
-export const RESUME = { tries: 4, waitMs: 400 };
+// It ends: at most `max` asks for the rest of one file, each after a wait
+// that grows with the asks made (so a proxy that cuts every answer after a
+// little cannot draw thousands of requests), and `tries` in a row that bring
+// nothing. Then the start fails, saying the download kept ending early.
+export const RESUME = { tries: 4, max: 40, waitMs: 400, maxWaitMs: 5000 };
 
 // How many bytes have come from the server here (this page, or this worker),
 // as against from the copies kept: what tells a real download from a start
@@ -118,9 +125,9 @@ let fetched = 0;
 export const fetchedBytes = () => fetched;
 
 // The file's bytes: `first` is the answer to asking for all of it.
-function resumable(href, size, first) {
+function resumable(path, href, size, first) {
   const can = !first.headers.get('content-encoding');
-  let reader = first.body.getReader(), seen = 0, idle = 0;
+  let reader = first.body.getReader(), seen = 0, idle = 0, asks = 0;
   // The rest, from `seen`: a reader, or null when it could not be had.
   const rest = async () => {
     try {
@@ -141,12 +148,12 @@ function resumable(href, size, first) {
         if (step && !step.done) { seen += step.value.length; fetched += step.value.length; idle = 0; out.enqueue(step.value); return; }
         if (step && (seen >= size || !can)) { out.close(); return; } // ended: whole, or as much as can be had; checked next
         let next = null;
-        while (!next && can && idle < RESUME.tries) {
-          if (idle) await new Promise((r) => setTimeout(r, RESUME.waitMs * idle));
-          idle++;
+        while (!next && can && idle < RESUME.tries && asks < RESUME.max) {
+          if (asks) await new Promise((r) => setTimeout(r, Math.min(RESUME.waitMs * asks, RESUME.maxWaitMs)));
+          idle++; asks++;
           next = await rest();
         }
-        if (!next) { out.error(new TypeError('Failed to fetch')); return; }
+        if (!next) { if (can) cutShort = path; out.error(new TypeError('Failed to fetch')); return; }
         reader = next;
       }
     },
@@ -168,12 +175,13 @@ async function fetchChecked(url, init = {}) {
     // The whole file, always: only all of it can be checked against its
     // hash. Not stopped by the caller's signal: the copy being kept still
     // needs it.
+    if (cutShort === path) cutShort = null; // tried afresh
     const res = await plainFetch(href, { method: 'GET', credentials: 'same-origin', cache: init.cache });
     if (!res.ok || !res.body) { release(); return res; }
     // Only headers that say what the checked body is, never the server's
     // length or encoding (the body here is already decoded).
     const headers = new Headers({ 'content-type': res.headers.get('content-type') || 'application/octet-stream', 'content-length': String(PINNED[path][1]) });
-    const checked = new Response(checkedBody(path, resumable(href, PINNED[path][1], res)), { status: 200, statusText: 'OK', headers });
+    const checked = new Response(checkedBody(path, resumable(path, href, PINNED[path][1], res)), { status: 200, statusText: 'OK', headers });
     if (!cache) { release(); return checked; }
     cache.put(key, checked.clone()).catch(() => {}).finally(release);
     return checked;
@@ -346,17 +354,19 @@ export function noteKept(store, key) {
 export async function isKept(store, key) {
   try { return keptList(store).includes(key) && !!self.caches && await caches.has(CHECKED_CACHE); } catch (_) { return false; }
 }
-// Asked at each start where the browser decides by itself (it may say no
-// at first and yes once the site is used more). Firefox asks the person
-// instead, so there it is asked once and the fact remembered.
+// Asked once a start has stored its files (there is something to keep),
+// and only while the browser has not already said yes. Firefox asks the
+// person, so there it is asked once and the fact remembered; a browser that
+// decides by itself may say no at first and yes once the site is used more.
 const ASKED = 'reminal.voice.keepAsked';
-export function keepForGood(store, nav = self.navigator) {
+export async function keepForGood(store, nav = self.navigator) {
   try {
     if (!nav || !nav.storage || !nav.storage.persist) return;
+    if (nav.storage.persisted && await nav.storage.persisted()) return;
     if (/Firefox\//.test(nav.userAgent || '')) {
       if (store.getItem(ASKED)) return;
       store.setItem(ASKED, '1');
     }
-    nav.storage.persist().catch(() => {});
+    await nav.storage.persist();
   } catch (_) {}
 }
