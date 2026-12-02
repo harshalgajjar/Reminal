@@ -11,12 +11,14 @@
 //   turn-model.js    whether you have finished, from how you sounded
 //   level.js         loudness, for the viewer's mic button
 //   engine.js        which engine Auto speaks with, and when it changes
+//   stored.js        which starts have their files stored on this device
 //   panel.js         what is shown; tuning.js: every timing and threshold
 //
 // The voice-activity model (Silero, through vad-web) and the ONNX runtime it
 // uses run in the page; every file comes from /voice-assets/, checked first.
 import { ORT_PAGE_SCRIPT, VAD, VAD_SCRIPT, pageRuntime } from './assets.js';
-import { guardFetch, guardWorklets, loadScript, describe, refusal, whenRefused } from './integrity.js';
+import { guardFetch, guardWorklets, loadScript, describe, refusal, whenRefused, fetchedBytes, allStored, dropSuperseded } from './integrity.js';
+import { keptKey, isKept, noteKept, keepForGood } from './stored.js';
 import { T } from './tuning.js';
 import { Speakable } from './speakable.js';
 import { Speaker } from './speaker.js';
@@ -31,6 +33,11 @@ const { $ } = panel;
 const log = (...a) => console.log('[voice]', ...a);
 
 let ctx, mic, stt, tts, speaker, wakeLock, starting = false;
+// kept: this start's files are all stored here already (integrity.js), so
+// nothing should be downloaded and no download is shown, unless bytes do
+// come from the server after all (netAtStart: how many had, in this page,
+// when this start began).
+let kept = false, netAtStart = 0;
 // The device's voice failed this run: switching (Auto: the natural voice is
 // being got ready) or voiceless (nothing can say the agent's lines). run
 // counts starts and stops, so a switch that ends after a Stop is dropped.
@@ -68,6 +75,8 @@ async function loadPageScripts() {
 function plainError(e) {
   const why = describe(e);
   const bad = /^refused (.+)$/.exec(why);
+  const cut = /^cut short (.+)$/.exec(why);
+  if (cut) return `A voice file kept ending early as it downloaded, so voice could not start (${cut[1]}). Check the connection, then Start again.`;
   if (bad) return `A voice file did not match the version this reminal expects, so it was not used (${bad[1]}).`;
   if (/Failed to fetch|NetworkError|Load failed|404|502/.test(why)) return 'Voice could not download its models. Its relay gets them from live.reminal.app (or the address in REMINAL_VOICE_ASSETS) and could not reach it.';
   if (/Permission|NotAllowed/i.test(why)) return 'The microphone was not allowed. Allow it for this site, then Start again.';
@@ -84,6 +93,9 @@ function progress(who, p) {
   downloads[who + p.file] = [p.loaded, p.total];
   let got = 0, all = 0;
   for (const k in downloads) { got += downloads[k][0]; all += downloads[k][1]; }
+  // p.net: bytes that worker has had from the server.
+  if (kept && (p.net > 0 || fetchedBytes() > netAtStart)) kept = false; // a real download: shown as one
+  if (kept) { panel.loadingNote('Getting hearing and voice ready (a few seconds).'); return; }
   panel.loadingNote(got >= all ? 'Downloaded. Getting hearing and voice ready (a few seconds).' : `Downloading models, once: ${(got / 1e6).toFixed(0)} of ${(all / 1e6).toFixed(0)} MB`);
 }
 
@@ -108,11 +120,13 @@ function loadWorker(file, load, onMsg) {
 // (every answer starts late): Auto uses the device's voice then.
 async function loadModels(s) {
   let natural = panel.naturalVoiceChosen();
+  let stored = true; // every file the workers fetched has its copy stored (integrity.js)
   const notes = [];
   const hearing = loadWorker('stt-worker.js', { model: s.stt, gpu: s.gpu }, (m) => talk.onWords(m)).then(({ w, m }) => {
-    stt = w; notes.push(`hearing ${m.device} (${(m.ms / 1000).toFixed(1)} s)`);
+    stt = w; stored = stored && m.stored !== false; notes.push(`hearing ${m.device} (${(m.ms / 1000).toFixed(1)} s)`);
   });
   const voice = !natural ? Promise.resolve(notes.push('voice built-in')) : loadWorker('tts-worker.js', { v: s.who }, (m) => speaker.onWorker(m)).then(({ w, m }) => {
+    stored = stored && m.stored !== false;
     let note = `Kokoro ${m.device}${m.device === 'wasm' ? (m.isolated ? ' multi-thread' : ' one thread') : ''}, ${m.speed.toFixed(1)}x real time (${(m.ms / 1000).toFixed(1)} s)`;
     if (!naturalKept(s.voice, m.speed)) { note += ': too slow here, so the built-in voice is used'; natural = false; w.terminate(); }
     else { tts = w; if (!keepsUp(m.speed)) note += ' (slow here: the built-in voice will feel quicker)'; }
@@ -124,7 +138,7 @@ async function loadModels(s) {
   notes.push(`turn model ${Math.round(turnModel.ms)} ms${turnModel.slow ? ' (slow here: pauses end turns)' : ''}`);
   panel.timeModels(notes.join(', '));
   panel.loadingNote('');
-  return { natural, speed: natural ? speed : 0, turnModel };
+  return { natural, speed: natural ? speed : 0, turnModel, stored };
 }
 
 // ---------- start / stop ----------
@@ -140,8 +154,11 @@ async function start() {
     if (s.voice !== 'kokoro') speechSynthesis.speak(new SpeechSynthesisUtterance(' '));
     panel.status('Loading');
     const t0 = performance.now();
+    const wanted = keptKey(s, panel.naturalVoiceChosen());
+    kept = await isKept(localStorage, wanted);
+    netAtStart = fetchedBytes();
     await loadPageScripts();
-    const { natural, speed, turnModel } = await loadModels(s);
+    const { natural, speed, turnModel, stored } = await loadModels(s);
     speaker = new Speaker(speakerEvents());
     await speaker.open({ ctx, natural, tts, speed, guard: s.guard, pace: s.pace, voice: s.who });
     const runtime = await pageRuntime();
@@ -167,7 +184,8 @@ async function start() {
     panel.showRunning(true);
     startLevels({ agentLevel: talk.agentLevel, muted: () => talk.muted });
     if (refusal()) refusedWhileOn(); // refused while it was starting
-    log('started', Math.round(performance.now() - t0) + ' ms', natural ? 'kokoro' : 'built-in');
+    remember(s, wanted, natural, stored).catch(() => {});
+    log('started', Math.round(performance.now() - t0) + ' ms', natural ? 'kokoro' : 'built-in', kept ? 'from storage' : 'downloaded');
   } catch (e) {
     starting = false;
     log('could not start', String((e && e.message) || e));
@@ -186,6 +204,19 @@ function refusedWhileOn() {
   panel.loadingNote(plainError(new Error('refused ' + refusal())));
 }
 
+// A start that worked, and whose every file has its checked copy stored
+// (here and in the workers), is remembered: the same start again downloads
+// nothing, and the panel says so. A device that could not store them (out
+// of space) is not told they are there. Then the browser is asked to keep
+// the storage, and copies of files that have since changed are removed.
+async function remember(s, wanted, natural, stored) {
+  if (!stored || !(await allStored())) { log('not all voice files could be stored on this device'); return; }
+  noteKept(localStorage, wanted); noteKept(localStorage, keptKey(s, natural));
+  keepForGood(localStorage);
+  const dropped = await dropSuperseded();
+  if (dropped) log('removed', dropped, 'older voice files');
+}
+
 function stop() {
   talk.stop();
   shutDown();
@@ -196,6 +227,7 @@ function shutDown() {
   // Its destroy may be async and refuse when stopped as it was starting.
   try { const r = mic && mic.destroy(); if (r && r.catch) r.catch(() => {}); } catch (_) {}
   try { wakeLock && wakeLock.release(); } catch (_) {}
+  kept = false;
   if (speaker) speaker.close();
   [stt, tts].forEach((w) => w && w.terminate());
   try { ctx && ctx.close(); } catch (_) {}
@@ -250,7 +282,7 @@ function deviceVoiceFailed(r, text, why) {
 
 async function switchToNatural() {
   const mine = run, s = panel.settings();
-  switching = true;
+  switching = true; kept = false; // the natural voice may still have to download
   panel.loadingNote('This device has no voice of its own, so the natural voice is used. Getting it ready (it downloads once).');
   let w;
   try {
