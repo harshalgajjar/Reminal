@@ -75,6 +75,22 @@ other hosts in its Content-Security-Policy.
   `voice/assets/mirror.mjs fetch OUT` downloads them and refuses any that
   do not match.
 
+### Downloaded once
+
+Each file is downloaded once per browser and kept in the browser's Cache
+storage under its SHA-256, so a later start, a reload or a new reminal
+version loads it from there; a file is downloaded again only when its hash
+in `hashes.js` changes. Storage belongs to the address the viewer is opened
+at, so the same browser on another address has its own copy. The browser is
+asked to keep this storage for good (`navigator.storage.persist()`), and
+the panel says "Voice is stored on this device" instead of a download size
+when a start with the chosen settings has worked there before.
+
+Files are asked for in 4 MB pieces, one after another. A long download
+through a proxy can end early and look finished; a piece that comes short is
+asked for again (four tries) and the pieces are checked together as the one
+file. A server that does not do ranges is read whole, as before.
+
 ### Integrity
 
 The frame shares the viewer's origin, so its downloaded models stay in

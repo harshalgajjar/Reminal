@@ -16,7 +16,7 @@
 // The voice-activity model (Silero, through vad-web) and the ONNX runtime it
 // uses run in the page; every file comes from /voice-assets/, checked first.
 import { ORT_PAGE_SCRIPT, VAD, VAD_SCRIPT, pageRuntime } from './assets.js';
-import { guardFetch, guardWorklets, loadScript, describe, refusal, whenRefused } from './integrity.js';
+import { guardFetch, guardWorklets, loadScript, describe, refusal, whenRefused, keptKey, isKept, noteKept, keepForGood } from './integrity.js';
 import { T } from './tuning.js';
 import { Speakable } from './speakable.js';
 import { Speaker } from './speaker.js';
@@ -37,6 +37,9 @@ let ctx, mic, stt, tts, speaker, wakeLock, starting = false;
 // guarded: it plays through the echo guard's audio element. LISTS: this
 // browser lists the places a call can play (route.js).
 let held = null, routed = '', usesNatural = false, guarded = false, guardWanted = false;
+// kept: this start's files are all stored here already (integrity.js), so
+// nothing is downloaded and no download is shown.
+let kept = false;
 const LISTS = listsRoutes(navigator);
 const MIC = { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true };
 const IN_CAR = 'A car or a Bluetooth headset is connected, so the natural voice is used: the phone\'s own voice is not heard there.';
@@ -93,6 +96,7 @@ function progress(who, p) {
   downloads[who + p.file] = [p.loaded, p.total];
   let got = 0, all = 0;
   for (const k in downloads) { got += downloads[k][0]; all += downloads[k][1]; }
+  if (kept) { panel.loadingNote('Getting hearing and voice ready (a few seconds).'); return; }
   panel.loadingNote(got >= all ? 'Downloaded. Getting hearing and voice ready (a few seconds).' : `Downloading models, once: ${(got / 1e6).toFixed(0)} of ${(all / 1e6).toFixed(0)} MB`);
 }
 
@@ -154,6 +158,9 @@ async function start() {
     // microphone first, and the voice-activity model is handed the same one.
     if (LISTS) held = await navigator.mediaDevices.getUserMedia({ audio: MIC });
     const route = await routeNow(navigator.mediaDevices, s.voice, LISTS);
+    const wanted = keptKey(s, panel.naturalVoiceChosen() || route.natural);
+    kept = await isKept(localStorage, wanted);
+    keepForGood();
     await loadPageScripts();
     const { natural, speed, turnModel } = await loadModels(s, route);
     usesNatural = natural; guardWanted = s.guard; guarded = natural && s.guard && !route.direct;
@@ -188,7 +195,9 @@ async function start() {
     panel.showRunning(true);
     startLevels({ agentLevel: talk.agentLevel, muted: () => talk.muted });
     if (refusal()) refusedWhileOn(); // refused while it was starting
-    log('started', Math.round(performance.now() - t0) + ' ms', natural ? 'kokoro' : 'built-in');
+    // Everything this start used is stored now: the same start again downloads nothing.
+    noteKept(localStorage, wanted); noteKept(localStorage, keptKey(s, natural));
+    log('started', Math.round(performance.now() - t0) + ' ms', natural ? 'kokoro' : 'built-in', kept ? 'from storage' : 'downloaded');
   } catch (e) {
     starting = false;
     log('could not start', String((e && e.message) || e));
@@ -218,7 +227,7 @@ function shutDown() {
   try { const r = mic && mic.destroy(); if (r && r.catch) r.catch(() => {}); } catch (_) {}
   try { wakeLock && wakeLock.release(); } catch (_) {}
   try { held && held.getTracks().forEach((t) => t.stop()); } catch (_) {} // opened early, never handed on
-  held = null; routed = ''; usesNatural = guarded = guardWanted = false;
+  held = null; routed = ''; usesNatural = guarded = guardWanted = kept = false;
   if (speaker) speaker.close();
   [stt, tts].forEach((w) => w && w.terminate());
   try { ctx && ctx.close(); } catch (_) {}
@@ -283,7 +292,7 @@ function deviceVoiceFailed(r, text, why) {
 
 async function switchToNatural() {
   const mine = run, s = panel.settings();
-  switching = true;
+  switching = true; kept = false; // the natural voice may still have to download
   panel.loadingNote('This device has no voice of its own, so the natural voice is used. Getting it ready (it downloads once).');
   let w;
   try {

@@ -34,8 +34,22 @@ const bodies = {
 };
 
 let serving = 'good', requests = 0;
+// A server that does ranges, behind a proxy that ends some answers early and
+// cleanly (no length sent, so nothing says they are short): `cuts` answers
+// are cut to half. Asked for the whole file at once, it is always cut.
+let cuts = 0;
+function ranged(req, res) {
+  const m = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range || '');
+  if (!m) { res.writeHead(200); res.end(good.subarray(0, good.length >> 1)); return; }
+  const part = good.subarray(+m[1], +m[2] + 1);
+  res.writeHead(206, { 'content-range': `bytes ${m[1]}-${m[2]}/${good.length}` });
+  if (cuts > 0) { cuts--; res.end(part.subarray(0, part.length >> 1)); return; }
+  res.end(part);
+}
+
 const server = http.createServer(async (req, res) => {
   requests++;
+  if (serving === 'ranged') return ranged(req, res);
   const [chunks, headers] = bodies[serving];
   res.writeHead(200, headers);
   for (const c of chunks) { res.write(c); await new Promise((r) => setTimeout(r, 5)); }
@@ -118,6 +132,77 @@ test('a checked copy is kept, a refused one is not, and a copy under another pin
   PINNED[FILE] = old;
 });
 
+
+// ---------- downloads that end early ----------
+test('a download that keeps ending early still arrives whole, piece by piece, and is kept', async () => {
+  await quiet(); stored.clear();
+  serving = 'ranged'; cuts = 2;
+  Object.assign(integrity.PIECES, { bytes: 100000, waitMs: 1 });
+  const before = requests;
+  const got = Buffer.from(await (await fetch(`${base}/voice-assets/${FILE}`)).arrayBuffer());
+  assert.ok(got.equals(good), 'the file arrives whole');
+  assert.equal(requests - before, 5, 'three pieces, two of them asked for again');
+  await quiet();
+  assert.equal(stored.size, 1, 'the checked copy is kept');
+});
+
+test('a second start asks the server for nothing', async () => {
+  await quiet();
+  const before = requests;
+  const got = Buffer.from(await (await fetch(`${base}/voice-assets/${FILE}`)).arrayBuffer());
+  assert.ok(got.equals(good));
+  assert.equal(requests, before, 'read from the copy kept, no request');
+});
+
+test('a piece that never comes whole is given up on after a few tries, and nothing is kept', async () => {
+  await quiet(); stored.clear();
+  serving = 'ranged'; cuts = Infinity;
+  const before = requests;
+  const res = await fetch(`${base}/voice-assets/${FILE}`);
+  assert.equal(res.ok, false, 'no file is handed on');
+  assert.equal(requests - before, integrity.PIECES.tries);
+  await quiet();
+  assert.equal(stored.size, 0);
+  cuts = 0;
+});
+
+test('a later piece that never comes whole fails the read, and nothing is kept', async () => {
+  await quiet(); stored.clear();
+  serving = 'ranged'; cuts = 0;
+  const res = await fetch(`${base}/voice-assets/${FILE}`);
+  cuts = Infinity; // the first piece is in hand; the rest never come whole
+  await assert.rejects(res.arrayBuffer());
+  await quiet();
+  assert.equal(stored.size, 0);
+  cuts = 0;
+});
+
+// ---------- what is already here ----------
+const shelf = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)) }; };
+
+test('a start that worked is remembered by its settings, and only those', async () => {
+  const store = shelf();
+  globalThis.caches.has = async () => true;
+  const tiny = integrity.keptKey({ stt: 'tiny', gpu: false }, false);
+  assert.equal(await integrity.isKept(store, tiny), false, 'nothing yet');
+  integrity.noteKept(store, tiny);
+  integrity.noteKept(store, tiny);
+  assert.equal(await integrity.isKept(store, tiny), true);
+  assert.equal(await integrity.isKept(store, integrity.keptKey({ stt: 'tiny', gpu: false }, true)), false, 'the natural voice was not part of it');
+  assert.equal(await integrity.isKept(store, integrity.keptKey({ stt: 'base', gpu: false }, false)), false, 'another hearing model');
+  assert.equal(await integrity.isKept(store, integrity.keptKey({ stt: 'tiny', gpu: true }, false)), false, 'the GPU\'s larger files');
+});
+
+test('a browser whose stored files were cleared is not told they are there', async () => {
+  const store = shelf();
+  const key = integrity.keptKey({ stt: 'tiny', gpu: false }, false);
+  integrity.noteKept(store, key);
+  globalThis.caches.has = async () => false;
+  assert.equal(await integrity.isKept(store, key), false);
+  globalThis.caches.has = async () => { throw new Error('no'); };
+  assert.equal(await integrity.isKept(store, key), false);
+  assert.equal(await integrity.isKept({ getItem: () => 'not json', setItem() {} }, key), false);
+});
 // Connections first: one may still be busy (the last test refused a body
 // the server is still sending), and close() alone waits for it to end.
 test.after(() => { server.closeAllConnections(); server.close(); fs.rmSync(tmp, { recursive: true, force: true }); });

@@ -100,6 +100,54 @@ function oneAtATime(path, f) {
   });
 }
 
+// A file is asked for in pieces, each a range of it, one after another. A
+// long download through a proxy can end early and look finished (a 92 MB
+// model arrived as 67, 32 and 68 MB in three tries through one), and the
+// whole file would then be refused. A piece that comes short, or fails, is
+// asked for again, a few times, before anything is given up; the pieces are
+// then checked together as the one file, against its hash, as before. A
+// server that answers with the whole file instead (it does not do ranges)
+// is read as it always was.
+export const PIECES = { bytes: 4 << 20, tries: 4, waitMs: 400, timeoutMs: 120000 };
+
+// One piece. { bytes, type } when it came whole; { whole: Response } when the
+// server sent the entire file instead (only taken for the first piece);
+// { fail: Response } when it could not be had.
+async function piece(href, from, to, init) {
+  let last = null;
+  for (let n = 0; n < PIECES.tries; n++) {
+    if (n) await new Promise((r) => setTimeout(r, PIECES.waitMs * n));
+    const stop = new AbortController(), timer = setTimeout(() => stop.abort(), PIECES.timeoutMs);
+    try {
+      const res = await plainFetch(href, { method: 'GET', credentials: 'same-origin', cache: init.cache, headers: { range: `bytes=${from}-${to}` }, signal: stop.signal });
+      if (res.status === 200 && from === 0 && res.body) { clearTimeout(timer); return { whole: res }; } // its own reading is not timed
+      if (res.status === 404) return { fail: res };
+      last = res;
+      if (res.status === 206) {
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        if (bytes.length === to - from + 1) return { bytes, type: res.headers.get('content-type') };
+      } else if (res.body) res.body.cancel().catch(() => {});
+    } catch (_) {} finally { clearTimeout(timer); }
+  }
+  return { fail: last && !last.ok ? new Response(null, { status: last.status }) : new Response('voice asset could not be downloaded', { status: 502 }) };
+}
+
+// The file's bytes from its pieces: the first is in hand, the rest are asked
+// for as the reader wants them.
+function pieced(href, size, first, init) {
+  let at = first.length;
+  return new ReadableStream({
+    start(out) { out.enqueue(first); if (at >= size) out.close(); },
+    async pull(out) {
+      const got = await piece(href, at, Math.min(at + PIECES.bytes, size) - 1, init);
+      if (!got.bytes) { out.error(new TypeError('Failed to fetch')); return; }
+      at += got.bytes.length;
+      out.enqueue(got.bytes);
+      if (at >= size) out.close();
+    },
+  }, { highWaterMark: 0 });
+}
+
 async function fetchChecked(url, init = {}) {
   const path = assetPath(url);
   if (!PINNED[path]) return new Response('not a voice asset', { status: 404 });
@@ -111,14 +159,18 @@ async function fetchChecked(url, init = {}) {
     const cache = await openCache();
     const kept = cache && await cache.match(key).catch(() => null);
     if (kept) { release(); return kept; }
-    // The whole file, always: a range could not be checked against its hash.
-    // Not stopped by the caller's signal: the copy being kept still needs it.
-    const res = await plainFetch(href, { method: 'GET', credentials: 'same-origin', cache: init.cache });
-    if (!res.ok || !res.body) { release(); return res; }
+    // The whole file, always, in pieces: only all of it can be checked
+    // against its hash. Not stopped by the caller's signal: the copy being
+    // kept still needs it.
+    const size = PINNED[path][1];
+    const first = await piece(href, 0, Math.min(PIECES.bytes, size) - 1, init);
+    if (first.fail) { release(); return first.fail; }
+    const body = first.whole ? first.whole.body : pieced(href, size, first.bytes, init);
     // Only headers that say what the checked body is, never the server's
     // length or encoding (the body here is already decoded).
-    const headers = new Headers({ 'content-type': res.headers.get('content-type') || 'application/octet-stream', 'content-length': String(PINNED[path][1]) });
-    const checked = new Response(checkedBody(path, res.body), { status: 200, statusText: 'OK', headers });
+    const type = (first.whole ? first.whole.headers.get('content-type') : first.type) || 'application/octet-stream';
+    const headers = new Headers({ 'content-type': type, 'content-length': String(size) });
+    const checked = new Response(checkedBody(path, body), { status: 200, statusText: 'OK', headers });
     if (!cache) { release(); return checked; }
     cache.put(key, checked.clone()).catch(() => {}).finally(release);
     return checked;
@@ -262,4 +314,27 @@ export class Sha256 {
     }
     h[0] += a; h[1] += c1; h[2] += c2; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += k;
   }
+}
+
+// ---------- what is already here ----------
+// A start that worked has every file it used in the Cache above, so the same
+// start again downloads nothing. Which starts those were is remembered by
+// their settings (the hearing model, the GPU, which voice), so the panel can
+// say "stored on this device" rather than a download size. The browser is
+// asked to keep this origin's storage for good, so the models are not
+// cleared when the device runs short of space.
+const KEPT = 'reminal.voice.stored';
+export const keptKey = (s, natural) => `${s.stt}|${s.gpu ? 'gpu' : 'cpu'}|${natural ? 'natural' : 'own'}`;
+const keptList = (store) => { try { const l = JSON.parse(store.getItem(KEPT) || '[]'); return Array.isArray(l) ? l : []; } catch (_) { return []; } };
+export function noteKept(store, key) {
+  try { const l = keptList(store); if (!l.includes(key)) store.setItem(KEPT, JSON.stringify([...l, key])); } catch (_) {}
+}
+// Whether a start with these settings has everything stored: it worked here
+// before, and the Cache is still there (the browser clears both together,
+// but a person can clear one).
+export async function isKept(store, key) {
+  try { return keptList(store).includes(key) && !!self.caches && await caches.has(CHECKED_CACHE); } catch (_) { return false; }
+}
+export function keepForGood() {
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (_) {}
 }
