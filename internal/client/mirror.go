@@ -57,19 +57,19 @@ func serveMirror(stop <-chan struct{}) {
 	if err != nil {
 		return
 	}
-	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
-		return
-	}
-	_ = os.Remove(sock) // clear a stale socket left by a crash
-	ln, err := net.Listen("unix", sock)
+	// This user's alone (listenPrivate): it captures the screen and injects
+	// input. A stale socket left by a crash is replaced. Not root: its
+	// clients are the person's own sessions.
+	ln, err := listenPrivate(sock, false)
 	if err != nil {
+		if errors.Is(err, errNotPrivate) {
+			fmt.Fprintf(os.Stderr, "reminal daemon: the mirror socket could not be made private (%v), so it is not served\n", err)
+		}
 		return
 	}
-	_ = os.Chmod(sock, 0o600)
 	go func() {
 		<-stop
-		_ = ln.Close()
-		_ = os.Remove(sock)
+		_ = ln.Close() // and its name, if still its own
 	}()
 	for {
 		conn, err := ln.Accept()

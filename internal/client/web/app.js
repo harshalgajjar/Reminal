@@ -427,6 +427,22 @@
       info = cleanHostInfo(info);
       const first = !lastHostInfo;
       lastHostInfo = info;
+      // What this machine does with typed input, as its offer says it (and
+      // its tag): said here too, on the relay, so a page with no direct
+      // channel (?p2p=0) asks for acknowledgements as well, and its chip
+      // offers only what the machine says it did not type.
+      // But a host_info can be an old process's, read late: they come on a
+      // poll and are opened without waiting on one another. So it never says
+      // "the same process" nor that the process changed. While the page
+      // waits to learn which process is there (after agent_online), its tag
+      // may only say another is (termProcTag), as an ack's does. Otherwise it
+      // is taken only when no tag is known for this session yet, or it is
+      // the known one; another tag is for the offer, an ack or agent_online
+      // to say.
+      if (info.termLink || info.termAck) {
+        if (termProcWaiting()) termProcTag(info.termEpoch);
+        else if (termCaps.sid !== sessionId || !termCaps.epoch || info.termEpoch === termCaps.epoch) termCapsSeen(info);
+      }
       // The panel was opened before the host had told us anything; now that it
       // has, ask the one question the panel exists to answer.
       if (first && updateCheckWanted && document.getElementById('host').open) requestUpdateCheck();
@@ -6109,18 +6125,20 @@
     let wakeGate = null; // { id, agent, since }
     function wakeHolding() {
       if (!wakeGate) return false;
-      if (sessionId && sessionId !== wakeGate.id) endWakeGate(false); // left for another: what was typed was for this one
+      if (sessionId && sessionId !== wakeGate.id) endWakeGate(false, wakeGate.id); // left for another: what was typed was for the waking one, kept for it
       else if (!wakeGate.agent && agentLive && authed) endWakeGate(true); // a plain shell: once it is live
       return !!wakeGate;
     }
     const wakeSlow = () => !!wakeGate && Date.now() - wakeGate.since > WAKE_SLOW_MS;
     // endWakeGate ends the hold of a wake: what was held is sent (send), or
-    // dropped (it was for a session no longer shown).
-    function endWakeGate(send) {
+    // not: kept as undelivered for keepFor, the session it was typed for and
+    // no longer shown (keepHeldFor), else dropped (the person's word: Discard,
+    // or it asked something the keys would have answered, said there).
+    function endWakeGate(send, keepFor) {
       if (!wakeGate) return;
       wakeGate = null;
       hideSleepWakeScreen();
-      if (!send) { dropHeldInput(); return; }
+      if (!send) { if (keepFor) keepHeldFor(keepFor); else dropHeldInput(); return; }
       if (heldInput.length) heldSince = Date.now(); // held while it woke: not late
       updateHeldChip();
       flushHeldInput();
@@ -8194,14 +8212,13 @@
       const gen = ++connectGen;
       // Typed for the session being left — or held for one a switch was
       // under way to, when this connect is to another (back to the session
-      // still on the page, say): never sent where it was not typed for.
-      // Held while a switch to s itself was under way (it asked again), it
-      // was typed for s: kept.
+      // still on the page, say): never sent where it was not typed for, and
+      // never let go unsaid either: kept as undelivered for that session
+      // (keepHeldFor), there to send or discard on coming back. Held while a
+      // switch to s itself was under way (it asked again), it was typed for
+      // s: kept in the queue.
       if ((s !== sessionId && switchingTo !== s) || (switchingTo && switchingTo !== s)) {
-        if (switchingTo && switchingTo !== s && (heldInput.length || heldOverflow)) {
-          viewerNote('What you typed for ' + switchingTo + ' was not sent.');
-        }
-        dropHeldInput();
+        keepHeldFor(switchingTo && switchingTo !== s ? switchingTo : sessionId);
       }
       switchingTo = s !== sessionId ? s : '';
       term.focus();
@@ -9094,7 +9111,10 @@
       }
       authed = false;
       agentLive = false;
-      dropHeldInput(); // nothing typed now goes anywhere
+      // Nothing typed now goes anywhere: what is held was typed for this
+      // session, and is kept for it, said, there to send or discard on
+      // coming back (keepHeldFor).
+      keepHeldFor(sessionId);
       // Tear down any window panes — their streams are bound to the WS we
       // just closed. Guarded because userDisconnect can run before the window
       // module has initialised on very early failures.
@@ -9484,8 +9504,9 @@
     let connectGen = 0;
     function abandonSwitch() {
       if (!switchingTo) return;
+      const s = switchingTo;
       switchingTo = '';
-      dropHeldInput(); // typed for a session we are not joining
+      keepHeldFor(s); // typed for a session we are not joining: kept for it, never sent here
     }
     function inputLive() {
       return !!(!switchingTo && agentLive && authed && cryptoKey && ws && ws.readyState === WebSocket.OPEN) && !wakeHolding();
@@ -9506,6 +9527,23 @@
       heldInput = []; heldBytes = 0; heldSince = 0; heldOverflow = false;
       if (heldLateTimer) { clearTimeout(heldLateTimer); heldLateTimer = 0; }
       updateHeldChip();
+    }
+    // keepHeldFor takes what is held out of the queue without sending it:
+    // kept as undelivered for session sid, the one it was typed for (it waits
+    // there, with Send and Discard: typedLedger keeps each session's apart),
+    // and said, never let go unsaid. note: what to say (by default, that it
+    // was kept for sid).
+    function keepHeldFor(sid, note) {
+      const items = heldInput, at = heldSince, over = heldOverflow;
+      dropHeldInput();
+      if (!items.length) {
+        if (over) viewerNote('Some of what you typed while not connected was too much to hold and was not sent.');
+        return;
+      }
+      if (!sid) { viewerNote('What you typed while not connected was not sent.'); return; } // no session it was for
+      liveOrphans.push({ st: null, sid, pieces: [], unconf: items.map((it) => ({ n: 0, at, plain: u8ToBase64(new TextEncoder().encode(it.data)) })), at: Date.now(), state: 'undelivered' });
+      typedLedgerChanged();
+      viewerNote(note || ('What you typed for ' + sid + ' was not sent: it is kept there, to send or discard.'));
     }
     // What is held is shown, by its count: keys typed while the session
     // connects, or while its machine has not answered yet, waited for
@@ -9639,17 +9677,15 @@
       // then what was held, so they reach the machine in the order typed.
       if (inputLive() && liveOrphans.length) liveOrphansFlush();
       if (!inputLive() || (!heldInput.length && !heldOverflow)) return;
-      const items = heldInput, late = Date.now() - heldSince > INPUT_HOLD_MS, over = heldOverflow;
-      dropHeldInput();
       // Held too long: not sent by itself (what it was typed at may be gone),
       // and never let go unsaid either: kept as undelivered, for the person to
       // send or discard (typedLedger, the chip).
-      if (late) {
-        liveOrphans.push({ st: null, sid: sessionId, pieces: [], unconf: items.map((it) => ({ n: 0, at: heldSince, plain: u8ToBase64(new TextEncoder().encode(it.data)) })), at: Date.now(), state: 'undelivered' });
-        typedLedgerChanged();
-        viewerNote('What you typed while not connected waited too long and was not sent: send it or discard it.');
+      if (Date.now() - heldSince > INPUT_HOLD_MS) {
+        keepHeldFor(sessionId, 'What you typed while not connected waited too long and was not sent: send it or discard it.');
         return;
       }
+      const items = heldInput, over = heldOverflow;
+      dropHeldInput();
       if (over) viewerNote('Some of what you typed while not connected was too much to hold and was not sent.');
       dbg('live: sending ' + items.length + ' held keystroke(s)');
       for (const it of items) deliverInput(it.data, it.n);
@@ -13240,19 +13276,22 @@
     // held: typed while not connected (heldInput, its own chip); undelivered:
     // pieces a lost socket may have taken, that could not be sent again,
     // kept for Send/Discard (typedLedgerTake).
+    // This session's undelivered groups: another session's are kept for it,
+    // never counted, shown or sent here (a switch between sessions).
+    function undeliveredHere() { return liveOrphans.filter((g) => g.state === 'undelivered' && g.sid === sessionId); }
     function typedLedger() {
       const st = sealState;
       const b64text = (b) => { try { return new TextDecoder().decode(base64ToU8(b)); } catch (_) { return ''; } };
       const pieces = (st && st.termSent ? st.termSent : []).map((p) => ({ n: p.n, typedAt: p.at, text: b64text(p.plain), paths: { relay: 'sent', direct: rtcTerm ? 'sent' : '-' }, state: p.acked || (!st.acks && p.at < (st.inAt || 0)) ? 'confirmed' : 'sending', confirmedBy: p.acked ? 'ack' : 'echo' })); // stage 2: by ack where the machine acks
       const undelivered = [];
-      for (const g of liveOrphans) if (g.state === 'undelivered') for (const p of g.unconf) undelivered.push({ n: p.n, typedAt: p.at, text: b64text(p.plain), state: 'undelivered' });
+      for (const g of undeliveredHere()) for (const p of g.unconf) undelivered.push({ n: p.n, typedAt: p.at, text: b64text(p.plain), state: 'undelivered' });
       return { pieces, undelivered, held: heldInput.map((h) => ({ text: h.data })), epoch: st ? st.stream : 0 };
     }
     // The undelivered pieces, taken out of the ledger: Send types them as
     // new input, Discard lets them go.
     function typedLedgerTake() {
       const out = [];
-      for (const g of liveOrphans) if (g.state === 'undelivered') { for (const p of g.unconf) out.push(p.plain); g.state = 'taken'; }
+      for (const g of undeliveredHere()) { for (const p of g.unconf) out.push(p.plain); g.state = 'taken'; }
       liveOrphans = liveOrphans.filter((g) => g.state !== 'taken');
       typedLedgerChanged();
       let text = '';
@@ -13265,14 +13304,14 @@
     // Whether what typedLedger holds as undelivered has a Return in it.
     function undeliveredHasReturn() {
       try {
-        for (const g of liveOrphans) if (g.state === 'undelivered') for (const p of g.unconf) { try { if (/[\r\n]/.test(new TextDecoder().decode(base64ToU8(p.plain)))) return true; } catch (_) {} }
+        for (const g of undeliveredHere()) for (const p of g.unconf) { try { if (/[\r\n]/.test(new TextDecoder().decode(base64ToU8(p.plain)))) return true; } catch (_) {} }
       } catch (_) {}
       return false;
     }
     function undeliveredChars() {
       try {
         let n = 0;
-        for (const g of liveOrphans) if (g.state === 'undelivered') for (const p of g.unconf) { try { n += new TextDecoder().decode(base64ToU8(p.plain)).length; } catch (_) {} }
+        for (const g of undeliveredHere()) for (const p of g.unconf) { try { n += new TextDecoder().decode(base64ToU8(p.plain)).length; } catch (_) {} }
         return n;
       } catch (_) { return 0; }
     }
@@ -13363,7 +13402,7 @@
     // An ack {s, n, e}: input of stream s is typed up to n (its count's). The
     // current handshake's own stream acked (the machine answers the request at
     // once) proves this relay carries what is new to it: term_link included.
-    function onTermAck(s, n, e) {
+    function onTermAck(s, n, e, w) {
       s = Number(s); n = Number(n);
       if (!s || !(n >= 0)) return;
       termProcTag(e);
@@ -13399,12 +13438,31 @@
         if (g.pieces.length && g.pieces.every((p) => p.acked)) { g.state = 'resent'; changed = true; }
       }
       if (cur && cur.linkPending && cur.linkPending.draining) termLinkRelease(cur);
+      // The machine holds pieces past a gap and asks for what is missing
+      // (w, the piece wanted after n): this count's unacked pieces from there
+      // go again on the relay (it drops what it has typed).
+      if (Number(w) > n) termSendWanted(counts, Number(w));
       if (changed) typedLedgerChanged();
+    }
+    // termSendWanted sends again, on the relay, the unacked pieces of these
+    // counts from number w on: each on the stream it is numbered on (this
+    // socket's own, or an older stream's with ws.sendAs).
+    function termSendWanted(counts, w) {
+      if (!ws || ws.readyState !== WebSocket.OPEN || !sealState) return;
+      for (const st of counts) {
+        const again = (st.termSent || []).filter((p) => !p.acked && p.n >= w);
+        if (!again.length) continue;
+        const own = st === sealState || !!(st.countStreams && st.countStreams.has(sealState.stream));
+        for (const p of again) {
+          const m = JSON.stringify({ type: 'data', data: p.data, seq: p.n });
+          try { if (own) ws.send(m); else if (ws.sendAs) ws.sendAs(m, st); } catch (_) { return; }
+        }
+      }
     }
     async function onTermAckRelay(msg) {
       let o;
       try { o = JSON.parse(new TextDecoder().decode(await decrypt(cryptoKey, msg.data))); } catch (_) { return; }
-      if (o) onTermAck(o.s, o.n, o.e);
+      if (o) onTermAck(o.s, o.n, o.e, o.w);
     }
     function termOnHandshake(st) {
       if (!st || !st.stream) return;
@@ -13807,7 +13865,7 @@
             termInAt = Date.now();
             try {
               const o = JSON.parse(typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data));
-              if (o && o.ack) onTermAck(o.ack.s, o.ack.n, o.ack.e); // stage 2: an ack, not output
+              if (o && o.ack) onTermAck(o.ack.s, o.ack.n, o.ack.e, o.ack.w); // stage 2: an ack, not output
               else onTermData(o, ch);
             } catch (_) {}
           };

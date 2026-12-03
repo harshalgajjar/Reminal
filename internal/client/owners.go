@@ -459,8 +459,15 @@ func RemoveOwner(target string) (Owner, int, error) {
 	idx := m[0]
 	o := of.Owners[idx]
 	of.Owners = append(of.Owners[:idx], of.Owners[idx+1:]...)
-	if err := saveOwners(of); err != nil {
-		return Owner{}, 0, err
+	// The revision is raised before the list is written and again after
+	// (raiseAroundSave): every open session re-keys when it differs from
+	// when the session began (revision.go).
+	raiseErr, saveErr := raiseAroundSave(machineRevisionPath(), 0o644, func() error { return saveOwners(of) })
+	if saveErr != nil {
+		return Owner{}, 0, saveErr
+	}
+	if raiseErr != nil {
+		return Owner{}, 0, sudoHint(raiseErr, ownersDir())
 	}
 	return o, 1, nil
 }

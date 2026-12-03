@@ -533,7 +533,7 @@ var harnessLoginScreens = map[string][]loginRow{
 		// Remote Control's sign-in on this machine, expired or no longer
 		// trusted, by its code (after the session's name when it has one).
 		`(?:[^·:()"]{1,64}\()?(?:session_stale_relogin\)?:thesign-inonthismachinehasexpired|untrusted_device\)?:theservernolongeracceptsthismachine.?sdeviceproof)\.signinagainonthismachine,thenopenthesessionagain`,
-	), claudeNothingSent, claudeResumeSignIn, claudeGatewaySignIn),
+	), claudeNothingSent, claudeResumeSignIn, claudeGatewaySignIn, claudePasteAddressSignIn),
 }
 
 // opencodeGitLabKeyMissing is the same from OpenCode's GitLab provider, which
@@ -556,7 +556,12 @@ const piProviders = `amazon-bedrock|ant-ling|anthropic|openai|azure|openai-codex
 // came from ("The API key was loaded from the CURSOR_API_KEY environment
 // variable."), and it exits. A key that was passed and refused, not a login
 // missing: the key is what to change.
-const cursorKeyRefused = `(?:warning:)?theprovidedapikeyisinvalid`
+// It also turns away an expired trusted-issuer token given as the key (Cursor
+// CLI 2026.12.02): "⚠ This trusted issuer token has expired. Obtain a new
+// token from the issuer and try again.", and it exits 1. The key is what to
+// change, so it is read as a refused key too.
+const cursorKeyRefused = `(?:(?:warning:)?theprovidedapikeyisinvalid` +
+	`|(?:⚠)?thistrustedissuertokenhasexpired\.obtainanewtokenfromtheissuerandtryagain\.?)`
 
 // claudeProviderRefused is Claude Code 2.1.318–322 turned away by the
 // credential a cloud provider holds for it (Bedrock, Vertex, Foundry, a

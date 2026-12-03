@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -342,7 +343,35 @@ func checkConfigDir() (level, string) {
 	name := tmp.Name()
 	_ = tmp.Close()
 	_ = os.Remove(name)
+	if wide := wideFolderNote(dir); wide != "" {
+		return levelWarn, wide
+	}
 	return levelOK, fmt.Sprintf("%s writable", dir)
+}
+
+// wideFolderNote says, on Linux and macOS, when dir (~/.reminal, where this
+// user's local sockets and keys live) can be opened by other users of this
+// computer: reminal makes it private as it starts, and a folder it could not
+// change is left as it was. It also says when dir is a link reminal makes no
+// local sockets through (socketDir). Empty when it is private, or on Windows (whose
+// folders are governed by their access control).
+func wideFolderNote(dir string) string {
+	if runtime.GOOS == "windows" {
+		return ""
+	}
+	if li, err := os.Lstat(dir); err == nil && li.Mode()&os.ModeSymlink != 0 {
+		// A link to a folder of this user's alone, in a home only this user
+		// can write in, is used as it is (socketDir).
+		if _, err := socketDir(dir); err != nil {
+			return fmt.Sprintf("%s holds no local sockets: %v; `reminal list`, rename and attach will not reach new sessions until it is a folder only you can open", dir, err)
+		}
+		return ""
+	}
+	fi, err := os.Stat(dir)
+	if err != nil || fi.Mode().Perm()&0o077 == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s can be opened by other users of this computer (mode %o); only you should have access to it: chmod 700 %s", dir, fi.Mode().Perm(), dir)
 }
 
 // checkAtRestKey: the key everything saved is sealed with. Missing from its

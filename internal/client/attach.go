@@ -4,9 +4,8 @@
 package client
 
 import (
-	"net"
+	"errors"
 	"net/http"
-	"os"
 	"path/filepath"
 
 	"github.com/gorilla/websocket"
@@ -55,15 +54,18 @@ func (a *Agent) serveAttach(shellExit <-chan struct{}) {
 	if err != nil {
 		return
 	}
-	// A crashed prior run can leave a stale socket file that blocks the bind.
-	// Removing the path is safe: a live peer holds the inode, not the name, and
-	// the session registry (not this file) is the source of truth.
-	_ = os.Remove(path)
-	ln, err := net.Listen("unix", path)
+	// This user's alone (listenPrivate): it is the whole terminal, keys in
+	// and screen out. A stale socket a crashed prior run left is replaced (a
+	// live peer holds the inode, not the name, and the session registry, not
+	// this file, is the source of truth). Not root: its one client is
+	// `reminal attach`, run by the person.
+	ln, err := listenPrivate(path, false)
 	if err != nil {
+		if errors.Is(err, errNotPrivate) {
+			a.notify("  reminal: this session's attach socket could not be made private (%v), so it can't be attached to here\n", err)
+		}
 		return
 	}
-	_ = os.Chmod(path, 0o600)
 	// NB: binding this socket does NOT release the `reminal new` parent. It used
 	// to (so offline `reminal new` wouldn't hang), but that returned before the
 	// relay had registered the session — so opening the printed URL immediately
@@ -86,5 +88,5 @@ func (a *Agent) serveAttach(shellExit <-chan struct{}) {
 		_ = a.serveConn(conn, shellExit, true)
 	})
 	_ = (&http.Server{Handler: mux}).Serve(ln)
-	_ = os.Remove(path)
+	_ = ln.Close() // and its name, if still its own
 }

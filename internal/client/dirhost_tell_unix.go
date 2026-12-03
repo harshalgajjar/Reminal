@@ -26,17 +26,37 @@ const NudgeServiceDownExit = 3
 // With no such person (SUDO_USER unset, or root, or not a user here), nobody
 // is told and nothing is said about the service.
 func tellDirectoryHostsAsUser() (serviceDown bool) {
+	// Its one line (that it waits for the service) goes to this terminal.
+	code, err := RunAsPerson(15*time.Second, "daemon", "--nudge")
+	return err == nil && code == NudgeServiceDownExit
+}
+
+// ActingForAPerson reports whether this process runs as root on behalf of
+// the person who ran sudo: what is that person's (their session records,
+// their sockets) is then done by RunAsPerson, never by root.
+func ActingForAPerson() bool { return os.Geteuid() == 0 }
+
+// errNoPerson: root with no person to act for (SUDO_USER unset, or root, or
+// not a user here).
+var errNoPerson = errors.New("there is no person to act for (run it as yourself, or through sudo)")
+
+// RunAsPerson runs this reminal with args as the person who ran sudo
+// (SUDO_USER): their uid, gid, groups and home, an environment made from
+// nothing (asUserEnv), its output on this terminal, for up to timeout. It
+// returns the child's exit status; an error when it could not be run at all
+// (errNoPerson, or the program could not be started).
+func RunAsPerson(timeout time.Duration, args ...string) (int, error) {
 	u, err := targetUser()
 	if err != nil || u.HomeDir == "" {
-		return false
+		return 0, errNoPerson
 	}
 	uid, err := strconv.ParseUint(u.Uid, 10, 32)
 	if err != nil || uid == 0 {
-		return false
+		return 0, errNoPerson
 	}
 	gid, err := strconv.ParseUint(u.Gid, 10, 32)
 	if err != nil {
-		return false
+		return 0, errNoPerson
 	}
 	var groups []uint32
 	if ids, err := u.GroupIds(); err == nil {
@@ -48,19 +68,24 @@ func tellDirectoryHostsAsUser() (serviceDown bool) {
 	}
 	exe, err := os.Executable()
 	if err != nil {
-		return false
+		return 0, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, "daemon", "--nudge")
+	cmd := exec.CommandContext(ctx, exe, args...)
 	cmd.Dir = "/"
 	cmd.Env = asUserEnv(u.HomeDir, u.Username)
-	// Its one line (that it waits for the service) goes to this terminal.
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: groups}}
 	err = cmd.Run()
 	var ee *exec.ExitError
-	return errors.As(err, &ee) && ee.ExitCode() == NudgeServiceDownExit
+	if errors.As(err, &ee) {
+		return ee.ExitCode(), nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return 0, nil
 }
 
 // asUserEnv is the whole environment of the child run as the person, made

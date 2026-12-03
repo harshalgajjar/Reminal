@@ -175,6 +175,54 @@ func TestCopilotsSignInRowIsItsOwnOnly(t *testing.T) {
 	}
 }
 
+// Claude Code 2.1.335's sign-in that takes a pasted address (takesPastedAddress):
+// reminal reads the label it waits at, the help under it, the "don't paste"
+// note and the mismatch error as logged out — a session parked here needs the
+// person to sign in. Read at every width (a wrap landing at a sentence end must
+// not split the paragraph), and not from an agent's own words about signing in.
+func TestClaudePasteAddressSignInIsLoggedOut(t *testing.T) {
+	bare := func(text string, width int) string {
+		var rows []string
+		row := ""
+		for _, w := range strings.Fields(text) {
+			if len(row)+len(w) > width && row != "" {
+				rows = append(rows, strings.TrimRight(row, " "))
+				row = ""
+			}
+			row += w + " "
+		}
+		return strings.Join(append(rows, strings.TrimRight(row, " ")), "\n")
+	}
+	box := "\n" + strings.Repeat("─", 40) + "\n❯ \n" + strings.Repeat("─", 40) + "\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
+	labels := []string{
+		"If you end on a page that won't load, come back and paste its address. First, sign in at the URL below",
+		"If a page won't load after sign-in, paste its address here and nowhere else. Copy it only from your own browser.",
+		"That address doesn't match this sign-in. Sign in at the URL on this screen, then paste the whole address of the page that won't load.",
+		"Don't paste anything here. If your browser can't reach this computer, press Ctrl+C, start Claude Code, and run /login. Sign in again there, then paste the address of the page that won't load.",
+	}
+	for _, label := range labels {
+		for width := 40; width <= 200; width += 11 {
+			screen := bare(label, width) + box
+			if !harnessProblemIn(attentionProbeTail(screen, harnessRows), "claude") {
+				t.Errorf("%.24s… at %d cols: not read as logged out\n%s", label, width, screen)
+			}
+		}
+	}
+	// Not an agent's own words about signing in. The bare "First, sign in at
+	// the URL below" is an ordinary instruction (guiding someone to a Grafana
+	// login), so the lead must be required.
+	for why, said := range map[string]string{
+		"a bare sign-in-at-URL instruction": "First, sign in at the URL below, then open the Grafana dashboard.",
+		"a sentence that goes on":           "That address doesn't match this sign-in, which is odd, so I'll retry the deploy.",
+		"quoted":                            "● It printed \"That address doesn't match this sign-in. Sign in at the URL on this screen\" and stopped.",
+		"in an answer":                      "● If a page won't load after sign-in, paste its address here and nowhere else is the hint it shows.",
+	} {
+		if harnessProblemIn(attentionProbeTail(said+box, harnessRows), "claude") {
+			t.Errorf("%s: read as logged out", why)
+		}
+	}
+}
+
 // Copilot CLI asking to run a command (its approval, recorded) reads as
 // needing you from its screen alone, as at rest it reads as done and never
 // as logged out.
