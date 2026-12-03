@@ -125,6 +125,14 @@ jobs:
       - name: Output on the direct channel while the only viewer's socket is down
         if: always()
         run: SCRIPT=stage2.mjs CASES=l scripts/typing-stall-test/run.sh
+      - name: A machine back on the relay keeps its keys only as the same process
+        if: always()
+        run: SCRIPT=stage2.mjs CASES=m,o,p scripts/typing-stall-test/run.sh
+      - name: Another tab's acks in the wait never confirm the old process's keys
+        if: always()
+        # Alone: it proves something only when the two tabs' stream numbers meet, and the cases before it in
+        # one run move them (its line says both numbers).
+        run: SCRIPT=stage2.mjs CASES=n scripts/typing-stall-test/run.sh
 
   # Releases build one platform per job, so a break on a platform this machine
   # is not gets found at tag time, when the fix costs a re-tag. Compile them all

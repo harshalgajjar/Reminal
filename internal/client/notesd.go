@@ -410,6 +410,11 @@ func (d *notesDaemon) dispatch(req notesReq) notesResp {
 	switch req.Cmd {
 	case "ping":
 		return notesResp{OK: true}
+	case "dirhost":
+		// `reminal add owner` wrote an owner (TellDirectoryHosts): the
+		// daemon's directory host looks again now.
+		NudgeDirectoryHost()
+		return notesResp{OK: true}
 	case "get":
 		return notesResp{OK: true, Notes: d.snapshot()}
 	case "add":

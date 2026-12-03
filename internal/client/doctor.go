@@ -84,6 +84,7 @@ func allChecks(currentVersion string) []check {
 		{"Saved sessions", checkSavedSessions},
 		{"At-rest key", checkAtRestKey},
 		{"Owner key", checkOwnerKey},
+		{"Service", checkBackgroundService},
 		{"Window notes", checkWindowNotes},
 		{"Phone alerts", checkPhoneAlerts},
 	}
@@ -166,6 +167,22 @@ func checkOwnerKey() (level, string) {
 		return levelFail, "device_ed25519 and device_ed25519.sealed hold different keys; move the one you don't want aside, or `reminal own reset`"
 	}
 	return levelFail, "can't be opened; owner commands will fail. `reminal own reset` makes a new identity (re-enrol it on each machine)"
+}
+
+// checkBackgroundService says whether this machine's reminal service (the
+// always-on daemon) runs, meaning it answers (daemonAnswers). Installed but
+// not running is a warning: the machine's owners then see it offline
+// whenever no session is open here.
+func checkBackgroundService() (level, string) {
+	switch {
+	case os.Geteuid() == 0:
+		return levelOK, "not checked as root (run `reminal doctor` without sudo)"
+	case daemonAnswers():
+		return levelOK, "running"
+	case serviceInstalledHere():
+		return levelWarn, ServiceDownNote + "; start it with `reminal daemon --install`"
+	}
+	return levelOK, "not installed (`reminal add owner` installs it)"
 }
 
 // checkSavedSessions says where the key sealing saved sessions lives, and
