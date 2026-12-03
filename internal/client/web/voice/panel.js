@@ -1,9 +1,13 @@
 // The panel: everything shown in voice.html, and nothing else. The
 // conversation calls these; none of them decides anything.
 
+import { isPhone as phoneHere, naturalChosen } from './engine.js';
+import { keptKey, isKept } from './stored.js';
+
 export const $ = (id) => document.getElementById(id);
 
-const MOBILE = (navigator.userAgentData && navigator.userAgentData.mobile) || /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+// Read once, as the panel loads: a keyboard attached later counts from the next load.
+const MOBILE = phoneHere(navigator, (q) => !!self.matchMedia && matchMedia(q).matches);
 export const isPhone = MOBILE;
 
 // ---------- status ----------
@@ -60,8 +64,7 @@ export function settings() {
 // Whether Auto picks the natural voice here: a phone makes it at a fraction
 // of real time, so Auto uses the device's own voice there.
 export function naturalVoiceChosen() {
-  const s = settings();
-  return s.voice === 'kokoro' || (s.voice === 'auto' && !MOBILE);
+  return naturalChosen(settings().voice, MOBILE);
 }
 
 // What a first start downloads, in MB, from the mirror's manifest: the
@@ -69,10 +72,14 @@ export function naturalVoiceChosen() {
 // (4, plus its weights: 8-bit on the CPU, larger with the GPU), and the
 // natural voice (93) when it is used. Rounded to the nearest 10.
 const MB = { shared: 54, hearing: { base: [63, 154], tiny: [28, 76] }, natural: 93 };
-function sizeNote() {
+// Settings whose files are all stored here already say so instead.
+async function sizeNote() {
   const s = settings(), w = MB.hearing[s.stt.includes('base') ? 'base' : 'tiny'][s.gpu ? 1 : 0];
   const mb = Math.round((MB.shared + w + (naturalVoiceChosen() ? MB.natural : 0)) / 10) * 10;
-  loadingNote(`First start downloads about ${mb} MB (once; after that it starts in seconds).`);
+  const kept = await isKept(localStorage, keptKey(s, naturalVoiceChosen()));
+  const now = settings();
+  if (now.stt !== s.stt || now.gpu !== s.gpu || now.voice !== s.voice) return; // changed meanwhile
+  loadingNote(kept ? 'Voice is stored on this device: nothing to download.' : `First start downloads about ${mb} MB (once; after that it is stored on this device).`);
 }
 
 // The GPU by default on a computer that has one (hearing is several times

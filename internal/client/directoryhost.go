@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"reminal/internal/proc"
@@ -55,44 +56,78 @@ const (
 // true only for the standalone background-host daemon (see RunDaemon); false for
 // session-embedded hosts.
 func runDirectoryHost(stop <-chan struct{}, isDaemon bool, version string) {
+	w := &hostWait{isDaemon: isDaemon}
+	// downSince is when a session first found the machine's daemon not
+	// answering, on a machine that has one; zero while it answers.
+	var downSince time.Time
 	for {
 		if stopped(stop) {
 			return
 		}
-		if !isDaemon && DaemonServiceInstalled() {
-			if !daemonAlive() {
-				if exe, err := os.Executable(); err == nil {
-					respawnDaemonAfterUpgrade(exe)
+		nudge := dirHostNudged() // before the checks: a nudge during them is not lost
+		if !isDaemon {
+			// The daemon answers: it serves the machine, or is about to. A
+			// session never takes the channel from under it.
+			if daemonAnswers() {
+				downSince = time.Time{}
+				if w.sleep(stop, nudge, dirHostLockPoll) {
+					return
+				}
+				continue
+			}
+			// A machine that has a daemon (its service installed, or its pid
+			// alive: started by hand, or re-exec'ing) whose daemon does not
+			// answer. Windows starts it again from here (no service manager
+			// restarts it there). Once it has been quiet for dirHostDownGrace
+			// (a daemon starting or restarting is not taken for one that is
+			// down), a session serves the machine if it can take the lock:
+			// that is, when the daemon is not running. A daemon that is alive
+			// but not answering (stopped, or stuck) still holds the lock and
+			// its relay connection, so nothing takes over until it runs again
+			// or is ended; the CLI and doctor say "isn't running" for it from
+			// the same ping.
+			if serviceInstalledHere() || daemonAlive() {
+				if !daemonAlive() {
+					if exe, err := os.Executable(); err == nil {
+						respawnDaemonAfterUpgrade(exe)
+					}
+				}
+				if downSince.IsZero() {
+					downSince = time.Now()
+				}
+				if time.Since(downSince) < dirHostDownGrace {
+					if w.sleep(stop, nudge, dirHostLockPoll) {
+						return
+					}
+					continue
 				}
 			}
-			if sleepOrStop(stop, dirHostOwnerRecheck) {
-				return
-			}
-			continue
-		}
-		// A daemon runs here, no service manager behind it: it serves the
-		// machine, or is about to (re-exec'd in place, the same pid). A
-		// session never takes the channel from under it.
-		if !isDaemon && daemonRunning() {
-			if sleepOrStop(stop, dirHostLockPoll) {
-				return
-			}
-			continue
 		}
 		if of, err := loadOwners(); noOwners(of, err) {
-			if sleepOrStop(stop, dirHostOwnerRecheck) {
+			// Woken at once by `reminal add owner` (TellDirectoryHosts); the
+			// timed recheck is only the fallback.
+			if w.sleep(stop, nudge, dirHostOwnerRecheck) {
 				return
 			}
 			continue
 		}
 		lock, ok := tryLockDirHost()
 		if !ok {
-			if sleepOrStop(stop, dirHostLockPoll) {
+			if w.sleep(stop, nudge, dirHostLockPoll) {
 				return
 			}
 			continue
 		}
-		serveDirectoryLocked(stop, isDaemon, version)
+		// The hand-over order, in both directions (session to daemon, daemon
+		// to session): a host makes its channel to the relay only once it
+		// holds the machine's lock, and lets the lock go only once that
+		// channel is closed, so nothing more can be sent on it
+		// (serveDirectoryLocked). So two hosts are never on the channel at
+		// once, and an owner's query is answered by one of them or, in the
+		// gap between, by none: it times out and is asked again.
+		dirHostEvent(isDaemon, "locked")
+		serveDirectoryLocked(stop, w, version)
+		dirHostEvent(isDaemon, "unlocked")
 		unlockDirHost(lock)
 	}
 }
@@ -101,7 +136,8 @@ func runDirectoryHost(stop <-chan struct{}, isDaemon bool, version string) {
 // machineagent.go — for as long as this process should be the one serving it:
 // until stop closes, every owner is revoked, or (for a session-embedded host) a
 // daemon appears to take over. The Agent owns its relay reconnects and backoff.
-func serveDirectoryLocked(stop <-chan struct{}, isDaemon bool, version string) {
+func serveDirectoryLocked(stop <-chan struct{}, w *hostWait, version string) {
+	isDaemon := w.isDaemon
 	// Snapshot the owner set BEFORE minting the channel's key, and refuse to
 	// serve without a baseline. A revoked device can't do a NEW handshake
 	// (handleOwnerInit re-checks IsOwner), but one that already handshook keeps
@@ -124,18 +160,27 @@ func serveDirectoryLocked(stop <-chan struct{}, isDaemon bool, version string) {
 	}
 	inner := make(chan struct{})
 	done := make(chan struct{})
+	dirHostEvent(isDaemon, "open")
 	go func() {
 		defer close(done)
 		_ = agent.RunMachine(inner)
 	}()
-	defer func() { close(inner); <-done }()
+	// Closed before this returns, so before the caller lets the lock go:
+	// RunMachine returns only once its connection to the relay is closed
+	// (serveConn sends the close frame and closes it on stop, and a dial in
+	// flight is closed the same way when it lands), and nothing is sent on
+	// a closed connection after.
+	defer func() { close(inner); <-done; dirHostEvent(isDaemon, "closed") }()
 	for {
-		if sleepOrStop(stop, dirHostOwnerRecheck) {
+		nudge := dirHostNudged()
+		// Woken at once when the daemon starts (it nudges every session) or
+		// owners are added; the timed recheck is only the fallback.
+		if w.sleep(stop, nudge, dirHostOwnerRecheck) {
 			return
 		}
-		// A daemon here now (installed, or started by hand since): it serves
-		// the machine, this session no longer.
-		if !isDaemon && (DaemonServiceInstalled() || daemonRunning()) {
+		// The daemon answers here now (started, or back after being down):
+		// it serves the machine, this session no longer.
+		if !isDaemon && daemonAnswers() {
 			return
 		}
 		of, err := loadOwners()
@@ -549,3 +594,269 @@ func sleepOrStop(stop <-chan struct{}, d time.Duration) bool {
 		return false
 	}
 }
+
+// Tuning for a session serving the directory while the machine's daemon is
+// not answering, and for the word that wakes a host.
+const (
+	// dirHostAliveTimeout bounds one "are you there?" to the daemon (a ping
+	// on its notes socket). The daemon answers that from a goroutine of its
+	// own, so a second is plenty for one that is working.
+	dirHostAliveTimeout = time.Second
+	// dirHostDownGrace is how long the daemon must have failed to answer,
+	// on a machine that has one (its service installed, or its pid alive),
+	// before a session tries to serve the machine (it can once the daemon
+	// is not running and so does not hold the lock): a daemon starting,
+	// restarting or re-exec'ing for an upgrade is quiet for a moment, and a
+	// session must not take the channel during that.
+	dirHostDownGrace = 8 * time.Second
+	// dirHostNudgeGap is the least time between two checks a nudge
+	// causes: a flood of nudges costs at most one owners read each gap.
+	dirHostNudgeGap = time.Second
+	// dirHostServiceStartWait is how long `reminal add owner` gives the
+	// daemon it has just installed or started to answer, before saying the
+	// service isn't running.
+	dirHostServiceStartWait = 3 * time.Second
+	// dirHostAliveCache is how long one answer to "does the daemon answer?"
+	// is kept (daemonAnswers).
+	dirHostAliveCache = 1500 * time.Millisecond
+)
+
+// daemonAnswers reports whether this machine's daemon is running in the one
+// sense the directory host trusts: it answered a ping on its notes socket
+// within dirHostAliveTimeout. A pid file proves nothing here: a pid since
+// taken by another program has one too, and the CLI and doctor would call a
+// stuck daemon running. (A session still cannot serve over a daemon that is
+// alive but stuck: that one keeps the lock; see runDirectoryHost.) Every
+// daemon build answers "ping", so a session never takes the channel from an
+// older daemon either.
+//
+// The answer is kept for dirHostAliveCache, in this one place: every answer
+// a session's directory gives (ServiceNotRunning) and each standing-by
+// session's poll ask it, and a hung daemon makes each ask take the whole
+// timeout. Callers at the same moment wait for the one ask under way. A nudge
+// forgets it, so a host woken to look again asks afresh.
+func daemonAnswers() bool {
+	if f := daemonAnswersFor.Load(); f != nil {
+		return (*f)()
+	}
+	daemonAnswerMu.Lock()
+	defer daemonAnswerMu.Unlock()
+	if !daemonAnswerAt.IsZero() && time.Since(daemonAnswerAt) < dirHostAliveCache {
+		return daemonAnswerWas
+	}
+	daemonAnswerWas = pingDaemon()
+	daemonAnswerAt = time.Now()
+	return daemonAnswerWas
+}
+
+// pingDaemon asks the daemon once: a ping on its notes socket, answered
+// within dirHostAliveTimeout.
+func pingDaemon() bool {
+	if f := daemonPingFor.Load(); f != nil {
+		return (*f)()
+	}
+	r, err := notesRoundTripWithin(notesReq{Cmd: "ping"}, dirHostAliveTimeout)
+	return err == nil && r.OK
+}
+
+// forgetDaemonAnswer drops the kept answer: the next daemonAnswers asks.
+func forgetDaemonAnswer() {
+	daemonAnswerMu.Lock()
+	daemonAnswerAt = time.Time{}
+	daemonAnswerMu.Unlock()
+}
+
+var (
+	daemonAnswerMu  sync.Mutex
+	daemonAnswerAt  time.Time
+	daemonAnswerWas bool
+)
+
+// serviceInstalledHere is DaemonServiceInstalled.
+func serviceInstalledHere() bool {
+	if f := serviceInstalledFor.Load(); f != nil {
+		return (*f)()
+	}
+	return DaemonServiceInstalled()
+}
+
+// What a test says about this machine in place of asking it: atomic, as a
+// host a test stopped may still be answering a query.
+var (
+	daemonAnswersFor    atomic.Pointer[func() bool]
+	daemonPingFor       atomic.Pointer[func() bool]
+	serviceInstalledFor atomic.Pointer[func() bool]
+	dirHostEventFor     atomic.Pointer[func(host, event string)]
+)
+
+// dirHostEvent tells a test what a host did: "locked", "open" (its channel to
+// the relay about to be made), "closed" (that channel and every handler on it
+// done), "unlocked", "recheck" (a check a wake caused).
+func dirHostEvent(isDaemon bool, event string) {
+	if f := dirHostEventFor.Load(); f != nil {
+		host := "session"
+		if isDaemon {
+			host = "daemon"
+		}
+		(*f)(host, event)
+	}
+}
+
+// The nudge: a word, with no data, that this process's directory host should
+// look again now (owners were added; the daemon has started). Each wait takes
+// the current channel before it starts; a nudge closes it and puts a new one
+// in its place, so every host waiting in this process wakes, and a nudge that
+// comes while a host is busy is seen by its next wait. What it can cause is
+// only what the timed recheck does anyway, a re-read of owners.json and of
+// whether the daemon answers, and no more than once each dirHostNudgeGap.
+var (
+	dirHostNudgeMu sync.Mutex
+	dirHostNudgeCh = make(chan struct{})
+)
+
+// NudgeDirectoryHost wakes this process's directory host (control verb
+// "dirhost" in a session, {"cmd":"dirhost"} on the daemon's notes socket).
+func NudgeDirectoryHost() {
+	forgetDaemonAnswer() // looked at afresh, not from a kept answer
+	dirHostNudgeMu.Lock()
+	close(dirHostNudgeCh)
+	dirHostNudgeCh = make(chan struct{})
+	dirHostNudgeMu.Unlock()
+}
+
+func dirHostNudged() <-chan struct{} {
+	dirHostNudgeMu.Lock()
+	defer dirHostNudgeMu.Unlock()
+	return dirHostNudgeCh
+}
+
+// hostWait is one host's waiting: woken by stop, its timer, or a nudge, and
+// by nudges no more than once each dirHostNudgeGap.
+type hostWait struct {
+	isDaemon  bool
+	lastNudge time.Time
+}
+
+// sleep waits d, or until a nudge (taken before the host's checks: see
+// dirHostNudged); true when stop closed.
+func (w *hostWait) sleep(stop <-chan struct{}, nudge <-chan struct{}, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-stop:
+		return true
+	case <-t.C:
+		return false
+	case <-nudge:
+	}
+	// Coalesce: a nudge within the gap of the last one waits out the gap
+	// (every nudge in it is covered by the one check after).
+	if gap := dirHostNudgeGap - time.Since(w.lastNudge); gap > 0 {
+		g := time.NewTimer(gap)
+		defer g.Stop()
+		select {
+		case <-stop:
+			return true
+		case <-t.C:
+		case <-g.C:
+		}
+	}
+	w.lastNudge = time.Now()
+	dirHostEvent(w.isDaemon, "recheck")
+	return false
+}
+
+// TellDirectoryHosts tells this machine's directory hosts to look again now,
+// every running session of the person's and the daemon, and reports whether
+// the reminal service is installed but not answering once it has had
+// dirHostServiceStartWait to start. Run by `reminal add owner` once the owner
+// is written, so a machine's first owner sees it listed, named and online at
+// once rather than at the next minute's recheck. As root (sudo), the asking
+// is done by a child running as the person (SUDO_USER), never by root in
+// their home; with no such person, nobody is told (each host's own recheck
+// still finds the owner). Best-effort and short.
+//
+// waiting is called if it has to wait for the service (ServiceStillDown). As
+// root it is the child that waits, and says so itself on this terminal.
+func TellDirectoryHosts(waiting func()) (serviceDown bool) {
+	if os.Geteuid() == 0 {
+		return tellDirectoryHostsAsUser()
+	}
+	return TellDirectoryHostsHere(waiting)
+}
+
+// TellDirectoryHostsHere is TellDirectoryHosts in this process, as this user
+// (`reminal daemon --nudge`, which the sudo case runs as the person).
+func TellDirectoryHostsHere(waiting func()) (serviceDown bool) {
+	tellSessionsDirHost()
+	_, _ = notesRoundTripWithin(notesReq{Cmd: "dirhost"}, dirHostAliveTimeout)
+	return ServiceStillDown(dirHostServiceStartWait, waiting)
+}
+
+// tellSessionsDirHost nudges every running session's directory host, with
+// the bare control verb "dirhost".
+func tellSessionsDirHost() {
+	recs, err := session.ReadAllActive()
+	if err != nil {
+		return
+	}
+	for _, r := range recs {
+		if r.PID > 0 {
+			_, _ = sendControlToDeadline(r.PID, "dirhost", time.Second)
+		}
+	}
+}
+
+// tellSessionsWhenAnswering is the daemon's word to the sessions as it
+// starts, sent once its notes socket answers (so a session that wakes to it
+// finds the daemon answering, and hands the directory over).
+func tellSessionsWhenAnswering(stop <-chan struct{}) {
+	deadline := time.Now().Add(30 * time.Second)
+	for !daemonAnswers() {
+		if time.Now().After(deadline) || sleepOrStop(stop, 200*time.Millisecond) {
+			return
+		}
+	}
+	tellSessionsDirHost()
+}
+
+// ServiceDownNote is what this machine says, on the command line, when its
+// reminal service is installed but not running.
+const ServiceDownNote = "this machine's reminal service isn't running, so its owners see it offline whenever no reminal session is open here"
+
+// ServiceNotRunning reports whether this machine's reminal service is
+// installed but its daemon is not answering. As root it says false: root's
+// home is not where the person's daemon answers (`reminal daemon --nudge`
+// asks as the person).
+func ServiceNotRunning() bool {
+	if os.Geteuid() == 0 {
+		return false
+	}
+	return serviceInstalledHere() && !daemonAnswers()
+}
+
+// ServiceStillDown is ServiceNotRunning once the daemon has had up to d to
+// answer. waiting, if set, is called once if it has to wait, so the person is
+// told why the command pauses.
+func ServiceStillDown(d time.Duration, waiting func()) bool {
+	deadline := time.Now().Add(d)
+	told := false
+	for {
+		forgetDaemonAnswer() // each look asks the daemon, not a kept answer
+		if !ServiceNotRunning() {
+			return false
+		}
+		if !time.Now().Before(deadline) {
+			return true
+		}
+		if !told && waiting != nil {
+			told = true
+			waiting()
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
+// ServiceWaitNote is what `reminal add owner` says while it waits for the
+// reminal service it has just installed or started.
+const ServiceWaitNote = "Waiting up to 3 seconds for this machine's reminal service to start…"

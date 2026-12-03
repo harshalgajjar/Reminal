@@ -46,6 +46,12 @@ const pn = pend("N", neu);
 resp(neu, { req_id: "N", status: 200, headers: {}, body: piece, more: true });
 const n = await pn;
 
+// E, on the old socket too: all of it in (its last chunk has come), none of it read yet.
+const pe = pend("E", old);
+resp(old, { req_id: "E", status: 200, headers: {}, body: piece, more: true });
+const e = await pe;
+resp(old, { req_id: "E", body: piece, more: true });
+resp(old, { req_id: "E", body: piece, more: false });
 // The visitor of S reads what came; then the old socket drops, with the new one already in.
 const rs = s.body.getReader();
 await rs.read(); await rs.read();
@@ -58,6 +64,10 @@ await Promise.race([sDone, new Promise((r) => setTimeout(r, 2000))]);
 const w = await Promise.race([pw, new Promise((r) => setTimeout(() => r(null), 2000))]);
 out.push("old stream fails " + /tunnel disconnected/.test(sErr) + " at once " + (Date.now() - t0 < 1000));
 out.push("old head " + (w && w.status) + " gone " + (!room.pendingTunnelReqs.has("S") && !room.pendingTunnelReqs.has("W")));
+// E needed the old socket no more: its visitor still reads all of it.
+{ const re = e.body.getReader(); let eBytes = 0, eErr = "";
+  try { for (;;) { const { done, value } = await re.read(); if (done) break; eBytes += value.byteLength; } } catch (x) { eErr = String(x.message); }
+  out.push("ended stream whole " + (eBytes === 3 * CH && eErr === "")); }
 
 // N goes on: a chunk on its own socket is taken; one for it on the old socket is not.
 resp(old, { req_id: "N", body: piece, more: true });
@@ -74,6 +84,7 @@ process.exit(0);
 	for _, want := range []string{
 		"old stream fails true at once true",
 		"old head 502 gone true",
+		"ended stream whole true",
 		"new goes on true stray ignored true",
 		"acks S on new 0 N on new true N on old 0",
 	} {

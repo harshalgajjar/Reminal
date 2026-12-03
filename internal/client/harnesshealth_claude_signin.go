@@ -27,6 +27,30 @@ var claudeNothingSent = loginParagraphs("●⎿", "nothingwassent:",
 	"nothingwassent:thissessionhasheldaconversationfromanorganizationwhosepolicydisablesusingitoutsidethatorganization\\.togoon,youcansignintothatorganizationwithnoapikeyortokensetinitsplace,orrestartclaudecode",
 )
 
+// Claude Code 2.1.335's notices that a session cannot go on until the person
+// signs in again: "Not logged in, so this conversation can't be resumed. Log
+// in to the organization it's from with claude auth login or /login …" (and,
+// if the login is there but unreadable, unlock the keychain), and "To
+// continue, exit, then sign in again … rerun … with --resume". Each is its
+// own lead phrase, a clause of its own, then the sign-in how-to; the middle
+// (which organization, the keychain remedy, the folder) is left general and
+// the notice pinned by its lead, its how-to and its own last words — so a
+// reword of the middle still reads, while an agent quoting "can't be resumed"
+// and carrying on in a sentence of its own does not (the paragraph is matched
+// whole, to its end).
+const (
+	claudeResumeNotLogged  = `notloggedin,sothisconversationcan.?tberesumed\.loginto[^·]{0,60}?(?:claudeauthlogin|/login)[^·]{0,220}?,thentryagain`
+	claudeResumeToContinue = `tocontinue,exit,thensigninagain[^·]{0,220}?--resumeandnoprompt`
+)
+
+// claudeResumeSignIn reads those notices in a turn, where Claude Code draws
+// them under its notice mark. Printed above the shell as it exits, they have
+// no mark: read there too, as claudeExitNotices.
+var claudeResumeSignIn = loginAll(
+	loginParagraphs("●⎿", "notloggedin", claudeResumeNotLogged),
+	loginParagraphs("●⎿", "tocontinue", claudeResumeToContinue),
+)
+
 // claudeExitNotices are what Claude Code 2.1.333 prints as it exits for a
 // sign-in to make again: its organization's settings not loaded because the
 // sign-in was refused, so the session did not start; a gateway (named by
@@ -47,6 +71,10 @@ var claudeExitNotices = loginAll(
 	loginParagraphs("", "thisconversationisfrom",
 		"thisconversationisfromanorganizationwhosepolicydisablesusingitoutsidethatorganization\\.toresumeit,youcansignintothatorganizationwithnoapikeyortokensetinitsplace,orstartanewconversation",
 	),
+	// 2.1.335's resume / unreadable-login notices, printed as a failed
+	// resume exits (claudeResumeSignIn reads them in a turn).
+	loginParagraphs("", "notloggedin", claudeResumeNotLogged),
+	loginParagraphs("", "tocontinue", claudeResumeToContinue),
 )
 
 // exitNoticeAt reports whether row i starts one of rs, a CLI's last words

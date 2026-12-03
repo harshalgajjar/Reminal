@@ -937,7 +937,9 @@ export class SessionRoom {
   // PendingTunnelReq.tunnel).
   private failTunnelReqsOf(tunnel: WebSocket) {
     for (const [reqID, entry] of [...this.pendingTunnelReqs]) {
-      if (entry.tunnel !== tunnel) continue;
+      // One whose last chunk is in (stream.ended) needs the tunnel no more:
+      // the visitor reads the rest from the room, so it is left whole.
+      if (entry.tunnel !== tunnel || entry.stream?.ended) continue;
       clearTimeout(entry.timeout);
       if (entry.stream) {
         this.failTunnelStream(reqID, entry, "reminal: tunnel disconnected");

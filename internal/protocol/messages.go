@@ -690,6 +690,11 @@ type DirResponse struct {
 	// for a silence. Derived from what the agent actually accepts, so it can
 	// never claim something it would not answer.
 	Caps []string `json:"caps,omitempty"`
+	// ServiceDown: this machine's reminal service is installed but not
+	// running, so a session answers for it now and the machine shows offline
+	// once no session is open. Set only by a session serving the channel in
+	// its place; omitted by the daemon and by older builds.
+	ServiceDown bool `json:"service_down,omitempty"`
 	// ReqID is the req_id of the query this reply answers, and Tagged says
 	// this build puts it there — set on every reply, a plain listing's too.
 	// Every owner on the channel hears every reply, so a caller that asked

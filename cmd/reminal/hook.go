@@ -237,6 +237,22 @@ func readCappedStdin() []byte {
 // amber after a minute, while still not downgrading a real "needs you" that the
 // user simply hasn't answered yet.
 func classifyNotify(payload []byte, id string) string {
+	// A payload that says its kind is read by it (Claude Code's
+	// notification_type). "idle_prompt" is "finished responding about 60
+	// seconds ago": a turn left at "working" by an interrupt (no Stop fires
+	// for one) is at rest. One already at "needs you" keeps it: a question
+	// may still be on screen, and only the screen can tell it was dismissed
+	// (the attention probe's empty-input-box rule does). A permission prompt
+	// or a dialog asking for input needs you.
+	switch notifyType(payload) {
+	case "idle_prompt":
+		if cur := session.ReadHookState(id); cur != nil && cur.State == "input" {
+			return "input"
+		}
+		return "done"
+	case "permission_prompt", "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input":
+		return "input"
+	}
 	low := strings.ToLower(notifyMessage(payload))
 	for _, cue := range []string{"permission", "approve", "approval"} {
 		if strings.Contains(low, cue) {
@@ -260,6 +276,19 @@ func notifyMessage(payload []byte) string {
 		return v.Message
 	}
 	return string(payload)
+}
+
+// notifyType is the kind a notification payload says it is
+// ("notification_type"), or "" for one that says none (an older build, or
+// another harness).
+func notifyType(payload []byte) string {
+	var v struct {
+		Type string `json:"notification_type"`
+	}
+	if json.Unmarshal(payload, &v) != nil {
+		return ""
+	}
+	return v.Type
 }
 
 // convFromPayload is the conversation id in a harness's hook payload, under
