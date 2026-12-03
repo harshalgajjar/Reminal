@@ -35,6 +35,22 @@ export function noteKept(store, key) {
 export async function isKept(store, key) {
   try { return keptList(store).includes(key) && !!self.caches && await caches.has(CHECKED_CACHE); } catch (_) { return false; }
 }
+// A worker's answer to whether every file it fetched has its copy stored,
+// which comes a little after it is ready (integrity.js: storedMessage). No
+// answer within waitMs of expect() (the worker failed or was ended) counts
+// as no: nothing is remembered as stored on a guess.
+export function storedAnswer(waitMs) {
+  let settle, timer = 0;
+  const answer = new Promise((r) => { settle = r; });
+  return {
+    answer,
+    expect() { timer = setTimeout(() => settle(false), waitMs); },
+    tell(ok) { clearTimeout(timer); settle(ok !== false); },
+  };
+}
+// Whether every worker asked said yes.
+export const allSaidStored = (answers) => Promise.all(answers).then((all) => all.every(Boolean));
+
 // Asked once a start has stored its files (there is something to keep),
 // and only while the browser has not already said yes. Firefox asks the
 // person, so there it is asked once and the fact remembered; a browser that
