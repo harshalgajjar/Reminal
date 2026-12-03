@@ -191,6 +191,10 @@ const claudeCreditRequired = `claudestoppedherebecause` + creditModel + `nowrequ
 const limitCommand = `(?:[·.](?:run)?/usage-credits(?:tokeepusing` + claudeModel +
 	`|toaskyouradminfor(?:more|ahigherlimit)|torequestmoreusagefromyouradmin|torequestthisfromyouradmin` +
 	`|toadjust|toraisethecap|tomanageyourlimitandkeepusing` + claudeModel + `|toturnonextrausageforyourorg` +
+	// Claude Code 2.1.335: the command stands on its own more ("· /usage-credits
+	// to buy more", "to raise it", "to turn them on", "to adjust your monthly
+	// spend limit"), without "and keep using Claude" after it.
+	`|tobuymore|toturnthemon|toraiseit|toadjustyourmonthlyspendlimit` +
 	`|tocontinueorswitchmodelswith/model|toraiseitandkeepusing` + claudeModel + `(?:orswitchmodelstocontinuethischat)?)?)?`
 
 // claudeEnd is what may follow a Claude Code notice's words on its row:
@@ -317,8 +321,15 @@ var harnessLimitNotices = map[string][]limitNotice{
 		// continuing on Opus …", which goes on now, on another model).
 		onGlyph("⎿", asLast(wholeNotices(
 			// Claude Code 2.1.333 may go on to say who can add them, then
-			// where (claudeAddCredits).
-			`outofusagecredits(?:·whoevermanagesbillingcanaddcredits`+claudeAddCredits+`)?`,
+			// where (claudeAddCredits). 2.1.335 names Claude Code in it and
+			// may point at the billing team instead.
+			`outofusagecredits(?:forclaudecode)?(?:·(?:whoevermanagesbillingcanaddcredits|askyourbillingteamtoaddcredits)`+claudeAddCredits+`)?`,
+			// Claude Code 2.1.335: usage credits turned off for an account,
+			// and its credit cap reached for the period. The command that may
+			// follow the first is limitCommand's ("· /usage-credits to turn
+			// them on").
+			`usagecreditsareoff`,
+			`yourorganization.?susagecreditcapisreachedforthisperiod(?:\.contactyouradmintoraiseit)?`,
 			// (2.1.330 words the going on "set to continue automatically",
 			// with no "esc to cancel" after it.)
 			`usagelimitreached(?:again)?(?:·continuingautomatically(?:at`+limitWhen+`|in`+limitWait+`)?·esctocancel|·settocontinueautomatically(?:at`+limitWhen+`|in`+limitWait+`)?)?`,

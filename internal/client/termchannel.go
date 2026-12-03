@@ -34,6 +34,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log"
+	"sort"
 	"sync"
 	"time"
 
@@ -83,7 +85,45 @@ type termOrder struct {
 	// longest unused when there is no room (take).
 	used map[uint32]uint64
 	tick uint64
+	// held is, by count, the relay copies that came past a gap (place): kept
+	// by number until the pieces before them are typed (nextHeld), or for at
+	// most termHoldMax (releaseHeld).
+	held map[uint32]map[uint64]heldIn
+	// holdGen is, by count, which hold this is: a release armed for an
+	// earlier one (its gap since filled) leaves a later one alone.
+	holdGen map[uint32]uint64
 }
+
+// termPlace is what to do with a piece of input: drop it (its other copy is
+// typed, or the channel's copy waits for the relay's), type it now, or hold
+// it until the pieces before it are typed.
+type termPlace int
+
+const (
+	termDrop termPlace = iota
+	termType
+	termHeld
+)
+
+// heldIn is a relay copy held past a gap: its number, the stream it came
+// on, its bytes as sent, and the path its ack goes back on.
+type heldIn struct {
+	n      uint64
+	stream uint32
+	enc    string
+	from   termAckPath
+}
+
+// termHoldMax is how long pieces are held past a gap that does not fill: then
+// they are typed in order, the gap gone over (releaseHeld). The viewer is
+// asked for the missing piece at once (askTermGap), and keeps every piece
+// until it is acked, so a gap fills as soon as a path brings it: the old
+// socket when it thaws, or the copy sent again on the new one. Long enough
+// to outlast a socket that freezes for seconds: released early, the late
+// piece would be dropped as typed. termHeldMax bounds how many one count holds.
+var termHoldMax = 30 * time.Second
+
+const termHeldMax = 512
 
 // count is the stream whose count stream's input is numbered on.
 func (o *termOrder) count(stream uint32) uint32 {
@@ -124,11 +164,27 @@ func (o *termOrder) link(stream, from uint32) bool {
 }
 
 // take reports whether input n of stream is to be typed now, and counts it
-// if so. Each number is typed once, in order: one already typed is the other
-// path's copy. One ahead of the next can only be the relay's (both paths
-// keep their order, and the relay's copy is never left out): on the channel
-// it is left for the relay to bring, on the relay it is typed.
+// if so (place); one to hold is held, with no bytes (the tests' form).
 func (o *termOrder) take(stream uint32, n uint64, direct bool) bool {
+	p := o.place(stream, n, direct)
+	if p == termHeld {
+		o.keep(o.count(stream), heldIn{n: n, stream: stream})
+	}
+	return p == termType
+}
+
+// place says what to do with input n of stream, and counts it if it is to
+// be typed now. Each number is typed once, in order: one already typed is
+// the other path's copy. One ahead of the next on the channel is left for
+// the relay to bring (both paths keep their order, and the relay's copy is
+// never left out). One ahead of the next on the relay, on a count already
+// typed on, is held: two relay sockets can feed one count (a reconnect's new
+// stream linked to the old), and the new socket's piece can come before the
+// old one's last. Typed ahead, it would have that late piece dropped as
+// typed. A count's first piece may begin anywhere (a count forgotten for
+// room, or a stream not linked that goes on with an old count's numbers): it
+// is typed.
+func (o *termOrder) place(stream uint32, n uint64, direct bool) termPlace {
 	if o.last == nil {
 		o.last = map[uint32]uint64{}
 	}
@@ -143,7 +199,10 @@ func (o *termOrder) take(stream uint32, n uint64, direct bool) bool {
 		o.used[stream] = o.tick
 	}
 	if n <= last || (direct && n != last+1) {
-		return false
+		return termDrop
+	}
+	if known && n > last+1 {
+		return termHeld
 	}
 	if !known && len(o.last) >= termStreamsKept {
 		// No room: the count longest unused is forgotten, with the links to
@@ -157,7 +216,61 @@ func (o *termOrder) take(stream uint32, n uint64, direct bool) bool {
 	o.tick++
 	o.last[stream] = n
 	o.used[stream] = o.tick
-	return true
+	return termType
+}
+
+// keep holds p on count, and reports whether it was not held already and
+// how many count holds now.
+func (o *termOrder) keep(count uint32, p heldIn) (fresh bool, held int) {
+	if o.held == nil {
+		o.held = map[uint32]map[uint64]heldIn{}
+	}
+	h := o.held[count]
+	if h == nil {
+		h = map[uint64]heldIn{}
+		o.held[count] = h
+	}
+	_, had := h[p.n]
+	h[p.n] = p
+	return !had, len(h)
+}
+
+// nextHeld hands back count's held piece that is next now, out of the hold
+// and counted as typed; false when the next is not held.
+func (o *termOrder) nextHeld(count uint32) (heldIn, bool) {
+	h := o.held[count]
+	p, ok := h[o.last[count]+1]
+	if !ok {
+		return heldIn{}, false
+	}
+	delete(h, p.n)
+	if len(h) == 0 {
+		delete(o.held, count)
+	}
+	o.last[count] = p.n
+	o.tick++
+	o.used[count] = o.tick
+	return p, true
+}
+
+// releaseHeld hands back every piece count holds past what is typed, in
+// order, all counted as typed: the gap before them never filled.
+func (o *termOrder) releaseHeld(count uint32) []heldIn {
+	h := o.held[count]
+	delete(o.held, count)
+	var out []heldIn
+	for _, p := range h {
+		if p.n > o.last[count] {
+			out = append(out, p)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].n < out[j].n })
+	if len(out) > 0 {
+		o.last[count] = out[len(out)-1].n
+		o.tick++
+		o.used[count] = o.tick
+	}
+	return out
 }
 
 // forgetOldest forgets the count longest unused, and the streams linked to it.
@@ -170,6 +283,8 @@ func (o *termOrder) forgetOldest() {
 		}
 	}
 	delete(o.last, oldest)
+	delete(o.held, oldest)
+	delete(o.holdGen, oldest)
 	delete(o.used, oldest)
 	for s, r := range o.root {
 		if r == oldest {
@@ -256,14 +371,29 @@ func (a *Agent) typeTermInput(stream uint32, n uint64, enc string, from termAckP
 	defer a.termIn.mu.Unlock()
 	count := a.termIn.count(stream)
 	before, had := a.termIn.last[count]
-	typed := a.termIn.take(stream, n, from.peer != nil)
-	// Every copy that got this far is acknowledged on the path it came on,
-	// typed or not (a copy already typed, or one the channel brought ahead
-	// of the relay): the ack says how far this count is typed, so the
-	// viewer knows what is confirmed and sends again only the rest. One
-	// typed is acknowledged only once it is in the terminal.
-	if !typed {
+	switch a.termIn.place(stream, n, from.peer != nil) {
+	case termDrop:
+		// Every copy that got this far is acknowledged on the path it came
+		// on, typed or not (a copy already typed, or one the channel brought
+		// ahead of the relay): the ack says how far this count is typed, so
+		// the viewer knows what is confirmed and sends again only the rest.
+		// One typed is acknowledged only once it is in the terminal.
 		a.noteTermAck(from, stream)
+		return nil
+	case termHeld:
+		// Past a gap: held, never typed ahead of it. The viewer is asked for
+		// what is missing at once; what fills the gap types this after it
+		// (typeHeldNext). Should the gap never fill, it is typed after
+		// termHoldMax all the same (releaseTermHeld).
+		fresh, held := a.termIn.keep(count, heldIn{n: n, stream: stream, enc: enc, from: from})
+		if held > termHeldMax {
+			a.typeTermPieces(count, a.termIn.releaseHeld(count))
+			return nil
+		}
+		if fresh && held == 1 {
+			a.askTermGap(from, stream, before)
+			a.armTermRelease(count)
+		}
 		return nil
 	}
 	// This stream has typed on a count: it is never linked to another.
@@ -280,7 +410,123 @@ func (a *Agent) typeTermInput(stream uint32, n uint64, enc string, from termAckP
 		return err
 	}
 	a.noteTermAck(from, stream)
+	a.typeHeldNext(count)
 	return nil
+}
+
+// typeHeldNext types count's held pieces that are next now, in order: the
+// gap before them is filled. Called with termIn.mu held.
+func (a *Agent) typeHeldNext(count uint32) {
+	for {
+		p, ok := a.termIn.nextHeld(count)
+		if !ok {
+			return
+		}
+		if !a.typeTermPiece(p) {
+			// Not in the terminal: back in the hold, uncounted, for the
+			// viewer's copy again or a release armed anew.
+			a.termIn.last[count] = p.n - 1
+			a.termIn.keep(count, p)
+			a.armTermRelease(count)
+			return
+		}
+	}
+}
+
+// armTermRelease starts a new hold on count, with its own release after
+// termHoldMax (holdGen: one armed for an earlier hold leaves it alone).
+// termIn.mu held.
+func (a *Agent) armTermRelease(count uint32) {
+	if a.termIn.holdGen == nil {
+		a.termIn.holdGen = map[uint32]uint64{}
+	}
+	a.termIn.holdGen[count]++
+	gen := a.termIn.holdGen[count]
+	time.AfterFunc(termHoldMax, func() { a.releaseTermHeld(count, gen) })
+}
+
+// releaseTermHeld types what count holds past a gap that did not fill in
+// termHoldMax, in order, the gap gone over: a viewer that cannot send the
+// missing piece again must not have every key after it held for good.
+func (a *Agent) releaseTermHeld(count uint32, gen uint64) {
+	a.termIn.mu.Lock()
+	defer a.termIn.mu.Unlock()
+	if a.termIn.holdGen[count] != gen {
+		return // that hold is over; this is a later one, with its own release
+	}
+	if ps := a.termIn.releaseHeld(count); len(ps) > 0 {
+		log.Printf("typed %d piece(s) of input past a gap that did not fill (from %d)", len(ps), ps[0].n)
+		a.typeTermPieces(count, ps)
+	}
+}
+
+// typeTermPieces types pieces already counted, in order. At the first that
+// cannot be typed (the session asleep, or the terminal refusing a write),
+// it and the rest go back in the hold, uncounted from it, with a release
+// armed anew: counted but never typed, the next ack would confirm them to
+// the viewer, and they would leave its chip unsaid. termIn.mu held.
+func (a *Agent) typeTermPieces(count uint32, ps []heldIn) {
+	for i, p := range ps {
+		if a.typeTermPiece(p) {
+			continue
+		}
+		a.termIn.last[count] = p.n - 1
+		for _, q := range ps[i:] {
+			a.termIn.keep(count, q)
+		}
+		a.armTermRelease(count)
+		return
+	}
+}
+
+// typeTermPiece types one held piece and owes its ack; false when it could
+// not be typed. termIn.mu held.
+func (a *Agent) typeTermPiece(p heldIn) bool {
+	if a.asleep() {
+		return false
+	}
+	data, err := a.box.Decrypt(p.enc)
+	if err != nil {
+		return true // nothing to type: counted, as a copy that cannot be read
+	}
+	a.markStreamTyped(p.stream)
+	a.noteInput(data)
+	if _, err := a.typeIn(data); err != nil {
+		return false
+	}
+	a.noteTermAck(p.from, p.stream)
+	return true
+}
+
+// askTermGap asks the viewer, on the path a held copy came on, for what is
+// missing before it: an ack saying how far the count is typed (n) and that
+// the piece after it is wanted (w). A viewer that knows w sends its unacked
+// pieces from there again; one from before w takes it as an ack, and the
+// hold is released after termHoldMax. Only to a viewer that takes acks.
+// termIn.mu held.
+func (a *Agent) askTermGap(from termAckPath, stream uint32, n uint64) {
+	if from.peer != nil {
+		if !from.peer.termAck {
+			return
+		}
+	} else if from.conn == nil || !a.streamWantsAcks(stream) {
+		return
+	}
+	raw, err := json.Marshal(termAckMsg{Stream: stream, N: n, Epoch: termEpoch, Want: n + 1})
+	if err != nil {
+		return
+	}
+	if p := from.peer; p != nil {
+		if p.term != nil && p.term.ReadyState() == webrtc.DataChannelStateOpen {
+			_ = p.term.SendText(`{"ack":` + string(raw) + `}`)
+		}
+		return
+	}
+	if enc, err := a.box.Encrypt(raw); err == nil {
+		// Written outside termIn.mu: a slow relay socket's write must not hold
+		// up the typing of input from every other path.
+		go func() { _ = a.writeMsg(from.conn, protocol.Message{Type: protocol.TypeTermAck, Data: enc}) }()
+	}
 }
 
 // onRTCTerm takes one message off a peer's term channel: input, from a
@@ -350,6 +596,9 @@ type termAckMsg struct {
 	Stream uint32 `json:"s"`
 	N      uint64 `json:"n"`
 	Epoch  string `json:"e"`
+	// Want, on an ack that asks for what is missing (askTermGap): the
+	// number of the piece wanted, after n. Zero on a plain ack.
+	Want uint64 `json:"w,omitempty"`
 }
 
 // wantTermAcks takes a viewer's TypeTermAck on the relay: its stream (the

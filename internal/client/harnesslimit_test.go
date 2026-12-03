@@ -162,6 +162,16 @@ var limitScreens = []struct {
 	{"claude", "  ⎿  Your organization is out of usage credits · Ask your billing team to add credits:\n     https://platform.claude.com/settings/billing/3f6c1a2e-8b47-4d09-a5e1-\n     7c2d9b0f4e61?action=add_credits\n\n❯ ", time.Time{}},
 	{"claude", "  ⎿  Your organization is out of usage credits · Ask your billing\n     team to add credits: https://platform.claude.com/settings/billing/3f6c1a2e-8b47-4d09-a5e1-7c2d9b0f4e61?action=add_credits\n\n❯ ", time.Time{}},
 	{"claude", "  ⎿  Out of usage credits · Whoever manages billing can add credits:\n\n❯ ", time.Time{}},
+	// Claude Code 2.1.335 (source): the out-of-credits and spend-limit
+	// notices stand more on their own ("· /usage-credits to buy more", "to
+	// raise it", "to turn them on"), name Claude Code, and may point at the
+	// billing team or the admin.
+	{"claude", "  ⎿  You're out of usage credits · /usage-credits to buy more\n\n❯ ", time.Time{}},
+	{"claude", "  ⎿  Usage credits are off · /usage-credits to turn them on\n\n❯ ", time.Time{}},
+	{"claude", "  ⎿  You've hit your monthly spend limit · /usage-credits to raise it\n\n❯ ", time.Time{}},
+	{"claude", "  ⎿  Out of usage credits for Claude Code · Whoever manages billing can add credits: https://platform.claude.com/settings/billing?action=add_credits\n\n❯ ", time.Time{}},
+	{"claude", "  ⎿  Out of usage credits for Claude Code · Ask your billing team to add credits:\n\n❯ ", time.Time{}},
+	{"claude", "  ⎿  Your organization's usage credit cap is reached for this period. Contact your admin to raise it.\n\n❯ ", time.Time{}},
 	// Claude Code 2.1.323 (source): the API's credit balance too low, on
 	// one row; narrower than it, the row is clipped before the link.
 	{"claude", "  ⎿  Credit balance too low · Add funds: https://platform.claude.com/settings/billing\n\n❯ ", time.Time{}},
@@ -337,6 +347,12 @@ func TestHarnessLimitIsNotConversation(t *testing.T) {
 		{"claude", "  Out of usage credits · Whoever manages billing can add credits: https://platform.claude.com/settings/billing?action=add_credits", "a 2.1.333 notice with no mark"},
 		{"claude", "● Your organization is out of usage credits · Add credits: https://platform.claude.com/settings/billing/3f6c1a2e-8b47-4d09-a5e1-7c2d9b0f4e61?action=add_credits", "a 2.1.333 notice as an answer"},
 		{"claude", "● It shows \"Your organization is out of usage credits · Ask your billing team to add credits: https://platform.claude.com/settings/billing/3f6c1a2e-8b47-4d09-a5e1-7c2d9b0f4e61?action=add_credits\" then.", "a 2.1.333 notice quoted"},
+		// Claude Code 2.1.335's wordings: carried on in an answer, quoted,
+		// and the bare words in prose.
+		{"claude", "● You're out of usage credits · /usage-credits to buy more, so I added some and retried.", "a 2.1.335 notice carried on"},
+		{"claude", "● The banner read \"You've hit your monthly spend limit · /usage-credits to raise it\", so I stopped.", "a 2.1.335 notice quoted"},
+		{"claude", "  Usage credits are off, so turn them on before the run.", "wrapped prose"},
+		{"claude", "  ⎿  Out of usage credits for Claude Code · Whoever manages billing can add credits: https://platform.claude.com/settings/billing?action=add_credits, so I pinged them.", "a 2.1.335 notice carried on after its address"},
 		{"claude", "● You've hit your session limit · resets 3pm, and the next window\n  opens then.", "a sentence that wraps on"},
 		// Claude Code 2.1.312: rows that leave the agent working, and its
 		// notices quoted in answers that go on.

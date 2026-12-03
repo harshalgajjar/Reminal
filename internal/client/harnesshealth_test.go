@@ -441,6 +441,9 @@ func TestACursorKeyItWasGivenAndRefusedIsSaidAsSo(t *testing.T) {
 	}{
 		{"exited, the shell in front", refusedThenShell, "bash"},
 		{"still in front", inFront, "cursor-agent"},
+		// Cursor CLI 2026.12.02 with an expired trusted-issuer token as the
+		// key: its own row, then it exits to the shell.
+		{"issuer token expired", "⚠ This trusted issuer token has expired. Obtain a new token from the issuer and try again.\nuser@host:~/work$ ", "bash"},
 	} {
 		tail := harnessTail(c.screen, harnessRows)
 		if got := harnessKeyRefusedIn(tail); got != "cursor-agent" {
@@ -480,6 +483,12 @@ func TestACursorKeyItWasGivenAndRefusedIsSaidAsSo(t *testing.T) {
 	prose := "I checked the logs: the provided API key is invalid, so the deploy step failed."
 	if harnessProblemIn(prose, "claude") || harnessKeyRefusedIn(prose) != "" {
 		t.Error("a sentence naming the words was read as Cursor refusing its key")
+	}
+	// The issuer-token line with an agent's own words carrying on after it is
+	// not the notice.
+	carriesOn := "This trusted issuer token has expired. Obtain a new token from the issuer and try again, so I rotated it and reran the job."
+	if harnessKeyRefusedIn(carriesOn) != "" {
+		t.Error("the issuer-token line carried on in a sentence was read as Cursor refusing its key")
 	}
 }
 
