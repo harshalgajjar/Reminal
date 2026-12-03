@@ -654,15 +654,24 @@
     // paintHostMark: the dot on the Host button, and why, in its tooltip and
     // accessible name, while a warning note is unread.
     function paintHostMark() {
+      paintMachineNotice(); // and the notice that says it unprompted
       const host = document.getElementById('host');
       if (!host) return;
+      const name = 'Host: 1 thing to look at';
       host.classList.toggle('has-note', ownNoteUnread);
-      host.title = ownNoteUnread ? 'Host: 1 thing to look at' : 'Info about the host computer';
+      host.title = ownNoteUnread ? name : 'Info about the host computer';
       const s = host.querySelector('summary');
-      if (s) {
-        if (ownNoteUnread) s.setAttribute('aria-label', 'Host: 1 thing to look at');
-        else s.removeAttribute('aria-label');
-      }
+      if (!s) return;
+      // The toolbar names its controls (header.js nameControls, in every fit
+      // mode); data-fit-name is the name it gives this one while the dot
+      // shows. Also set here at once, as the toolbar does not re-name under
+      // an open menu.
+      const label = [...s.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join('').trim();
+      if (ownNoteUnread) s.setAttribute('data-fit-name', name);
+      else s.removeAttribute('data-fit-name');
+      const now = ownNoteUnread ? name : label;
+      if (now) s.setAttribute('aria-label', now);
+      if (s.hasAttribute('data-fit-title') && now) s.setAttribute('title', now);
     }
     let ownChecking = false; // Done's check is under way
     // ownCheckGen: which connection Done's check belongs to. Each new socket
@@ -1985,7 +1994,8 @@
         if (!document.body.classList.contains('connected')) msg = 'Connect to a session to see host stats.';
         else if (hostWaitSince && (Date.now() - hostWaitSince) < HOST_WAIT_MS) msg = 'Loading host stats…';
         else msg = 'This host is on an older reminal — update it (v1.9.1+) to show stats.';
-        root.innerHTML = ownWarnHTML(false) + '<div class="recents-empty">' + msg + '</div>';
+        const warnFirst = ownWarnHTML(false);
+        root.innerHTML = (warnFirst ? '<div class="host-wrap">' + warnFirst + '</div>' : '') + '<div class="recents-empty">' + msg + '</div>';
         return;
       }
       // A warning about this machine leads the panel (ownWarnHTML).
@@ -4139,7 +4149,8 @@
     async function checkMachineIdentity(sid, machineB64) {
       const pinned = await getPinnedMachine(sid);
       if (pinned) {
-        if (pinned !== machineB64) throw ownerAnswerErr('otherMachine', 'this machine’s identity changed since first connect, so it is refused', machineB64);        noteSessionHome(sid, machineB64);
+        if (pinned !== machineB64) throw ownerAnswerErr('otherMachine', 'this machine’s identity changed since first connect, so it is refused', machineB64, pinned);
+        noteSessionHome(sid, machineB64);
         return;
       }
       const owned = await loadOwnedMachines();
@@ -4159,7 +4170,7 @@
       const home = await findSessionHome(sid, keys);
       if (home) {
         const name = (owned[home] && owned[home].name) || 'one of your machines';
-        throw ownerAnswerErr('otherMachine', 'session ' + sid + ' is on ' + name + ', but a different machine answered, so it is not connecting', machineB64);
+        throw ownerAnswerErr('otherMachine', 'session ' + sid + ' is on ' + name + ', but a different machine answered, so it is not connecting', machineB64, home);
       }
       const id = 'mach_' + machineB64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
       // Already connected (a check after Done, or the PIN got in first), or
@@ -4180,19 +4191,25 @@
     // or its form is wrong), "otherMachine" (a different machine answered than
     // the one this browser knows for the session), or "changed" (the
     // connection changed meanwhile). The message is what a failed connect says.
-    // machine, for "otherMachine", is the key that answered (ownerAnswerId).
-    function ownerAnswerErr(kind, message, machine) {
+    // For "otherMachine", answered is the key that answered and known the one
+    // this browser holds for the session (ownerAnswerId).
+    function ownerAnswerErr(kind, message, answered, known) {
       const e = new Error(message);
       e.kind = kind;
-      if (machine) e.machine = machine;
+      if (answered) e.answered = answered;
+      if (known) e.known = known;
       if (kind === 'declined') e.declined = true;
       return e;
     }
     // ownerAnswerId: which warning this is, for the Host dot's "seen"
-    // (setOwnNote): its kind and session, and for a different machine the key
-    // that answered, so another different machine is a new warning.
+    // (setOwnNote). A different machine is the pair of keys: the one this
+    // browser holds for the session and the one that answered, so a change of
+    // either is a new warning. An answer that could not be checked is one per
+    // session: nothing in such an answer can be trusted to tell two apart.
     function ownerAnswerId(e) {
-      return ownerAnswerKind(e) + ':' + sessionId + (e && e.machine ? ':' + e.machine : '');
+      const k = ownerAnswerKind(e);
+      if (k === 'otherMachine') return k + ':' + sessionId + ':' + (e.known || '') + ':' + (e.answered || '');
+      return k + ':' + sessionId;
     }
     // declined: the person said no to trusting a machine's key. Marked, so a
     // session that is (or is about to be) connected by its PIN carries on.
@@ -4205,7 +4222,7 @@
     function ownerAnswerNote(e) {
       switch (e && e.kind) {
         case 'declined': return OWN_NOTE_DECLINED;
-        case 'otherMachine': return 'A different machine answered than the one this browser knows for this session, so nothing was saved. If you did not expect this, do not type anything private here until you have checked with whoever runs this machine.';
+        case 'otherMachine': return 'A different machine answered for this session, not the one this browser knows, so it wasn\'t added to your machines. If you didn\'t expect this, don\'t type anything private until you\'ve checked with whoever runs it.';
         case 'changed': return '';
       }
       return OWN_NOTE_UNCHECKED;
@@ -4218,7 +4235,7 @@
     const OWN_NOTE_DECLINED = 'Not saved as yours.';
     // What to do is added where it is shown (ownNoteHTML): " Try Done again."
     // where a Done button is, else " Reload the page to try again."
-    const OWN_NOTE_UNCHECKED = 'This machine\'s answer could not be checked, so nothing was saved.';
+    const OWN_NOTE_UNCHECKED = 'This machine\'s answer could not be checked, so it wasn\'t added to your machines.';
     async function pinnedForAnySession(machineB64) {
       try {
         const db = await openOwnDB();
@@ -6285,7 +6302,10 @@
       if (!helloShown) {
         helloShown = true;
         const ht = lastDialMs > 0 ? ' · handshake ' + lastDialMs + 'ms' : '';
-        viewerNote('Connected to ' + sessionId + ht + ' · AES-256-GCM end-to-end');
+        // A different machine answered and it is not yet seen: the machine
+        // warning is said here instead (paintMachineNotice).
+        if (ownNoteKind === 'otherMachine' && ownNoteUnread) paintMachineNotice();
+        else helloNoteEl = viewerNote('Connected to ' + sessionId + ht + ' · AES-256-GCM end-to-end');
       } else if (reconnectMessagePending) {
         // We dropped (either WS hiccup or agent_offline transition)
         // and just came back. Status-bar change alone isn't enough —
@@ -6547,14 +6567,64 @@
     // until something made it repaint (a resize).
     function viewerNote(text, ms = 5000) {
       const box = document.getElementById('viewer-notes');
-      if (!box) return;
+      if (!box) return null;
       const el = document.createElement('div');
       el.className = 'viewer-note';
       el.textContent = text;
       box.appendChild(el);
-      while (box.children.length > 3) box.firstChild.remove();
+      trimViewerNotes(box);
       setTimeout(() => { el.classList.add('gone'); setTimeout(() => el.remove(), 450); }, ms);
+      return el;
     }
+    // trimViewerNotes keeps the three newest notes; a sticky one (the
+    // machine warning) is never pushed out by them.
+    function trimViewerNotes(box) {
+      let passing = [...box.children].filter(c => !c.classList.contains('sticky'));
+      while (passing.length > 3) { passing[0].remove(); passing = passing.slice(1); }
+    }
+
+    // The machine warning notice: when a different machine answered for this
+    // session and the person has not seen the warning yet (the Host dot's
+    // rule: ownNoteUnread), it is said once, unprompted, where the connect
+    // notice shows, in place of "Connected to …": amber, it stays until it is
+    // tapped (which opens Host) or closed, and no later note replaces it. It
+    // goes when the warning is seen or no longer applies (setOwnNote).
+    let machineNoticeEl = null;
+    function paintMachineNotice() {
+      // Closed (not tapped) on this page: not said again for this warning
+      // here; the dot stays until Host is opened.
+      const want = ownNoteKind === 'otherMachine' && ownNoteUnread && !!cryptoKey && machineNoticeClosed !== ownNoteId;
+      if (!want) {
+        if (machineNoticeEl) { machineNoticeEl.remove(); machineNoticeEl = null; }
+        return;
+      }
+      if (machineNoticeEl && machineNoticeEl.isConnected) return;
+      const box = document.getElementById('viewer-notes');
+      if (!box) return;
+      // It says what "Connected to …" would have, and more: that one goes.
+      if (helloNoteEl) { helloNoteEl.remove(); helloNoteEl = null; }
+      const el = document.createElement('div');
+      el.className = 'viewer-note warn sticky';
+      el.setAttribute('role', 'button');
+      el.tabIndex = 0;
+      const txt = document.createElement('span');
+      txt.textContent = 'A different machine answered. Don\'t type anything private yet. Tap Host for details.';
+      const close = document.createElement('button');
+      close.className = 'vn-close';
+      close.setAttribute('aria-label', 'Close');
+      close.textContent = '×';
+      el.append(txt, close);
+      const openHost = () => { const h = document.getElementById('host'); if (h) h.open = true; };
+      el.addEventListener('click', (e) => {
+        if (e.target === close) { machineNoticeClosed = ownNoteId; el.remove(); if (machineNoticeEl === el) machineNoticeEl = null; return; }
+        openHost(); // seen: the Host toggle clears the dot and this notice
+      });
+      el.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === el) { e.preventDefault(); openHost(); } });
+      box.appendChild(el);
+      machineNoticeEl = el;
+    }
+    let helloNoteEl = null; // the "Connected to …" notice, while it shows
+    let machineNoticeClosed = ''; // the warning whose notice was closed on this page
 
     function setStatus(text, cls) {
       statusEl.textContent = text;

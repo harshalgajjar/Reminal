@@ -243,6 +243,11 @@
     #held-chip button[hidden] { display: none; }
     .viewer-note { background: rgba(22, 27, 34, 0.94); border: 1px solid #30363d; color: #c9d1d9; font-size: 12.5px; line-height: 1.35; padding: 6px 12px; border-radius: 6px; text-align: center; overflow-wrap: anywhere; transition: opacity .4s; }
     .viewer-note.gone { opacity: 0; }
+    /* The machine warning (paintMachineNotice in app.js): in the warning
+       amber of the alerts bar, tappable (it opens Host), with a close button.
+       It stays until tapped or closed. */
+    .viewer-note.warn { pointer-events: auto; cursor: pointer; color: #e3b341; background: rgba(43, 33, 17, 0.97); border-color: #9e6a03; display: flex; align-items: center; gap: 8px; text-align: left; }
+    .viewer-note.warn .vn-close { flex: none; background: none; border: 0; color: #e3b341; font-size: 16px; line-height: 1; padding: 2px 4px; cursor: pointer; }
     /* Upload toast (uploadToast in app.js): at the foot of the terminal while
        files upload, a spinner and a bar of what has left the browser, then
        "Saving" until the machine says it wrote the file, then where it landed. */
@@ -1666,7 +1671,16 @@
        warning amber, still (a pulsing amber dot means "checking"), the size of
        the viewer's other small dots, with a thin ring in the bar's colour so it
        reads at phone size. Absolutely placed, so nothing in the bar moves. */
-    #host.has-note > summary::after { content: ""; position: absolute; top: 2px; right: 4px; width: 8px; height: 8px; border-radius: 50%; background: #d29922; box-shadow: 0 0 0 2px #161b22; pointer-events: none; }
+    #host.has-note > summary::after { content: ""; position: absolute; top: 2px; left: calc(50% + 3px); width: 8px; height: 8px; border-radius: 50%; background: #d29922; box-shadow: 0 0 0 2px #161b22; pointer-events: none; }
+    /* Icons only: the icon is centred in the taller box, so is the dot's
+       anchor (on the icon's top right corner, not the box's). */
+    header.icons #host.has-note > summary::after { top: calc(50% - 11px); }
+    /* The warning that leads the Host panel lines up with its content. */
+    #host-list .own-warn { margin: 0 0 12px; }
+    /* The open Host panel scrolls within the room left below the bar (its
+       max-height, fitOpenMenus): said outright here so a phone's touch
+       scrolls it rather than the page. */
+    #host .recents-list { overscroll-behavior: contain; touch-action: pan-y; -webkit-overflow-scrolling: touch; }
 
     /* Header sits above the floating window panes (which live at z 31–49) but
        below the full-screen modals (#preview/#share at z 100). position:relative
