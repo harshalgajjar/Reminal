@@ -1850,11 +1850,25 @@ func (t *Tunnel) sendError(conn *websocket.Conn, reqID, msg string) {
 	_ = t.writeMsg(conn, protocol.Message{Type: protocol.TypeTunnelResp, Data: string(out)})
 }
 
+// tunnelWriteWait bounds one write to the relay (wsWriteWait; a test makes
+// it short).
+var tunnelWriteWait = wsWriteWait
+
+// writeMsg writes m to the relay. A write that fails, a timeout included,
+// leaves a websocket connection unusable: every write after it fails at
+// once, while reads may go on. So it is closed here, which ends the read
+// loop and has the tunnel connect again (Run). Left open, a slow uplink's
+// one write timeout left the forward up but answering nothing: each request
+// came in and its answer failed.
 func (t *Tunnel) writeMsg(conn *websocket.Conn, m protocol.Message) error {
 	t.writeMu.Lock()
 	defer t.writeMu.Unlock()
-	_ = conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
-	return conn.WriteJSON(m)
+	_ = conn.SetWriteDeadline(time.Now().Add(tunnelWriteWait))
+	if err := conn.WriteJSON(m); err != nil {
+		_ = conn.Close()
+		return err
+	}
+	return nil
 }
 
 // errPortRestartUnsupported is returned where a forward can't be hot-swapped

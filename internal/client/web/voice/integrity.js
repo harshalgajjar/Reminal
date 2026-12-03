@@ -182,6 +182,10 @@ export async function allStored() {
   return ended && unstored.size === 0;
 }
 
+// What a worker tells the page once its stores have ended. Sent after its
+// 'ready', so a first start is not kept waiting for copies to be written.
+export const storedMessage = async () => ({ type: 'stored', ok: await allStored() });
+
 // Copies no start reads any more are removed: a file whose hash has
 // changed leaves its old copy behind under the old hash, and storage that
 // the browser keeps for good would otherwise only grow. How many went.
