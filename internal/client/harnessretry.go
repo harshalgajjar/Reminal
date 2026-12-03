@@ -43,19 +43,12 @@ func harnessRetryRow(row, prog string) retryKind {
 	if t := strings.TrimSpace(low); strings.HasPrefix(t, "●") || strings.HasPrefix(t, "•") {
 		return harnessRetryNone
 	}
-	if harnessRetryQuotedOrCode.MatchString(low) {
-		return harnessRetryNone
-	}
-	// Its own retry or pause status: an API error retrying, a paused header,
-	// or a per-CLI wording that carries no count.
+	// Its own retry or pause status that nothing else draws — before the
+	// quote/code guard, since an API error carries its raw JSON body ("API
+	// Error (529 {"type":"error",…}) · Retrying …") and a per-CLI wording
+	// may carry punctuation of its own.
 	if harnessRetryAPIErrorRe.MatchString(low) {
 		return harnessRetryOwn
-	}
-	flat := strings.ReplaceAll(low, " ", "")
-	for _, a := range retryPausedAnchors {
-		if strings.Contains(flat, a) {
-			return harnessRetryOwn
-		}
 	}
 	for _, re := range harnessRetryExtra[prog] {
 		if re.MatchString(low) {
@@ -66,6 +59,17 @@ func harnessRetryRow(row, prog string) retryKind {
 		if re.MatchString(low) {
 			return harnessRetryOwn
 		}
+	}
+	// Not a status: the words inside double quotes or code.
+	if harnessRetryQuotedOrCode.MatchString(low) {
+		return harnessRetryNone
+	}
+	// A paused header, only where it begins the row's words (after an
+	// optional mark, and the model's name for the safeguards wording), so an
+	// agent's indented continuation ("The session paused overnight…") is not
+	// taken for the header "Session paused".
+	if retryPausedStartRe.MatchString(low) {
+		return harnessRetryOwn
 	}
 	// A generic retry: a retry or reconnect word with a count or a time.
 	if harnessRetryWordRe.MatchString(low) && harnessRetryWhenRe.MatchString(low) {
@@ -83,8 +87,10 @@ var (
 	harnessRetryWordRe = regexp.MustCompile(`(?i)\b(?:retry|retrying|reconnect|reconnecting)\b`)
 	harnessRetryWhenRe = regexp.MustCompile(`(?i)\d+\s*/\s*\d+|\bin\s+\d+(?:\.\d+)?\s*(?:ms|s|secs?|seconds?|m|mins?|minutes?)\b|\bwill\s+retry\b|\battempt\s+\d+`)
 	// harnessRetryAPIErrorRe is an API error that is retrying on its own row
-	// ("API Error (529 Overloaded) · Retrying in 5 seconds").
-	harnessRetryAPIErrorRe = regexp.MustCompile(`(?i)\bapi error\b[^·\n]{0,120}·\s*retrying\b`)
+	// ("API Error (529 Overloaded) · Retrying in 5 seconds", or with the raw
+	// body: "API Error (529 {"type":"error",…}) · Retrying in 1 seconds").
+	// The span to the "·" is wide enough for a JSON body.
+	harnessRetryAPIErrorRe = regexp.MustCompile(`(?i)\bapi error\b[^·\n]{0,400}·\s*retrying\b`)
 	// harnessRetryQuotedOrCode marks a row whose words are not a status: a
 	// double quote or backtick (a quoted notice), a word run into "(" (a
 	// call), or code punctuation. A single quote is left out — it is in
@@ -95,13 +101,21 @@ var (
 // retryPausedAnchors mark a model's own paused screen: it stopped on its
 // safeguards, or sits between automatic retries, above a chooser only the
 // person can resolve. Flattened — lowercased, spaces removed — so styling and
-// redrawn spaces do not matter. Read here and by attnPausedChooser, which adds
-// the chooser's shape to them.
+// redrawn spaces do not matter. attnPausedChooser reads them across the rows
+// of a chooser's region, which its own shape test guards; harnessRetryRow,
+// which reads one row with no such guard, takes them only at the row's start
+// (retryPausedStartRe).
 var retryPausedAnchors = []string{
 	"sessionpaused",
 	"safeguardsflaggedthismessage",
 	"safeguardsstoppedtheresponse",
 }
+
+// retryPausedStartRe is the paused headers where they begin a row's words: an
+// optional mark, then "Session paused", or the model's name and the safeguards
+// wording. Anchored so an agent's continuation that mentions a paused session
+// mid-sentence is not one.
+var retryPausedStartRe = regexp.MustCompile(`^[\s●•⎿└>›❯]*(?:session paused|[^·\n]{0,24}['’]s safeguards (?:flagged this message|stopped the response))`)
 
 // harnessRetryExtra are a CLI's own retry or pause wordings that carry no
 // count or time, by CLI ("" for any). Each is added only once the CLI's

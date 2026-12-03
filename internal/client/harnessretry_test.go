@@ -19,6 +19,8 @@ func TestHarnessRetryRowReadsTheStatusWording(t *testing.T) {
 		// Own: the harness's own retry or pause, drawn by nothing else.
 		{"API Error (529 Overloaded) · Retrying in 5 seconds", harnessRetryOwn},
 		{"⎿ API Error (503 Service Unavailable) · Retrying in 12s", harnessRetryOwn},
+		// The raw JSON body an overload retry carries must not hide it.
+		{"⎿ API Error (529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"}}) · Retrying in 1 seconds… (attempt 1/10)", harnessRetryOwn},
 		{"Session paused", harnessRetryOwn},
 		{"Claude's safeguards flagged this message. Details: [cyber]", harnessRetryOwn},
 		{"Fable 5.2's safeguards stopped the response above · continuing once with that noted", harnessRetryOwn},
@@ -35,6 +37,9 @@ func TestHarnessRetryRowReadsTheStatusWording(t *testing.T) {
 		{"● I'll retry in 5 minutes if the API is still overloaded", harnessRetryNone},
 		{"● The session paused overnight while I waited", harnessRetryNone},
 		{"● I'll retry the deploy on 12/04", harnessRetryNone},
+		// None: a continuation that mentions a paused session mid-row, not the
+		// header "Session paused" at the row's start.
+		{"   The session paused overnight while I waited", harnessRetryNone},
 		// None: the words inside quotes or code, not a status row.
 		{"It printed \"Retrying in 5 seconds\" and stopped", harnessRetryNone},
 		{"for attempt 3 of 5: retry(fetch)", harnessRetryNone},
