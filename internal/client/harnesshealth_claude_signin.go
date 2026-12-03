@@ -51,6 +51,29 @@ var claudeResumeSignIn = loginAll(
 	loginParagraphs("●⎿", "tocontinue", claudeResumeToContinue),
 )
 
+// claudePasteAddressSignIn reads Claude Code 2.1.335's sign-in that takes the
+// address of a page that would not load (takesPastedAddress): the label above
+// the box it waits at, the help under it, the "don't paste" note, and the
+// error when the pasted address is for another sign-in. Drawn plain on the
+// sign-in screen, each read as a whole paragraph (so a wrap landing at a
+// sentence end does not split it), and led by its own words so an agent
+// telling someone to sign in at a URL ("First, sign in at the URL below") is
+// not taken for it.
+var claudePasteAddressSignIn = loginAll(
+	loginParagraphs("", "ifyouend",
+		`ifyouendonapagethatwon.?tload,comebackandpasteitsaddress\.first,signinattheurlbelow`,
+	),
+	loginParagraphs("", "ifapage",
+		`ifapagewon.?tloadaftersign-in,pasteitsaddresshereandnowhereelse\.copyitonlyfromyourownbrowser`,
+	),
+	loginParagraphs("", "don",
+		`don.?tpasteanythinghere\.ifyourbrowsercan.?treachthiscomputer,pressctrl\+c,startclaudecode,andrun/login\.signinagainthere,thenpastetheaddressofthepagethatwon.?tload`,
+	),
+	loginParagraphs("", "thataddress",
+		`thataddressdoesn.?tmatchthissign-in\.signinattheurlonthisscreen,thenpastethewholeaddressofthepagethatwon.?tload`,
+	),
+)
+
 // claudeExitNotices are what Claude Code 2.1.333 prints as it exits for a
 // sign-in to make again: its organization's settings not loaded because the
 // sign-in was refused, so the session did not start; a gateway (named by
