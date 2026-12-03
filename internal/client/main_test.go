@@ -21,6 +21,12 @@ func TestMain(m *testing.M) {
 		time.Sleep(time.Hour)
 		os.Exit(0)
 	}
+	// A process (run as another user by a test) that dials the socket named
+	// and says, by its exit status, whether it was answered: 0 answered,
+	// 1 closed unanswered, 2 not even connected.
+	if p := os.Getenv("REMINAL_TEST_DIAL"); p != "" {
+		os.Exit(dialAndRead(p))
+	}
 	// A test's machine in a process of its own (REMINAL_TEST_HOME: this
 	// binary run by a test, as that machine) keeps the home it was given.
 	if h := os.Getenv("REMINAL_TEST_HOME"); h != "" {

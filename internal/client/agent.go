@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"log"
 	"maps"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
@@ -74,6 +75,9 @@ const (
 
 type Agent struct {
 	sessionID string
+	// controlPeerUID says who is at the other end of a control connection;
+	// nil is peerUID. A test sets it on its own Agent.
+	controlPeerUID func(net.Conn) (uint32, bool)
 	// speech is voice: who listens, and whether they talked over it (speech.go).
 	speech speechState
 	pin    string
@@ -98,11 +102,17 @@ type Agent struct {
 	version     string // running binary's version, shown in banner + exit summary
 	box         *crypto.Box
 	sessionKey  []byte // 32-byte AES key wrapped per-viewer via EKE; see crypto/kex.go
-	// ownersAt is when this process began, under the session key (and PIN)
-	// it has: an owner store written since (ownersChangedSince) is a device
-	// added or revoked since — what a "rekey" asks about.
-	ownersAt time.Time
-	rekeying atomic.Bool // a rekey's restart under way: more rekeys wait for the next process
+	// revokedAt are the revoke revisions as they were when this process
+	// began, under the session key (and PIN) it has: one that differs now
+	// (revision.go) is a device revoked since, which a re-key acts on (the
+	// rekey verb, the session's own check, a handshake). nil: none recorded.
+	revokedAt *revokeRevisions
+	rekeying  atomic.Bool // a rekey's restart under way: more rekeys wait for the next process
+	// rekeyRetryAt (unix nanoseconds) is when a re-key whose restart failed
+	// may be tried again; until then the session hands its key to no one.
+	rekeyRetryAt atomic.Int64
+	// restartFn is executeRestart; a test says what a restart does.
+	restartFn func() error
 	// machine is set for the machine-mode agent (AgentOptions.Machine). It has
 	// no PTY: everything terminal-shaped is refused at the reader, and the
 	// handlers that touch the shell check a.term for nil.
@@ -778,7 +788,7 @@ func NewAgentWith(version string, opts AgentOptions) (*Agent, error) {
 			version:        version,
 			box:            box,
 			sessionKey:     sessionKey,
-			ownersAt:       time.Now(),
+			revokedAt:      revisionsNow(),
 			buf:            newScrollback(scrollbackBytes),
 			hostEscape:     make(chan struct{}),
 			pendingUploads: make(map[string]*pendingUpload),
@@ -839,7 +849,7 @@ func NewAgentWith(version string, opts AgentOptions) (*Agent, error) {
 		version:        version,
 		box:            box,
 		sessionKey:     sessionKey,
-		ownersAt:       time.Now(),
+		revokedAt:      revisionsNow(),
 		buf:            newScrollback(scrollbackBytes),
 		hostEscape:     make(chan struct{}),
 		pendingUploads: make(map[string]*pendingUpload),
@@ -976,6 +986,12 @@ func (a *Agent) run() error {
 	stopControl := a.listenControl()
 	a.stopControlFn = stopControl
 	defer stopControl()
+
+	// Sign this session out of a revoke on its own, not only when told
+	// (rekeyself.go).
+	stopRevokeWatch := make(chan struct{})
+	defer close(stopRevokeWatch)
+	go a.watchRevokes(stopRevokeWatch, rekeyCheckEvery)
 
 	// Apply the persisted "always unlocked" preference (or the env override) so
 	// the host is already prevented from idle-locking before any viewer connects.
@@ -4342,6 +4358,11 @@ func (a *Agent) handlePakeInit(conn *websocket.Conn, exIDHex, dataB64, framesB64
 	if err != nil {
 		return
 	}
+	// A revoke due: never the key from before it (rekeyself.go). The viewer
+	// tries again and reaches the restarted session.
+	if a.keyWithheld() {
+		return
+	}
 	wrapped, err := crypto.WrapSessionKey(key, exID, a.sessionKey)
 	if err != nil {
 		return
@@ -4490,7 +4511,12 @@ func (a *Agent) handleOwnerInit(conn *websocket.Conn, msg protocol.Message) {
 	//    Offered sealed frames, the answer to that is signed with it.
 	seal := a.sealInfoFor(msg.Frames, shared, exID, msg.Src)
 	machineSig := crypto.SignOwner(machineKey, crypto.OwnerServerTranscriptFor(a.sessionID, viewerEph, agentEph, devicePub, machinePub, bound, seal))
-	// 5. Deliver the session key (same one every viewer shares).
+	// 5. Deliver the session key (same one every viewer shares), unless a
+	//    revoke is due: never the key from before it (rekeyself.go). The
+	//    device tries again and reaches the restarted session.
+	if a.keyWithheld() {
+		return
+	}
 	wrapped, err := crypto.WrapSessionKey(shared, exID, a.sessionKey)
 	if err != nil {
 		return

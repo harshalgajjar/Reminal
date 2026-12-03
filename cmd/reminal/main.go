@@ -938,6 +938,8 @@ func main() {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)
 	}
+	// Said before the session takes the terminal.
+	sayLocalSocketsProblem()
 	keepawake.ReapOrphans() // clean up any inhibitors a previous (hot-restarted) incarnation leaked
 	stopKeepAwake := keepawake.Start()
 	defer stopKeepAwake()
@@ -1990,7 +1992,17 @@ func runNew(name, cwd string) error {
 		return err
 	}
 	client.PrintSpawned(sp, name, version)
+	sayLocalSocketsProblem()
 	return nil
+}
+
+// sayLocalSocketsProblem says, on this command's own output, when a session
+// started now has no local sockets (client.LocalSocketsProblem): the session
+// says so only on its own terminal, which `reminal new` never shows.
+func sayLocalSocketsProblem() {
+	if p := client.LocalSocketsProblem(); p != "" {
+		fmt.Fprintf(os.Stderr, "  %s %s\n", cRed("!"), p)
+	}
 }
 
 // runList prints the running reminal agents on this host, recent-first, one

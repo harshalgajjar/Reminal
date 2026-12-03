@@ -103,8 +103,19 @@ func RevokeSelf(pub ed25519.PublicKey) error {
 	if err != nil {
 		return err
 	}
+	// The person's revision is raised before the tombstone is written and
+	// again after (raiseAroundSave): their open sessions re-key when it
+	// differs from when they began (revision.go).
+	p, err := userRevisionPath()
+	if err != nil {
+		return err
+	}
 	m[ownerID(pub)] = true
-	return saveRevoked(m)
+	raiseErr, saveErr := raiseAroundSave(p, 0o600, func() error { return saveRevoked(m) })
+	if saveErr != nil {
+		return saveErr
+	}
+	return raiseErr
 }
 
 // IsRevoked reports whether a device's ownership has been tombstoned.

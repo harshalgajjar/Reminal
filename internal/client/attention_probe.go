@@ -1056,6 +1056,9 @@ func attnReadScreen(prog string, agentActive bool, render string, settledMs int6
 var attnPromptCues = []string{
 	"(y/n)", "[y/n]", "y/n)", "yes/no", "(y)",
 	"do you want to", "would you like to", "allow this", "approve?", "approve this",
+	// Claude Code 2.1.335 asks this when a command-check hook can't rewrite a
+	// command on a cloud session; specific enough not to catch prose.
+	"approve the command as written?",
 	"needs your permission", "permission to use", "permission to run",
 	"proceed?", "continue?", "confirm?", "press enter", "press any key",
 	"waiting for your", "1. yes", "1) yes", "❯ 1.", "> 1.",

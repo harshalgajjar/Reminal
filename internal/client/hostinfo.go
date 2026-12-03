@@ -73,6 +73,7 @@ func (a *Agent) hostInfoMsg(withPIN bool) (protocol.Message, bool) {
 	info.Name = a.name
 	info.Voice = true
 	a.metaMu.Unlock()
+	info.TermLink, info.TermAck, info.TermEpoch = true, true, termEpoch // as the offer says them
 	// Owners connect PIN-free, so the browser never typed the PIN. The share
 	// menu still needs it to mint a Join link / `reminal connect` line, and
 	// asks for it (handleHostInfo); the viewer holds it in memory for that
@@ -200,6 +201,16 @@ type HostInfo struct {
 	BatteryPct   *int   `json:"battery_pct,omitempty"`
 	BatteryState string `json:"battery_state,omitempty"`
 	BatteryMins  int    `json:"battery_mins,omitempty"`
+	// TermLink, TermAck and TermEpoch are what the WebRTC offer says of typed
+	// input (rtcSDPMsg): this process links a viewer's new stream to its old
+	// count, acknowledges typed input when asked, and its tag. Said here too,
+	// on the relay, so a viewer with no direct channel (?p2p=0, or one that
+	// never connects) asks for acknowledgements as well: then what it typed is
+	// confirmed by the machine, not guessed from an echo, and only what was
+	// truly not typed is offered to send again.
+	TermLink  bool   `json:"termLink,omitempty"`
+	TermAck   bool   `json:"termAck,omitempty"`
+	TermEpoch string `json:"termEpoch,omitempty"`
 }
 
 // gatherHostInfo collects the cross-platform basics, then lets the per-OS hook

@@ -103,17 +103,19 @@ func (a *Agent) listenControl() (cleanup func()) {
 	if err != nil {
 		return func() {}
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return func() {}
-	}
-	// Remove any stale socket from a crashed previous agent with our PID
-	// (rare — PIDs recycle).
-	_ = os.Remove(path)
-	ln, err := net.Listen("unix", path)
+	// This user's alone (listenPrivate): a stale socket from a crashed
+	// previous agent with our pid (rare, pids recycle) is replaced. Root is
+	// taken too: `sudo reminal owners revoke` restarts sessions through this
+	// socket ("rekey").
+	ln, err := listenPrivate(path, true)
 	if err != nil {
+		// Not served wider than this user: `reminal` commands can't reach
+		// this session until it restarts, and it says so.
+		if errors.Is(err, errNotPrivate) {
+			a.notify("  reminal: this session's control socket could not be made private (%v), so commands can't reach it\n", err)
+		}
 		return func() {}
 	}
-	_ = os.Chmod(path, 0o600)
 
 	var stopOnce sync.Once
 	stop := make(chan struct{})
@@ -138,9 +140,34 @@ func (a *Agent) listenControl() (cleanup func()) {
 
 	return func() {
 		stopOnce.Do(func() { close(stop) })
-		_ = ln.Close()
-		_ = os.Remove(path)
+		_ = ln.Close() // and its name, if still its own
 	}
+}
+
+// rootControlVerbs are the control verbs root may send a session that does
+// not run as root: "rekey" alone (`sudo reminal owners revoke`). "dirhost"
+// has no root sender: under sudo, `reminal add owner` sends it from a child
+// running as the person (TellDirectoryHosts).
+var rootControlVerbs = map[string]bool{"rekey": true}
+
+// controlVerbFromRootAllowed reports whether line may be served on conn: any
+// verb from this user, only rootControlVerbs from root.
+func (a *Agent) controlVerbFromRootAllowed(conn net.Conn, line string) bool {
+	who := a.controlPeerUID
+	if who == nil {
+		who = peerUID
+	}
+	uid, ok := who(conn)
+	return controlVerbAllowed(uid, ok, line)
+}
+
+// controlVerbAllowed reports whether line may be served to a peer running as
+// uid (ok false: the system could not say who it is).
+func controlVerbAllowed(uid uint32, ok bool, line string) bool {
+	if !ok || uid != 0 || os.Geteuid() == 0 {
+		return true // not root, or this session is root's own (or not told)
+	}
+	return rootControlVerbs[line]
 }
 
 // handleControlConn reads one command line and dispatches.
@@ -162,6 +189,15 @@ func (a *Agent) handleControlConn(conn net.Conn) {
 		return
 	}
 	line = strings.TrimSpace(line)
+	// Root reaches this socket (listenControl takes it) for one verb only:
+	// "rekey", which `sudo reminal owners revoke` sends to restart sessions
+	// after an owner is removed. Any other verb from root (keys, the
+	// transcript, the at-rest key, …) is refused: closed unanswered, as a
+	// peer that is not let in. A session that itself runs as root is root's
+	// own, and takes every verb from it.
+	if !a.controlVerbFromRootAllowed(conn, line) {
+		return
+	}
 	switch {
 	case strings.HasPrefix(line, "send "):
 		path := strings.TrimSpace(strings.TrimPrefix(line, "send "))
@@ -249,42 +285,29 @@ func (a *Agent) handleControlConn(conn net.Conn) {
 		NudgeDirectoryHost()
 		_, _ = fmt.Fprintln(conn, "ok")
 	case line == "rekey":
-		// The owner set may have changed (`reminal owners revoke`, a
-		// self-revoke: RekeySessions). Every viewer shares this process's
-		// session key, so a device revoked after it handshook keeps it; a
-		// restart in place — same PTY and programs, same PIN — makes a new
-		// one, and the revoked device's fresh handshake is refused. Only if
-		// the owner set is not what this process began with: a burst of
-		// revokes already covered by one restart does not restart again.
+		// A device was revoked (`reminal owners revoke`, a self-revoke:
+		// RekeySessions): this session is signed out of, by a restart in
+		// place (same PTY and programs) under a new session key and a new
+		// PIN, as repin. Every viewer shares the session key, and an owner's
+		// Share menu shows the PIN, so both change.
 		//
-		// With a new PIN, as repin: a device that owned this machine could
-		// have learned the PIN as it was (an owner's Share menu shows it),
-		// and a key change alone would let it back in with that. Sent only
-		// on a revoke, so any change to the owner stores since this process
-		// began is one — even a device added and revoked again since, which
-		// leaves the set as it was but had its chance to connect.
-		if !ownersChangedSince(a.ownersAt) {
-			_, _ = fmt.Fprintln(conn, "ok unchanged")
-			return
-		}
-		if !a.rekeying.CompareAndSwap(false, true) {
-			_, _ = fmt.Fprintln(conn, "ok restarting")
-			return
-		}
-		pin, err := session.NewPIN(session.PINLength)
-		if err != nil {
-			a.rekeying.Store(false)
+		// Decided by the revoke revisions (revision.go), not by time: only
+		// if one differs from when this process began. A burst of revokes
+		// covered by one restart does not restart again; that is answered
+		// "ok current" (a reminal from before the revisions answers "ok
+		// unchanged", which RekeySessions follows with a repin). The
+		// session also re-keys on its own (rekeyNow), so this verb only
+		// makes it sooner.
+		state, err := a.rekeyNow()
+		switch {
+		case err != nil:
 			_, _ = fmt.Fprintln(conn, "error:", err)
-			return
+		case state == "":
+			_, _ = fmt.Fprintln(conn, "ok")
+		default:
+			_, _ = fmt.Fprintln(conn, "ok", state)
 		}
-		hash, err := session.HashPIN(pin)
-		if err != nil {
-			a.rekeying.Store(false)
-			_, _ = fmt.Fprintln(conn, "error:", err)
-			return
-		}
-		a.nextPIN, a.nextPinHash = pin, hash
-		fallthrough
+		return
 	case line == "restart":
 		// Hot-restart: ack the CLI first (so it doesn't see the WS
 		// vanish before getting a response), then schedule the Exec
