@@ -616,6 +616,21 @@
     let ownErr = '';
     let ownNote = '';        // what Done's check found (or that it is checking), under the enroll command
     let ownChecking = false; // Done's check is under way
+    // ownCheckGen: which connection Done's check belongs to. Each new socket
+    // moves it on, and resets Done: a check from an earlier one ends quietly.
+    let ownCheckGen = 0;
+    // ownDoneQuietUntil: after a press the machine did not answer, Done waits
+    // this long before it asks again (OWN_DONE_COOLDOWN_MS).
+    let ownDoneQuietUntil = 0;
+    const OWN_DONE_COOLDOWN_MS = 5000;
+    // moveOwnCheckOn: a new socket for the page (a fresh one, or a parked one
+    // taken up): Done's check belonged to the last, so it ends quietly, and
+    // Done can be pressed again here.
+    function moveOwnCheckOn() {
+      ownCheckGen++;
+      ownDoneQuietUntil = 0;
+      if (ownChecking) { ownChecking = false; ownNote = ''; if (typeof renderHost === 'function') renderHost(); }
+    }
     let iOwnThisMachine = false; // true once we've owner-connected to the current machine → hide the enroll offer
     // keyByPin: this socket's session key came by the PIN handshake, so the
     // machine did not answer this device as an owner here, whatever it did
@@ -4071,10 +4086,23 @@
         throw new Error('session ' + sid + ' is on ' + name + ', but a different machine answered — not connecting');
       }
       const id = 'mach_' + machineB64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-      if (!confirm('This browser has not connected to this machine before.\n\nMachine: ' + id + '\n\nConnect, and remember it?')) {
-        throw new Error('not connected — this browser has not connected to that machine before, and it was not confirmed');
+      // Already connected (a check after Done, or the PIN got in first): the
+      // answer would only be recorded, so the question says that.
+      if (cryptoKey) {
+        if (!confirm('This browser has not been listed for this machine before.\n\nMachine: ' + id + '\n\nRemember it as yours?')) {
+          throw declined('not remembered: this browser has not been listed for that machine before, and it was not confirmed');
+        }
+      } else if (!confirm('This browser has not connected to this machine before.\n\nMachine: ' + id + '\n\nConnect, and remember it?')) {
+        throw declined('not connected — this browser has not connected to that machine before, and it was not confirmed');
       }
       await pinMachine(sid, machineB64);
+    }
+    // declined: the person said no to trusting a machine's key. Marked, so a
+    // session that is (or is about to be) connected by its PIN carries on.
+    function declined(message) {
+      const e = new Error(message);
+      e.declined = true;
+      return e;
     }
     async function pinnedForAnySession(machineB64) {
       try {
@@ -4288,13 +4316,15 @@
     // the machine whether it now answers this device as an owner (after the
     // enroll command was run on it). Sent as the connect's own one is, with
     // the sealed-frames offer, so the machine's frames for this session stay
-    // as they are. Resolves {ok, error}; null when there is nothing to ask
-    // with (not connected, or no device key).
+    // as they are. Resolves {ok, error}, or {ok: false, and why it did not
+    // ask}: notConnected, noKey (this browser has no device key), or changed
+    // (the connection changed while it was getting ready).
     async function sendOwnerCheck(waitMs) {
-      if (!ws || ws.readyState !== WebSocket.OPEN || !cryptoKey) return null;
+      if (!ws || ws.readyState !== WebSocket.OPEN || !cryptoKey) return { ok: false, notConnected: true };
       const sock = ws;
       const dk = await loadDeviceKeyPair();
-      if (!dk || sock !== ws) return null;
+      if (sock !== ws) return { ok: false, changed: true };
+      if (!dk) return { ok: false, noKey: true };
       const eph = await newEphemeralX25519();
       const exIDBytes = crypto.getRandomValues(new Uint8Array(16));
       const exID = Array.from(exIDBytes).map(b => b.toString(16).padStart(2, '0')).join('');
@@ -4302,7 +4332,7 @@
       let answered;
       const result = new Promise((res) => { answered = res; });
       ownerAttempts.set(exID, { eph, exIDBytes, viewerEph: eph.pub, devicePubRaw: dk.pubRaw, answered });
-      if (sock !== ws || sock.readyState !== WebSocket.OPEN) { ownerAttempts.delete(exID); return null; }
+      if (sock !== ws || sock.readyState !== WebSocket.OPEN) { ownerAttempts.delete(exID); return { ok: false, changed: true }; }
       sock.send(JSON.stringify({
         type: 'own_init', ex_id: exID,
         data: u8ToBase64(eph.pub),
@@ -4322,10 +4352,16 @@
     // confirmOwnerHere: after Done, asks the machine (up to three times, a
     // busy or slow machine can miss one) whether it answers this device as an
     // owner; recorded only from its verified answer.
-    async function confirmOwnerHere() {
+    async function confirmOwnerHere(gen) {
       for (let i = 0; i < 3; i++) {
+        if (gen !== ownCheckGen) return { ok: false, quiet: true };
         const r = await sendOwnerCheck(6000);
-        if (r === null) return { ok: false, error: cryptoKey ? 'This browser has no device key to check with.' : 'Not connected to this machine: connect, then press Done again.' };
+        if (gen !== ownCheckGen) return { ok: false, quiet: true };
+        // The connection changed: this check ends quietly (the new one
+        // reset Done, see ownCheckGen).
+        if (r.changed) return { ok: false, quiet: true };
+        if (r.noKey) return { ok: false, error: 'This browser has no device key to check with.' };
+        if (r.notConnected) return { ok: false, error: 'Not connected to this machine: connect, then press Done again.' };
         if (r.ok || !r.silent) return r;
       }
       return { ok: false, error: 'This machine does not answer this device as an owner yet. Run the command on it, then press Done again.' };
@@ -7766,6 +7802,7 @@
       if (ws) {
         try { ws.onopen = null; ws.onmessage = null; ws.onclose = null; ws.onerror = null; ws.close(); } catch (_) {}
       }
+      moveOwnCheckOn();
       ws = e.ws;
       cryptoKey = e.cryptoKey;
       sealState = e.sealState;
@@ -7993,6 +8030,7 @@
 
       const dialStart = Date.now();
       pakeBusyTries = 0; // each connection gets its own few retries
+      moveOwnCheckOn();
       ws = new WebSocket(relayURL(sessionId));
       {
         const rawSend = ws.send.bind(ws);
@@ -8208,15 +8246,35 @@
             ownerGaveUp('busy');
           }
           break;
-        case 'own_resp':
+        case 'own_resp': {
+          // On a session already keyed (a check after Done, or the PIN got in
+          // first) the answer is only recorded from: no key is coming from it,
+          // and its failure never touches the session (recordFromOwnerAnswer).
+          if (cryptoKey) { completeOwner(msg).catch(() => {}); break; }
+          let installed = false;
           try {
             const done = completeOwner(msg);
             keyComing = { sock: msgSock, done: done.catch(() => {}) };
-            // Only an answer that installed the key names the key's exchange:
-            // one recorded from on an already keyed session does not.
-            if ((await done) === true && cryptoKey && ws === msgSock) keyExID = String(msg.ex_id || '');
+            installed = (await done) === true;
+            // Only an answer that installed the key names the key's exchange.
+            if (installed && cryptoKey && ws === msgSock) keyExID = String(msg.ex_id || '');
           } catch (e) {
             if (ws !== msgSock) break; // an older connection's answer; this one is unaffected
+            // The PIN has keyed the session meanwhile, or is on its way and
+            // the person said no to the machine's key: the owner answer is
+            // only not used (not recorded), and the session carries on.
+            if (cryptoKey || (e && e.declined && pinValue)) {
+              dbg('owner answer not used: ' + ((e && e.message) || e));
+              ownNote = 'This machine was not remembered as yours.';
+              if (typeof renderHost === 'function') renderHost();
+              if (!cryptoKey) {
+                // No key is coming from this answer: the PIN's handshake may
+                // go ahead (racePinHandshake waits while one is).
+                if (keyComing && keyComing.sock === msgSock) keyComing = null;
+                racePinHandshake(msgSock);
+              }
+              break;
+            }
             if (kexTimer) { clearTimeout(kexTimer); kexTimer = 0; }
             if (ownerTimer) { clearTimeout(ownerTimer); ownerTimer = 0; }
             setStatus('Owner connect failed: ' + e.message, 'error'); forgetCachedScreen(sessionId);
@@ -8224,8 +8282,12 @@
             try { ws.close(); } catch (_) {}
             break;
           }
+          // Recorded only, or not this answer's to finish: the session's flow
+          // is started by whatever installed the key.
+          if (!installed) break;
           startSessionFlow();
           break;
+        }
         case 'pake_busy': {
           // The relay or the machine is pacing PIN handshakes. Wait as asked,
           // then start a fresh handshake on this socket; a few times at most.
@@ -11365,13 +11427,20 @@
       // owner; only its verified answer records the machine (and so lists it in
       // Machines) and puts the enroll offer away. No page reload needed.
       if (e.target.closest('.own-done')) {
-        if (ownChecking) return;
+        // One check at a time, and a short wait after one the machine did not
+        // answer: each answered check opens a stream on the machine.
+        if (ownChecking || Date.now() < ownDoneQuietUntil) return;
+        const gen = ownCheckGen;
         ownChecking = true; ownNote = 'Checking with this machine...'; renderHost();
-        confirmOwnerHere().then((r) => {
+        confirmOwnerHere(gen).then((r) => {
+          if (gen !== ownCheckGen || r.quiet) return;
           if (r.ok) { iOwnThisMachine = true; ownReenroll = false; ownRevealed = false; ownCopied = false; ownNote = ''; }
-          else ownNote = r.error || 'This machine did not confirm this device as an owner.';
-        }).catch((err) => { ownNote = (err && err.message) || 'This machine did not confirm this device as an owner.'; })
-          .finally(() => { ownChecking = false; renderHost(); });
+          else {
+            ownNote = r.error || 'This machine did not confirm this device as an owner.';
+            ownDoneQuietUntil = Date.now() + OWN_DONE_COOLDOWN_MS;
+          }
+        }).catch((err) => { if (gen === ownCheckGen) ownNote = (err && err.message) || 'This machine did not confirm this device as an owner.'; })
+          .finally(() => { if (gen === ownCheckGen) { ownChecking = false; renderHost(); } });
         return;
       }
       if (e.target.closest('.host-own')) {
