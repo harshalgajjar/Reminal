@@ -97,6 +97,11 @@ func xmlEscape(s string) string {
 // root) and the platform code creates + loads the service into that user's
 // domain (launchctl asuser / systemctl --user), chowning files to them.
 
+// ErrNoServiceManager is InstallDaemonService's error when this system has no
+// service manager for the user that could ever start the service (Linux: no
+// systemd user manager answers). Nothing is left installed then.
+var ErrNoServiceManager = errors.New("no service manager answers for this user here")
+
 // InstallDaemonService installs and starts the background-host login service for
 // the owning user. Idempotent. Safe to call right after enrolling an owner, as
 // root (under sudo) or as the user.

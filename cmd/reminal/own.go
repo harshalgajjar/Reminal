@@ -5,6 +5,7 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"os/user"
@@ -174,7 +175,12 @@ func enrolledAccountName() string {
 // succeeded, so a service hiccup must not fail the command — we just tell the
 // user the machine will then only be reachable while a session is up.
 func enableBackgroundHost() {
-	if err := client.InstallDaemonService(); err != nil {
+	if err := client.InstallDaemonService(); errors.Is(err, client.ErrNoServiceManager) {
+		// Nothing was left installed: say why, in plain words.
+		fmt.Println("  " + cDim("This machine's reminal service could not be set up here: no service manager answers for this user."))
+		fmt.Println("  " + cDim("This machine is reachable while a reminal session is open on it."))
+		return
+	} else if err != nil {
 		fmt.Println("  " + cDim("(background host not enabled: "+err.Error()+")"))
 		fmt.Println("  " + cDim("This machine stays reachable to you only while a session is running."))
 		return

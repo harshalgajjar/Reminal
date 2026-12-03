@@ -76,11 +76,16 @@ func runDirectoryHost(stop <-chan struct{}, isDaemon bool, version string) {
 				continue
 			}
 			// A machine that has a daemon (its service installed, or its pid
-			// alive: started by hand, hung, or re-exec'ing) whose daemon does
-			// not answer. Windows starts it again from here (no service
-			// manager restarts it there). A session serves in its place only
-			// once it has been quiet for dirHostDownGrace: a daemon starting
-			// or restarting is not taken for one that is down.
+			// alive: started by hand, or re-exec'ing) whose daemon does not
+			// answer. Windows starts it again from here (no service manager
+			// restarts it there). Once it has been quiet for dirHostDownGrace
+			// (a daemon starting or restarting is not taken for one that is
+			// down), a session serves the machine if it can take the lock:
+			// that is, when the daemon is not running. A daemon that is alive
+			// but not answering (stopped, or stuck) still holds the lock and
+			// its relay connection, so nothing takes over until it runs again
+			// or is ended; the CLI and doctor say "isn't running" for it from
+			// the same ping.
 			if serviceInstalledHere() || daemonAlive() {
 				if !daemonAlive() {
 					if exe, err := os.Executable(); err == nil {
@@ -599,9 +604,10 @@ const (
 	dirHostAliveTimeout = time.Second
 	// dirHostDownGrace is how long the daemon must have failed to answer,
 	// on a machine that has one (its service installed, or its pid alive),
-	// before a session serves in its place: a daemon starting, restarting
-	// or re-exec'ing for an upgrade is quiet for a moment, and a session
-	// must not take the channel during that.
+	// before a session tries to serve the machine (it can once the daemon
+	// is not running and so does not hold the lock): a daemon starting,
+	// restarting or re-exec'ing for an upgrade is quiet for a moment, and a
+	// session must not take the channel during that.
 	dirHostDownGrace = 8 * time.Second
 	// dirHostNudgeGap is the least time between two checks a nudge
 	// causes: a flood of nudges costs at most one owners read each gap.
@@ -617,10 +623,12 @@ const (
 
 // daemonAnswers reports whether this machine's daemon is running in the one
 // sense the directory host trusts: it answered a ping on its notes socket
-// within dirHostAliveTimeout. A pid file proves nothing here: a hung or
-// half-started daemon, or a pid since taken by another program, has one too.
-// Every daemon build answers "ping", so a session never takes the channel from
-// an older daemon either.
+// within dirHostAliveTimeout. A pid file proves nothing here: a pid since
+// taken by another program has one too, and the CLI and doctor would call a
+// stuck daemon running. (A session still cannot serve over a daemon that is
+// alive but stuck: that one keeps the lock; see runDirectoryHost.) Every
+// daemon build answers "ping", so a session never takes the channel from an
+// older daemon either.
 //
 // The answer is kept for dirHostAliveCache, in this one place: every answer
 // a session's directory gives (ServiceNotRunning) and each standing-by
