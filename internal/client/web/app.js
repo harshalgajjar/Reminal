@@ -6299,13 +6299,16 @@
     function startSessionFlow() {
       if (!cryptoKey || !agentLive) return;
       settleUploadWaiters(true); // an upload waiting for this link goes now
+      // A different machine answered and it is not yet seen: the machine
+      // warning is said now, as the key has just come, on this page's first
+      // connect or any later one (it waits for the key: paintMachineNotice);
+      // on the first, in place of "Connected to …".
+      const machineWarn = ownNoteKind === 'otherMachine' && ownNoteUnread;
+      if (machineWarn) paintMachineNotice();
       if (!helloShown) {
         helloShown = true;
         const ht = lastDialMs > 0 ? ' · handshake ' + lastDialMs + 'ms' : '';
-        // A different machine answered and it is not yet seen: the machine
-        // warning is said here instead (paintMachineNotice).
-        if (ownNoteKind === 'otherMachine' && ownNoteUnread) paintMachineNotice();
-        else helloNoteEl = viewerNote('Connected to ' + sessionId + ht + ' · AES-256-GCM end-to-end');
+        if (!machineWarn) helloNoteEl = viewerNote('Connected to ' + sessionId + ht + ' · AES-256-GCM end-to-end');
       } else if (reconnectMessagePending) {
         // We dropped (either WS hiccup or agent_offline transition)
         // and just came back. Status-bar change alone isn't enough —
@@ -6572,57 +6575,53 @@
       el.className = 'viewer-note';
       el.textContent = text;
       box.appendChild(el);
-      trimViewerNotes(box);
+      while (box.children.length > 3) box.firstChild.remove();
       setTimeout(() => { el.classList.add('gone'); setTimeout(() => el.remove(), 450); }, ms);
       return el;
-    }
-    // trimViewerNotes keeps the three newest notes; a sticky one (the
-    // machine warning) is never pushed out by them.
-    function trimViewerNotes(box) {
-      let passing = [...box.children].filter(c => !c.classList.contains('sticky'));
-      while (passing.length > 3) { passing[0].remove(); passing = passing.slice(1); }
     }
 
     // The machine warning notice: when a different machine answered for this
     // session and the person has not seen the warning yet (the Host dot's
-    // rule: ownNoteUnread), it is said once, unprompted, where the connect
-    // notice shows, in place of "Connected to …": amber, it stays until it is
-    // tapped (which opens Host) or closed, and no later note replaces it. It
+    // rule: ownNoteUnread), it is said once, unprompted, in place of
+    // "Connected to …". It is its own full-width band between the bar and the
+    // terminal (#machine-notice, a role="status"), covering nothing: the
+    // terminal gives it the room through the page's one size loop (the
+    // ResizeObserver on #terminal-wrap and TermSize), so the session sees one
+    // resize as it shows and one as it goes. It stays until its words are
+    // tapped (which opens Host) or it is closed, and nothing replaces it. It
     // goes when the warning is seen or no longer applies (setOwnNote).
-    let machineNoticeEl = null;
     function paintMachineNotice() {
+      const band = document.getElementById('machine-notice');
+      if (!band) return;
       // Closed (not tapped) on this page: not said again for this warning
       // here; the dot stays until Host is opened.
       const want = ownNoteKind === 'otherMachine' && ownNoteUnread && !!cryptoKey && machineNoticeClosed !== ownNoteId;
       if (!want) {
-        if (machineNoticeEl) { machineNoticeEl.remove(); machineNoticeEl = null; }
+        if (!band.hidden) { band.hidden = true; band.textContent = ''; }
         return;
       }
-      if (machineNoticeEl && machineNoticeEl.isConnected) return;
-      const box = document.getElementById('viewer-notes');
-      if (!box) return;
+      if (!band.hidden) return;
       // It says what "Connected to …" would have, and more: that one goes.
       if (helloNoteEl) { helloNoteEl.remove(); helloNoteEl = null; }
-      const el = document.createElement('div');
-      el.className = 'viewer-note warn sticky';
-      el.setAttribute('role', 'button');
-      el.tabIndex = 0;
-      const txt = document.createElement('span');
-      txt.textContent = 'A different machine answered. Don\'t type anything private yet. Tap Host for details.';
+      // Two buttons side by side in the status: its words, filling the band
+      // (so the whole band opens Host), and the close. Real buttons: each is
+      // reached by Tab, and Enter and Space work on each.
+      const open = document.createElement('button');
+      open.className = 'vn-open';
+      open.textContent = MACHINE_NOTICE_TEXT;
       const close = document.createElement('button');
       close.className = 'vn-close';
       close.setAttribute('aria-label', 'Close');
       close.textContent = '×';
-      el.append(txt, close);
-      const openHost = () => { const h = document.getElementById('host'); if (h) h.open = true; };
-      el.addEventListener('click', (e) => {
-        if (e.target === close) { machineNoticeClosed = ownNoteId; el.remove(); if (machineNoticeEl === el) machineNoticeEl = null; return; }
-        openHost(); // seen: the Host toggle clears the dot and this notice
-      });
-      el.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === el) { e.preventDefault(); openHost(); } });
-      box.appendChild(el);
-      machineNoticeEl = el;
+      // Opening Host marks the warning seen: the Host toggle clears the dot
+      // and this band.
+      open.addEventListener('click', () => { const h = document.getElementById('host'); if (h) h.open = true; });
+      close.addEventListener('click', () => { machineNoticeClosed = ownNoteId; band.hidden = true; band.textContent = ''; });
+      band.replaceChildren(open, close);
+      band.hidden = false;
     }
+    // The machine warning's words, in this one place.
+    const MACHINE_NOTICE_TEXT = 'A different machine answered. Don\'t type anything private yet. Open Host for details.';
     let helloNoteEl = null; // the "Connected to …" notice, while it shows
     let machineNoticeClosed = ''; // the warning whose notice was closed on this page
 

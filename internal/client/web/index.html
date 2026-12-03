@@ -243,11 +243,15 @@
     #held-chip button[hidden] { display: none; }
     .viewer-note { background: rgba(22, 27, 34, 0.94); border: 1px solid #30363d; color: #c9d1d9; font-size: 12.5px; line-height: 1.35; padding: 6px 12px; border-radius: 6px; text-align: center; overflow-wrap: anywhere; transition: opacity .4s; }
     .viewer-note.gone { opacity: 0; }
-    /* The machine warning (paintMachineNotice in app.js): in the warning
-       amber of the alerts bar, tappable (it opens Host), with a close button.
-       It stays until tapped or closed. */
-    .viewer-note.warn { pointer-events: auto; cursor: pointer; color: #e3b341; background: rgba(43, 33, 17, 0.97); border-color: #9e6a03; display: flex; align-items: center; gap: 8px; text-align: left; }
-    .viewer-note.warn .vn-close { flex: none; background: none; border: 0; color: #e3b341; font-size: 16px; line-height: 1; padding: 2px 4px; cursor: pointer; }
+    /* The machine warning (paintMachineNotice in app.js): a full-width band
+       of its own between the bar and the terminal, in the warning amber of
+       the alerts bar, covering nothing. The terminal gives it the room (one
+       refit as it shows, one as it goes). Its words fill the band as the
+       button that opens Host; the close is its own button. */
+    #machine-notice { flex: 0 0 auto; display: flex; align-items: stretch; background: #2b2111; border-bottom: 1px solid #9e6a03; color: #e3b341; font-size: 12.5px; line-height: 1.35; }
+    #machine-notice[hidden] { display: none; }
+    #machine-notice .vn-open { flex: 1 1 auto; background: none; border: 0; margin: 0; padding: 8px 12px; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+    #machine-notice .vn-close { flex: none; background: none; border: 0; margin: 0; padding: 0 14px; color: inherit; font-size: 18px; line-height: 1; cursor: pointer; }
     /* Upload toast (uploadToast in app.js): at the foot of the terminal while
        files upload, a spinner and a bar of what has left the browser, then
        "Saving" until the machine says it wrote the file, then where it landed. */
@@ -2319,6 +2323,7 @@
     <div id="status" class="">Session + PIN required</div>
   </header>
   <script data-build="header"></script>
+  <div id="machine-notice" role="status" hidden></div>
   <div id="terminal-wrap">
     <div id="terminal"></div>
     <div id="overlay"><span id="overlay-text">Connecting…</span></div>
