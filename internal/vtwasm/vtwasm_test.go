@@ -266,6 +266,38 @@ func TestACallPastItsTimeLimitIsAnError(t *testing.T) {
 	}
 }
 
+// A resize rewraps every row of the scrollback in one call, which cannot be
+// cut into pieces as a write can: it is bounded as a format is (formatLimit),
+// not as one call of a few rows (callLimit). With a full scrollback of long
+// lines a resize took about 0.2 s here, 0.6 s under -race, and on a loaded
+// runner it passed callLimit (2 s): the instance was closed and the session's
+// terminal stopped for good. Still bounded: past formatLimit it fails.
+func TestAResizeIsBoundedAsAFormatIsNotAsOneCall(t *testing.T) {
+	v, err := New(200, 50, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	if _, err := v.Write([]byte(strings.Repeat(strings.Repeat("alpha beta ", 17)+"\r\n", 2000))); err != nil {
+		t.Fatal(err)
+	}
+	savedCall, savedFormat := callLimit, formatLimit
+	defer func() { callLimit, formatLimit = savedCall, savedFormat }()
+	callLimit = time.Nanosecond // no call of a few rows could finish under it
+	if err := v.Resize(180, 50); err != nil || v.Err() != nil {
+		t.Fatalf("a resize under its own limit failed on the limit of one call: %v (Err %v)", err, v.Err())
+	}
+	callLimit = savedCall
+	if _, err := v.Write([]byte("after\r\n")); err != nil {
+		t.Fatalf("the terminal after the resize: %v", err)
+	}
+	// The limit it is under still holds.
+	formatLimit = time.Nanosecond
+	if err := v.Resize(160, 50); !errors.Is(err, context.DeadlineExceeded) && !errors.Is(v.Err(), context.DeadlineExceeded) {
+		t.Fatalf("a resize past formatLimit: %v (Err %v); want the deadline", err, v.Err())
+	}
+}
+
 // Thousands of style changes before a gap write back one sequence, not all
 // of them: kept as every sequence since a reset, synthetic output made each
 // step over empty cells write them all again (quadratic).

@@ -46,6 +46,11 @@ const (
 	// attnPromptRows is how much of the bottom of the screen may overrule a
 	// harness that has said "done". A real chooser is right at the prompt.
 	attnPromptRows = 5
+	// attnPausedRows is how far up from the bottom a paused header and its
+	// chooser are looked for together (attnPausedChooser): a little more than
+	// attnPromptRows, since a paused screen stacks a header, a line of prose
+	// and the options above its retry spinner.
+	attnPausedRows = 8
 	// A screen unchanged for at least this long counts as "settled". Agent
 	// spinners/elapsed-time counters repaint faster than this, so an actively
 	// working agent stays "working"; a blocked or finished one goes settled.
@@ -363,7 +368,8 @@ func (a *Agent) runAttention(logPath string, stop <-chan struct{}) {
 			hookSpoke[prog] = true
 		}
 		state, source := resolveAttn(screenState, hs, last, fgAt, idleMs,
-			asking, attnLooksBusy(bottom), hookTurns[prog], hookSpoke[prog], attnEmptyBoxAtBottom(bottom))
+			asking, attnLooksBusy(bottom), hookTurns[prog], hookSpoke[prog], attnEmptyBoxAtBottom(bottom),
+			agentActive && attnPausedChooser(attentionProbeTail(render, attnPausedRows)))
 		if a.harnessDown() {
 			// It cannot work at all: that is what to report, not what it
 			// looked like it was doing when it took the message.
@@ -726,7 +732,7 @@ func (a *Agent) setAttnState(state string) {
 // notice for another — and each move read as "working", then "done": a turn
 // nobody took, filed for review.
 func resolveAttn(screenState string, hs *session.HookState, lastActivity, fgAt time.Time, idleMs int64,
-	promptOnScreen, busyOnScreen, turnsByHook, spokeHere, restOnScreen bool) (state, source string) {
+	promptOnScreen, busyOnScreen, turnsByHook, spokeHere, restOnScreen, pausedPrompt bool) (state, source string) {
 	state, source = screenState, "screen"
 	switch {
 	case hs == nil:
@@ -802,6 +808,17 @@ func resolveAttn(screenState string, hs *session.HookState, lastActivity, fgAt t
 	// unless a prompt is still on screen, which is the question itself.
 	if (state == "done" || (state == "input" && source == "hook" && !promptOnScreen)) && busyOnScreen {
 		state, source = "working", "screen(busy)"
+	}
+	// A chooser the model put up while it is paused — its safeguards flagged
+	// the message, or it is between automatic retries — needs the person,
+	// whatever else has been read. The turn never ended (no Stop fires while
+	// it waits on the person), so the hook can still read "working"; and the
+	// "Waiting for API response · will retry in …" spinner Claude Code draws
+	// under the chooser keeps the screen moving, so the screen reads "working"
+	// too. The chooser outranks both — only the person can answer it. A real
+	// auto-retry clears the chooser on its own, and this falls away with it.
+	if pausedPrompt {
+		state, source = "input", "screen(paused)"
 	}
 	return state, source
 }
@@ -1030,6 +1047,70 @@ var attnDialogMarks = map[string]*regexp.Regexp{
 func attnDialogOnScreen(prog, render string) bool {
 	re := attnDialogMarks[prog]
 	return re != nil && re.MatchString(stripANSI(render))
+}
+
+// attnPausedChooser reports whether the screen shows a chooser the model put up
+// while paused: one of attnPausedAnchors, with a chooser (a marked numbered
+// option and at least one more numbered option) in the rows a prompt can be in.
+// This "needs you" state has to outrank the "Waiting for API response · will
+// retry in …" spinner Claude Code draws below the chooser — which keeps the
+// screen moving so it would otherwise read as working — and a hook still at
+// "working" because the turn is blocked on the person.
+//
+// Only attnPromptRegion's rows are read — the chooser, or the footer under an
+// input box, never the box's own line or the transcript above it — so a lead
+// quoting a paused screen above a session's idle box is not taken for one, and
+// a number typed into the box under "Session paused. Start typing to resume" is
+// not an option. A chooser is two or more numbered choices, which the box's one
+// line is not; the anchor on its own (prose, a quote) is not enough.
+func attnPausedChooser(tail string) bool {
+	region := attnPromptRegion(tail)
+	if !attnChooserRows(strings.Split(region, "\n")) {
+		return false
+	}
+	flat := attnFlat(region)
+	for _, a := range retryPausedAnchors {
+		if strings.Contains(flat, a) {
+			return true
+		}
+	}
+	return false
+}
+
+// attnChooserRows reports whether rows hold a chooser: a marked option (the
+// caret ❯/›/> then a number, as Claude Code draws the highlighted choice) and
+// at least one more numbered option in all. An input box's own line, even with
+// a number typed into it ("❯ 1. …"), is one option alone, never a chooser; a
+// bare caret or a single numbered line in prose is not a chooser either.
+func attnChooserRows(rows []string) bool {
+	options, marked := 0, false
+	for _, r := range rows {
+		l := attnInputLine(r)
+		if l == "" {
+			continue
+		}
+		if rest, ok := attnCutCaret(l); ok {
+			if attnOptionRe.MatchString(rest) {
+				options, marked = options+1, true
+			}
+			continue
+		}
+		if attnOptionRe.MatchString(l) {
+			options++
+		}
+	}
+	return marked && options >= 2
+}
+
+// attnCutCaret strips a chooser caret (❯/›/>) from the front of a row, reporting
+// whether one was there and what follows it (trimmed).
+func attnCutCaret(l string) (string, bool) {
+	for _, m := range []string{"❯", "›", ">"} {
+		if rest, ok := strings.CutPrefix(l, m); ok {
+			return strings.TrimSpace(rest), true
+		}
+	}
+	return "", false
 }
 
 // attnReadScreen is what the screen says: the state (classifyAttnFor, on its

@@ -284,7 +284,18 @@ func (v *Terminal) Resize(cols, rows int) error {
 		return v.err
 	}
 	v.changed()
-	if rc := v.call("ghostty_terminal_resize", v.t, uint64(clamp16(cols)), uint64(clamp16(rows)), 0, 0); rc != 0 {
+	// A resize rewraps every row of the scrollback, in one call that cannot
+	// be cut into pieces as a write is: bounded as a format is, which reads
+	// all of it too (formatLimit), not as a call of a few rows. Under
+	// callLimit a full scrollback's rewrap on a loaded machine ran past it,
+	// and the instance was closed.
+	v.limit = formatLimit
+	defer func() { v.limit = 0 }()
+	rc := v.call("ghostty_terminal_resize", v.t, uint64(clamp16(cols)), uint64(clamp16(rows)), 0, 0)
+	if v.err != nil {
+		return v.err // a failed call gives 0, which is not "resized"
+	}
+	if rc != 0 {
 		return fmt.Errorf("vtwasm: resize: %d", int32(rc))
 	}
 	return nil

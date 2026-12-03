@@ -4288,6 +4288,15 @@
       const k = e && e.kind;
       return k === 'declined' || k === 'otherMachine' || k === 'changed' ? k : 'unchecked';
     }
+    // ownerConnectFailedText: the status line when an owner connect with no
+    // PIN to fall back on ends, in the notes' words, one per cause.
+    function ownerConnectFailedText(e) {
+      switch (ownerAnswerKind(e)) {
+        case 'declined': return 'Not connected: this machine was not saved as yours.';
+        case 'otherMachine': return 'Not connected: a different machine answered than the one this browser knows for this session.';
+      }
+      return 'Not connected: this machine\'s answer could not be checked.';
+    }
     const OWN_NOTE_DECLINED = 'Not saved as yours.';
     // What to do is added where it is shown (ownNoteHTML): " Try Done again."
     // where a Done button is, else " Reload the page to try again."
@@ -5553,7 +5562,7 @@
         if (!svcDown.firstChild) {
           const START = 'reminal daemon --install';
           const what = document.createElement('div');
-          what.textContent = "This machine's reminal service isn't running.";
+          what.className = 'svc-what';
           const how = document.createElement('div');
           const cmd = document.createElement('code');
           cmd.textContent = START;
@@ -5562,6 +5571,12 @@
           copy.type = 'button';
           copy.className = 'svc-copy';
           copy.textContent = 'Copy';
+          // The button's result, said to a screen reader (politely, and
+          // only this: the row is not made live).
+          const said = document.createElement('span');
+          said.className = 'svc-said';
+          said.setAttribute('aria-live', 'polite');
+          const say = (text) => { said.textContent = ''; setTimeout(() => { said.textContent = text; }, 50); };
           let back = 0;
           copy.addEventListener('click', async (e) => {
             e.stopPropagation(); // the row behind it opens a session
@@ -5569,19 +5584,27 @@
             try {
               await navigator.clipboard.writeText(START);
               copy.textContent = 'Copied';
+              say('Copied');
               back = setTimeout(() => { copy.textContent = 'Copy'; }, 2000);
             } catch (_) {
               // Stays until the next tap: time to find and select the text.
               copy.textContent = 'Select it to copy';
+              say('Select it to copy');
             }
           });
           how.textContent = 'To start it, run this on that machine:';
           // The command and its button on a line of their own, kept together.
           const line = document.createElement('div');
           line.className = 'svc-line';
-          line.append(cmd, copy);
+          line.append(cmd, copy, said);
           svcDown.append(what, how, line);
         }
+        // Named as the row names the machine (its name, or its hostname, or
+        // the label it shows when it has neither), as text, never markup; a
+        // row that shows none keeps "This machine's".
+        const shown = ((box.querySelector('.machine-name') || {}).textContent || '').trim();
+        const whatEl = svcDown.querySelector('.svc-what');
+        if (whatEl) whatEl.textContent = (shown ? shown + "'s" : "This machine's") + " reminal service isn't running.";
       } else if (svcDown) svcDown.remove();
       // Colour the (online) machine dot by what its sessions need — anything
       // awaiting you wins, else anything working, else stay green (idle / all
@@ -8588,7 +8611,10 @@
             }
             if (kexTimer) { clearTimeout(kexTimer); kexTimer = 0; }
             if (ownerTimer) { clearTimeout(ownerTimer); ownerTimer = 0; }
-            setStatus('Owner connect failed: ' + e.message, 'error'); forgetCachedScreen(sessionId);
+            // In plain words by cause, as the notes say it; what was thrown
+            // stays in the debug log.
+            dbg('owner connect failed: ' + ((e && e.message) || e));
+            setStatus(ownerConnectFailedText(e), 'error'); forgetCachedScreen(sessionId);
             fatal = true;
             try { ws.close(); } catch (_) {}
             break;
