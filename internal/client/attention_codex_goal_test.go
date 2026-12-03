@@ -65,7 +65,7 @@ func TestCodexChoosersAreAQuestion(t *testing.T) {
 				t.Errorf("screen: %q (asking %v), want input (asking)", state, asking)
 			}
 			hs := &session.HookState{State: "done", TS: time.Now().Add(-time.Minute)}
-			if got, _ := resolveAttn(state, hs, time.Now().Add(-time.Minute), time.Time{}, 60000, asking, false, false, false, false); got != "input" {
+			if got, _ := resolveAttn(state, hs, time.Now().Add(-time.Minute), time.Time{}, 60000, asking, false, false, false, false, false); got != "input" {
 				t.Errorf("with its hook at done: %q, want input", got)
 			}
 			if got := a.speechBlocked(); got != speechAsking {
