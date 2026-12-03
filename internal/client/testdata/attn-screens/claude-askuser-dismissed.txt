@@ -1,0 +1,13 @@
+⏺ Userdeclinedtoanswerquestions
+ ⎿ ·Whichtestshouldtheovernightlooprun?(Ifoundseveral—eachsoakisheavy,needsatokenfile,
+andrunsoneatatime;hostloadishighrightnowsoI'llletthemqueue.)(soak-a/soak-b/lighterrig/
+TOKEN_FILEpath)
+·Whenarunsurfacesabug,howshouldIhandlefixesovernight?(Branch+PR,thenreview/
+Fixlocally,log,don'tpush/Logfindingsonly)
+
+✻Workedfor2m53s·done7:12PM
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+──────────────────────────────────────────────────────────────────────────────────────────────────────────
+⏵⏵bypasspermissionson (shift+tabtocycle)✔Updateinstalled·Restarttoupdate

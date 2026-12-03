@@ -363,7 +363,7 @@ func (a *Agent) runAttention(logPath string, stop <-chan struct{}) {
 			hookSpoke[prog] = true
 		}
 		state, source := resolveAttn(screenState, hs, last, fgAt, idleMs,
-			asking, attnLooksBusy(bottom), hookTurns[prog], hookSpoke[prog])
+			asking, attnLooksBusy(bottom), hookTurns[prog], hookSpoke[prog], attnEmptyBoxAtBottom(bottom))
 		if a.harnessDown() {
 			// It cannot work at all: that is what to report, not what it
 			// looked like it was doing when it took the message.
@@ -726,7 +726,7 @@ func (a *Agent) setAttnState(state string) {
 // notice for another — and each move read as "working", then "done": a turn
 // nobody took, filed for review.
 func resolveAttn(screenState string, hs *session.HookState, lastActivity, fgAt time.Time, idleMs int64,
-	promptOnScreen, busyOnScreen, turnsByHook, spokeHere bool) (state, source string) {
+	promptOnScreen, busyOnScreen, turnsByHook, spokeHere, restOnScreen bool) (state, source string) {
 	state, source = screenState, "screen"
 	switch {
 	case hs == nil:
@@ -766,6 +766,20 @@ func resolveAttn(screenState string, hs *session.HookState, lastActivity, fgAt t
 				state, source = "working", "output(resumed)"
 			}
 		}
+	}
+	// A harness settled at its own empty input box is at rest, whatever its
+	// hook last said. A question or an approval dismissed with Esc ends the
+	// turn by an interrupt, and Claude Code fires no Stop for an interrupt:
+	// nothing after the question's "needs you" says the turn ended, and an
+	// idle notice a minute later says "needs you" again. So "input" stayed
+	// with nobody being asked anything, every message for the session held
+	// back. The screen settles on the empty box (a chooser or an approval is
+	// drawn in its place; a cue below it is a question, asking), with nothing
+	// running: done, read just as a "done" hook over the same screen is. Past
+	// attnHookGrace only: the box may be the question's own, not drawn yet.
+	if state == "input" && source == "hook" && restOnScreen && screenState == "done" && !promptOnScreen && !busyOnScreen &&
+		hs != nil && time.Since(hs.TS) > attnHookGrace {
+		state, source = "done", "screen(at rest)"
 	}
 	// A prompt visible on screen wins over a "done" hook. Claude Code fires
 	// Stop (→ done) when it yields for an AskUserQuestion or ends a turn on a
@@ -1257,4 +1271,19 @@ func attentionForegroundName(pid int) string {
 		name = name[i+1:] // ps may print the full path; keep the basename
 	}
 	return name
+}
+
+// attnEmptyBoxAtBottom reports whether the screen's bottom rows end in the
+// harness's own input box with nothing typed in it: a rule, an empty prompt
+// row, a rule, then only its footer. That is a harness at rest. A chooser or
+// an approval is drawn in the box's place, and text typed in is a person at
+// work, so neither is.
+func attnEmptyBoxAtBottom(tail string) bool {
+	rows := strings.Split(strings.TrimRight(stripANSI(tail), "\n"), "\n")
+	for i := len(rows) - 1; i >= 2 && len(rows)-1-i <= attnPromptRows; i-- {
+		if attnIsRule(rows[i]) {
+			return attnIsEmptyInput(rows[i-1]) && attnIsRule(rows[i-2])
+		}
+	}
+	return false
 }

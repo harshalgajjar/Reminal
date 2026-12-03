@@ -103,6 +103,8 @@ var copiedHeaders = map[string]map[string]string{
 	"voice/NOTICE":          voiceHeaders,
 	"voice/assets.js":       voiceHeaders,
 	"voice/integrity.js":    voiceHeaders,
+	"voice/engine.js":       voiceHeaders,
+	"voice/stored.js":       voiceHeaders,
 	"voice/hashes.js":       voiceHeaders,
 	"voice/tuning.js":       voiceHeaders,
 	"voice/speakable.js":    voiceHeaders,

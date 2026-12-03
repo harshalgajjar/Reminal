@@ -232,6 +232,9 @@ var harnessLoginScreens = map[string][]loginRow{
 		loginParagraphs("", "youraccount", `youraccounthasbeentemporarilysuspended\.?`+kiroRequestEnd),
 		loginParagraphs("", "kiroaccess", `kiroaccessnotavailableforthisaccount\.?`+kiroRequestEnd),
 		loginParagraphs("", "youdon", `youdon.?thaveakiroseatyet\.askyouradministratortoassignyouaseat\.?`+kiroRequestEnd),
+		// Kiro CLI 3.8.1's signed-out line ("You are not logged in. Please
+		// log in with `kiro-cli login`.").
+		loginParagraphs("", "youarenotloggedin", `youarenotloggedin\.pleaseloginwith`+kiroLogin+`\.?`+kiroRequestEnd),
 	),
 	// Gemini CLI: no way to sign in chosen yet; its Google sign-in waiting
 	// for the code; its API key dialog; no key at all; and a key it cannot
@@ -530,7 +533,7 @@ var harnessLoginScreens = map[string][]loginRow{
 		// Remote Control's sign-in on this machine, expired or no longer
 		// trusted, by its code (after the session's name when it has one).
 		`(?:[^·:()"]{1,64}\()?(?:session_stale_relogin\)?:thesign-inonthismachinehasexpired|untrusted_device\)?:theservernolongeracceptsthismachine.?sdeviceproof)\.signinagainonthismachine,thenopenthesessionagain`,
-	), claudeNothingSent, claudeGatewaySignIn),
+	), claudeNothingSent, claudeResumeSignIn, claudeGatewaySignIn),
 }
 
 // opencodeGitLabKeyMissing is the same from OpenCode's GitLab provider, which

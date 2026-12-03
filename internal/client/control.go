@@ -243,6 +243,11 @@ func (a *Agent) handleControlConn(conn net.Conn) {
 			return
 		}
 		_, _ = fmt.Fprintln(conn, "ok")
+	case line == "dirhost":
+		// `reminal add owner` wrote an owner (TellDirectoryHosts), or the
+		// daemon started: look at the directory channel again now.
+		NudgeDirectoryHost()
+		_, _ = fmt.Fprintln(conn, "ok")
 	case line == "rekey":
 		// The owner set may have changed (`reminal owners revoke`, a
 		// self-revoke: RekeySessions). Every viewer shares this process's

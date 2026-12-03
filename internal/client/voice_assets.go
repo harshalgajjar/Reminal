@@ -78,7 +78,7 @@ func serveVoiceAssets(mux *http.ServeMux) {
 			http.NotFound(w, r)
 			return
 		}
-		for _, h := range []string{"Range", "If-None-Match", "If-Modified-Since"} {
+		for _, h := range []string{"Range", "If-Range", "If-None-Match", "If-Modified-Since"} {
 			if v := r.Header.Get(h); v != "" {
 				req.Header.Set(h, v)
 			}
