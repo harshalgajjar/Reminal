@@ -100,6 +100,8 @@ func runAddOwner(args []string) error {
 	enableBackgroundHost()
 	// And tell this machine's sessions and daemon now, so a first owner
 	// sees it listed at once rather than at their next minute's recheck.
+	// Said once: after a start that failed, the "isn't running" note (which
+	// says what follows from it), or nothing more if it started meanwhile.
 	if client.TellDirectoryHosts(sayServiceWait) {
 		sayServiceDown()
 	}
@@ -174,18 +176,26 @@ func enrolledAccountName() string {
 // machine's directory host running when idle. Best-effort: enrollment already
 // succeeded, so a service hiccup must not fail the command — we just tell the
 // user the machine will then only be reachable while a session is up.
+//
+// A service installed but not started now has its reason said here, in one
+// plain line; whether it is running a moment later, and how to start it, is
+// said once after (runAddOwner).
 func enableBackgroundHost() {
-	if err := client.InstallDaemonService(); errors.Is(err, client.ErrNoServiceManager) {
+	err := client.InstallDaemonService()
+	var se *client.ServiceStartError
+	switch {
+	case errors.Is(err, client.ErrNoServiceManager):
 		// Nothing was left installed: say why, in plain words.
 		fmt.Println("  " + cDim("This machine's reminal service could not be set up here: no service manager answers for this user."))
 		fmt.Println("  " + cDim("This machine is reachable while a reminal session is open on it."))
-		return
-	} else if err != nil {
+	case errors.As(err, &se):
+		fmt.Println("  " + cDim("This machine's reminal service could not be started: "+se.Reason))
+	case err != nil:
 		fmt.Println("  " + cDim("(background host not enabled: "+err.Error()+")"))
 		fmt.Println("  " + cDim("This machine stays reachable to you only while a session is running."))
-		return
+	default:
+		fmt.Println("  " + cDim("Background host enabled — this machine stays reachable to you even when idle."))
 	}
-	fmt.Println("  " + cDim("Background host enabled — this machine stays reachable to you even when idle."))
 }
 
 // The background daemon is a PERMANENT local service on every platform now: it is

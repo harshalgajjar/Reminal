@@ -74,8 +74,10 @@ func installService(exe string, u *user.User) error {
 		}
 		if !unitEnabled(u) {
 			_ = os.Remove(unitPath)
+			return fmt.Errorf("systemctl --user enable --now: %v: %s", err, out)
 		}
-		return fmt.Errorf("systemctl --user enable --now: %v: %s", err, out)
+		// Installed, not started: why, in the system's words.
+		return serviceStartError(fmt.Errorf("systemctl --user enable --now: %v: %s", err, out), out)
 	}
 	return nil
 }

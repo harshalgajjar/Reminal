@@ -74,4 +74,9 @@ func TestAUnitAManagerCouldNotStartIsKept(t *testing.T) {
 	if !serviceInstalled(u) {
 		t.Error("an enabled unit whose manager answered does not count as installed")
 	}
+	// Said to the person as one line, in the system's words.
+	var se *ServiceStartError
+	if !errors.As(err, &se) || se.Reason != "Failed to connect to bus: No medium found" {
+		t.Errorf("error %v: want a ServiceStartError with the manager's line as its reason", err)
+	}
 }

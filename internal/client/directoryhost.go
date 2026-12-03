@@ -859,4 +859,4 @@ func ServiceStillDown(d time.Duration, waiting func()) bool {
 
 // ServiceWaitNote is what `reminal add owner` says while it waits for the
 // reminal service it has just installed or started.
-const ServiceWaitNote = "Waiting up to 3 seconds for this machine's reminal service to start..."
+const ServiceWaitNote = "Waiting up to 3 seconds for this machine's reminal service to start…"

@@ -100,7 +100,12 @@ func installService(exe string, u *user.User) error {
 	if pid, ok := daemonPID(); ok && proc.Alive(pid) {
 		return nil // already running; the Run key covers future logons
 	}
-	return spawnDetachedDaemon(exe)
+	if err := spawnDetachedDaemon(exe); err != nil {
+		// The Run key stays: it starts the service at the next logon, so the
+		// service is installed, not started (ServiceStartError).
+		return serviceStartError(err, nil)
+	}
+	return nil
 }
 
 // uninstallService deletes the Run-key entry (missing = already uninstalled)
