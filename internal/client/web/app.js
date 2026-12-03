@@ -614,6 +614,8 @@
     let ownCopied = false;
     let ownRevealed = false; // the raw id string is hidden by default (it's ugly)
     let ownErr = '';
+    let ownNote = '';        // what Done's check found (or that it is checking), under the enroll command
+    let ownChecking = false; // Done's check is under way
     let iOwnThisMachine = false; // true once we've owner-connected to the current machine → hide the enroll offer
     // keyByPin: this socket's session key came by the PIN handshake, so the
     // machine did not answer this device as an owner here, whatever it did
@@ -2007,9 +2009,11 @@
         // Once they've seen or copied the command, a Done button re-checks and
         // re-renders so they don't have to reload the page after running it.
         if (ownRevealed || ownCopied) {
-          html += ' <button class="own-done">Done — I ran it</button>';
+          html += ' <button class="own-done"' + (ownChecking ? ' disabled' : '') + '>Done, I ran it</button>';
         }
-        html += '</div></div>';
+        html += '</div>';
+        if (ownNote) html += '<div class="own-label own-note">' + escHTML(ownNote) + '</div>';
+        html += '</div>';
       } else {
         html += '<button class="host-desktop host-own">Own this machine</button>';
       }
@@ -4168,15 +4172,20 @@
     // handshake can bring a second answer while the first is still being
     // checked or confirmed. A new connection is not held up by the old one's.
     let ownerCheckingSock = null;
+    // completeOwner: true when this answer installed the session key.
     async function completeOwner(msg) {
-      if (ownerCheckingSock === ws) return;
+      if (ownerCheckingSock === ws) return false;
       const sock = ws;
       ownerCheckingSock = sock;
-      try { await completeOwnerChecked(msg); } finally { if (ownerCheckingSock === sock) ownerCheckingSock = null; }
+      try { return await completeOwnerChecked(msg); } finally { if (ownerCheckingSock === sock) ownerCheckingSock = null; }
     }
     async function completeOwnerChecked(msg) {
       const att = ownerAttempts.get(msg.ex_id);
-      if (!att || cryptoKey) return;
+      if (!att) return false;
+      // Already in (the PIN won the race, or this is a check on a live
+      // session): no key to install, but a verified answer still says this
+      // device owns this machine, and the machine is recorded from it.
+      if (cryptoKey) { await recordFromOwnerAnswer(msg, att); return false; }
       const sock = ws, sid = sessionId;
       const agentEph = base64ToU8(msg.data || '');
       const machinePub = base64ToU8(msg.machine_pub || '');
@@ -4195,7 +4204,10 @@
       await checkMachineIdentity(sessionId, machineB64);
       // The check can take a while (a lookup, a question). Carry on only if
       // this is still the connection and the attempt it was for.
-      if (ws !== sock || sessionId !== sid || cryptoKey || ownerAttempts.get(msg.ex_id) !== att) return;
+      if (ws !== sock || sessionId !== sid || ownerAttempts.get(msg.ex_id) !== att) return false;
+      // The PIN won meanwhile: no key to install, but this answer is verified
+      // (signature and identity above), so the machine is recorded from it.
+      if (cryptoKey) { ownerAttempts.delete(msg.ex_id); await noteOwnedHere(machineB64); return false; }
       // 3. Same wrapped-session-key path as the PIN handshake.
       const shared = await att.eph.deriveShared(agentEph);
       const sharedKey = await crypto.subtle.importKey('raw', shared, 'HKDF', false, ['deriveBits']);
@@ -4210,7 +4222,9 @@
       const st = await admitSeal(shared, att.exIDBytes, msg.seal, sessionKeyRaw, bound, 'm:' + machineB64);
       const key = await crypto.subtle.importKey('raw', sessionKeyRaw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
       // Install the key only for the connection and attempt it was made for.
-      if (ws !== sock || sessionId !== sid || cryptoKey || ownerAttempts.get(msg.ex_id) !== att) return;
+      if (ws !== sock || sessionId !== sid || ownerAttempts.get(msg.ex_id) !== att) return false;
+      // The PIN won while the key was being opened: recorded, not installed.
+      if (cryptoKey) { ownerAttempts.delete(msg.ex_id); await noteOwnedHere(machineB64); return false; }
       sealState = st;
       cryptoKey = key;
       termOnHandshake(st); // stage 2: acks asked for, and this stream linked to the count before it
@@ -4231,6 +4245,90 @@
       // We're connected PIN-free → we own this machine; hide the enroll offer.
       iOwnThisMachine = true;
       if (typeof renderHost === 'function') renderHost();
+      return true;
+    }
+
+    // noteOwnedHere: a verified owner answer from this session's machine (its
+    // signature and identity checked) while the session is already keyed:
+    // recorded as this browser's machine, and the enroll offer goes. The key
+    // stays the one the PIN gave (keyByPin is left as it is).
+    async function noteOwnedHere(machineB64) {
+      try { await recordOwnedMachineWeb(machineB64); } catch (_) {}
+      iOwnThisMachine = true;
+      if (typeof renderHost === 'function') renderHost();
+    }
+
+    // recordFromOwnerAnswer: an owner answer that came once the session was
+    // already keyed (the PIN won the race, or a check after Done). Checked as
+    // any owner answer is (the machine's signature over this session, both
+    // ephemerals and this device; the machine's identity), and recorded from;
+    // it installs nothing. A failure here never touches the live session.
+    async function recordFromOwnerAnswer(msg, att) {
+      ownerAttempts.delete(msg.ex_id);
+      const sid = sessionId, sock = ws;
+      try {
+        const agentEph = base64ToU8(msg.data || '');
+        const machinePub = base64ToU8(msg.machine_pub || '');
+        const machineSig = base64ToU8(msg.machine_sig || '');
+        if (agentEph.length !== 32 || machinePub.length !== 32) throw new Error('bad key length');
+        const bound = await ownerAnswerBound(sid, att.viewerEph, agentEph, att.devicePubRaw, machinePub, machineSig, msg.seal);
+        if (bound === null) throw new Error('machine signature invalid');
+        const machineB64 = u8ToBase64(machinePub);
+        await checkMachineIdentity(sid, machineB64);
+        if (ws !== sock || sessionId !== sid) throw new Error('the connection changed');
+        await noteOwnedHere(machineB64);
+        if (att.answered) att.answered({ ok: true });
+      } catch (e) {
+        dbg('owner answer on a keyed session not recorded: ' + ((e && e.message) || e));
+        if (att.answered) att.answered({ ok: false, error: (e && e.message) || String(e) });
+      }
+    }
+
+    // sendOwnerCheck: one owner handshake on the live, keyed session, to ask
+    // the machine whether it now answers this device as an owner (after the
+    // enroll command was run on it). Sent as the connect's own one is, with
+    // the sealed-frames offer, so the machine's frames for this session stay
+    // as they are. Resolves {ok, error}; null when there is nothing to ask
+    // with (not connected, or no device key).
+    async function sendOwnerCheck(waitMs) {
+      if (!ws || ws.readyState !== WebSocket.OPEN || !cryptoKey) return null;
+      const sock = ws;
+      const dk = await loadDeviceKeyPair();
+      if (!dk || sock !== ws) return null;
+      const eph = await newEphemeralX25519();
+      const exIDBytes = crypto.getRandomValues(new Uint8Array(16));
+      const exID = Array.from(exIDBytes).map(b => b.toString(16).padStart(2, '0')).join('');
+      const sigs = await ownerInitSigs(dk, sessionId, eph.pub);
+      let answered;
+      const result = new Promise((res) => { answered = res; });
+      ownerAttempts.set(exID, { eph, exIDBytes, viewerEph: eph.pub, devicePubRaw: dk.pubRaw, answered });
+      if (sock !== ws || sock.readyState !== WebSocket.OPEN) { ownerAttempts.delete(exID); return null; }
+      sock.send(JSON.stringify({
+        type: 'own_init', ex_id: exID,
+        data: u8ToBase64(eph.pub),
+        device_pub: u8ToBase64(dk.pubRaw),
+        device_sig: sigs.device_sig,
+        frames_sig: sigs.frames_sig,
+        frames: 1,
+      }));
+      // A machine that does not own this device answers nothing: silence, then.
+      const timer = setTimeout(() => {
+        if (ownerAttempts.get(exID) && ownerAttempts.get(exID).answered === answered) ownerAttempts.delete(exID);
+        answered({ ok: false, silent: true });
+      }, waitMs);
+      return result.finally(() => clearTimeout(timer));
+    }
+
+    // confirmOwnerHere: after Done, asks the machine (up to three times, a
+    // busy or slow machine can miss one) whether it answers this device as an
+    // owner; recorded only from its verified answer.
+    async function confirmOwnerHere() {
+      for (let i = 0; i < 3; i++) {
+        const r = await sendOwnerCheck(6000);
+        if (r === null) return { ok: false, error: cryptoKey ? 'This browser has no device key to check with.' : 'Not connected to this machine: connect, then press Done again.' };
+        if (r.ok || !r.silent) return r;
+      }
+      return { ok: false, error: 'This machine does not answer this device as an owner yet. Run the command on it, then press Done again.' };
     }
 
     // startHandshake tries the owner path first (if this browser has a key),
@@ -7872,6 +7970,7 @@
       // owner connect, but prime it from the pin store so a machine we already own
       // hides the enroll offer immediately instead of flashing it.
       keyByPin = false;
+      ownNote = ''; // what a check on the last connection found is not this one's
       iOwnThisMachine = false;
       isOwnedMachine(sessionId).then(v => { if (v && !iOwnThisMachine && !keyByPin) { iOwnThisMachine = true; if (typeof renderHost === 'function') renderHost(); } }).catch(() => {});
       // A new socket means a fresh session key; tear down any peer connection so
@@ -8113,8 +8212,9 @@
           try {
             const done = completeOwner(msg);
             keyComing = { sock: msgSock, done: done.catch(() => {}) };
-            await done;
-            if (cryptoKey && ws === msgSock) keyExID = String(msg.ex_id || '');
+            // Only an answer that installed the key names the key's exchange:
+            // one recorded from on an already keyed session does not.
+            if ((await done) === true && cryptoKey && ws === msgSock) keyExID = String(msg.ex_id || '');
           } catch (e) {
             if (ws !== msgSock) break; // an older connection's answer; this one is unaffected
             if (kexTimer) { clearTimeout(kexTimer); kexTimer = 0; }
@@ -11260,14 +11360,18 @@
           .catch(() => { ownErr = "This browser can't create a device key. Use the CLI: reminal own"; renderHost(); });
         return;
       }
-      // Done: the user just ran the enroll command on the host. Record this
-      // machine as owned and refresh the panels in place — no page reload needed.
+      // Done: the person says they ran the enroll command on the host. Ask the
+      // machine, on this live session, whether it now answers this device as an
+      // owner; only its verified answer records the machine (and so lists it in
+      // Machines) and puts the enroll offer away. No page reload needed.
       if (e.target.closest('.own-done')) {
-        getPinnedMachine(sessionId).then(async (b64) => {
-          if (b64) { try { await recordOwnedMachineWeb(b64); } catch (_) {} }
-          iOwnThisMachine = true; ownReenroll = false; ownRevealed = false; ownCopied = false;
-          renderHost();
-        }).catch(() => { iOwnThisMachine = true; ownReenroll = false; renderHost(); });
+        if (ownChecking) return;
+        ownChecking = true; ownNote = 'Checking with this machine...'; renderHost();
+        confirmOwnerHere().then((r) => {
+          if (r.ok) { iOwnThisMachine = true; ownReenroll = false; ownRevealed = false; ownCopied = false; ownNote = ''; }
+          else ownNote = r.error || 'This machine did not confirm this device as an owner.';
+        }).catch((err) => { ownNote = (err && err.message) || 'This machine did not confirm this device as an owner.'; })
+          .finally(() => { ownChecking = false; renderHost(); });
         return;
       }
       if (e.target.closest('.host-own')) {
