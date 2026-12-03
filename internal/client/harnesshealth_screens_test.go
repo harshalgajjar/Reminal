@@ -175,6 +175,33 @@ func TestCopilotsSignInRowIsItsOwnOnly(t *testing.T) {
 	}
 }
 
+// Claude Code 2.1.335's sign-in that takes a pasted address (takesPastedAddress):
+// reminal reads the label it waits at, the help under it, and the mismatch
+// error as logged out — a session parked here needs the person to sign in.
+func TestClaudePasteAddressSignInIsLoggedOut(t *testing.T) {
+	box := "\n" + strings.Repeat("─", 40) + "\n❯ \n" + strings.Repeat("─", 40) + "\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
+	for name, label := range map[string]string{
+		"the label it waits at": "If you end on a page that won't load, come back and paste its address. First, sign in at the URL below",
+		"the help under it":     "If a page won't load after sign-in, paste its address here and nowhere else. Copy it only from your own browser.",
+		"the mismatch error":    "That address doesn't match this sign-in. Sign in at the URL on this screen, then paste the whole address of the page that won't load.",
+		"the don't-paste help":  "Don't paste anything here. If your browser can't reach this computer, press Ctrl+C, start Claude Code, and run /login. Sign in again there, then paste the address of the page that won't load.",
+	} {
+		if !harnessProblemIn(attentionProbeTail(label+box, harnessRows), "claude") {
+			t.Errorf("%s: not read as logged out:\n%s", name, label)
+		}
+	}
+	// Not an agent's own sentence about the same, nor a quote of it.
+	for why, said := range map[string]string{
+		"a sentence that goes on": "First, sign in at the URL below and then we can carry on with the deploy.",
+		"quoted":                  "● It printed \"That address doesn't match this sign-in. Sign in at the URL on this screen\" and stopped.",
+		"in an answer":            "● If a page won't load after sign-in, paste its address here and nowhere else is the hint it shows.",
+	} {
+		if harnessProblemIn(attentionProbeTail(said+box, harnessRows), "claude") {
+			t.Errorf("%s: read as logged out", why)
+		}
+	}
+}
+
 // Copilot CLI asking to run a command (its approval, recorded) reads as
 // needing you from its screen alone, as at rest it reads as done and never
 // as logged out.
