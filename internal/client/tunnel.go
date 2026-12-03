@@ -47,13 +47,26 @@ const tunnelChunkBytes = 700 * 1024
 // head chunk's body is shrunk to stay under this ceiling (see handleTunnelReq).
 const maxTunnelMessageBytes = 1000 * 1024
 
-// maxTunnelResponse caps a whole streamed response. It's an abuse guard AND a
-// memory guard: a slow visitor lets chunks queue in the relay's Durable Object
-// (which has ~128 MB), so the ceiling stays well under that. 64 MB is ~90x the
-// old single-message limit — ample for any normal page, image, GIF, or asset.
-// Past it the stream is closed cleanly (a truncated body, as before, just at a
-// far higher ceiling).
+// maxTunnelResponse caps a whole streamed response to a relay that does not
+// acknowledge what its visitor has taken (one from before "resp_acks"). It's a
+// memory guard: there a slow visitor lets chunks queue in the relay's Durable
+// Object (which has ~128 MB), so the ceiling stays well under that. Past it the
+// stream is ended (a truncated body). A relay that acknowledges has no such
+// cap: respWindowBytes bounds what it holds instead.
 const maxTunnelResponse = 64 * 1024 * 1024
+
+// respWindowBytes is how much of a streamed response may be on its way to a
+// relay that acknowledges (tunnel_resp_ack) but not yet taken by its visitor.
+// It bounds what the relay holds for one response however long the body is
+// and however slow the visitor, so a body of any length arrives whole. 8 MiB
+// is a dozen chunks: enough to keep a fast visitor fed across a round trip.
+const respWindowBytes = 8 * 1024 * 1024
+
+// respAckIdle is how long a streamed response waits with its window full and
+// no acknowledgement before it gives up: a visitor that stopped reading
+// without going away. The relay says when a visitor has gone (stop), so this
+// only ends what nothing else would.
+const respAckIdle = 5 * time.Minute
 
 // schemeProbeTimeout bounds the one-time TLS/TCP probe used to learn whether the
 // local backend speaks plain HTTP or HTTPS (see backendScheme).
@@ -159,6 +172,132 @@ type Tunnel struct {
 	// case). Closed by the final chunk (more=false) or by connection teardown.
 	reqBodiesMu sync.Mutex
 	reqBodies   map[string]chan []byte
+
+	// respWindowsMu guards respWindows: the streamed responses in flight to a
+	// relay that acknowledges what its visitor has taken, keyed by req_id.
+	respWindowsMu sync.Mutex
+	respWindows   map[string]*respWindow
+}
+
+// errVisitorGone ends a streamed response whose visitor has gone (the relay
+// said stop, or the control socket closed): nobody is left to send it to.
+var errVisitorGone = errors.New("the visitor has gone")
+
+// errAckIdle ends a streamed response whose window stayed full for
+// respAckIdle with nothing acknowledged.
+var errAckIdle = errors.New("the visitor took nothing for " + respAckIdle.String())
+
+// respWindow is one streamed response's flow control: how many of its bytes
+// the relay says its visitor has taken (tunnel_resp_ack), and whether it has
+// said to stop.
+type respWindow struct {
+	mu      sync.Mutex
+	acked   int64
+	stopped bool
+	wake    chan struct{} // has room for one: "something changed"
+}
+
+func newRespWindow() *respWindow { return &respWindow{wake: make(chan struct{}, 1)} }
+
+// ack records what the relay said: acked bytes taken (it only grows), or stop.
+func (w *respWindow) ack(acked int64, stop bool) {
+	w.mu.Lock()
+	if acked > w.acked {
+		w.acked = acked
+	}
+	if stop {
+		w.stopped = true
+	}
+	w.mu.Unlock()
+	select {
+	case w.wake <- struct{}{}:
+	default:
+	}
+}
+
+// wait returns once sending up to end bytes in all keeps no more than window
+// unacknowledged, errVisitorGone once the relay says stop, or errAckIdle
+// after idle with nothing new acknowledged.
+func (w *respWindow) wait(end, window int64, idle time.Duration) error {
+	t := time.NewTimer(idle)
+	defer t.Stop()
+	w.mu.Lock()
+	last := w.acked
+	for {
+		if w.stopped {
+			w.mu.Unlock()
+			return errVisitorGone
+		}
+		if end-w.acked <= window {
+			w.mu.Unlock()
+			return nil
+		}
+		if w.acked != last {
+			last = w.acked
+			// Go 1.23+ timers: Reset alone discards a value not yet received
+			// (draining after a failed Stop would block for ever).
+			t.Reset(idle)
+		}
+		w.mu.Unlock()
+		select {
+		case <-w.wake:
+		case <-t.C:
+			return errAckIdle
+		}
+		w.mu.Lock()
+	}
+}
+
+// openRespWindow registers reqID's window; the returned func unregisters it.
+func (t *Tunnel) openRespWindow(reqID string) (*respWindow, func()) {
+	w := newRespWindow()
+	t.respWindowsMu.Lock()
+	if t.respWindows == nil {
+		t.respWindows = make(map[string]*respWindow)
+	}
+	if prev := t.respWindows[reqID]; prev != nil {
+		prev.ack(0, true) // a relay reusing an in-flight req_id ends the old one
+	}
+	t.respWindows[reqID] = w
+	t.respWindowsMu.Unlock()
+	return w, func() {
+		t.respWindowsMu.Lock()
+		if t.respWindows[reqID] == w {
+			delete(t.respWindows, reqID)
+		}
+		t.respWindowsMu.Unlock()
+	}
+}
+
+// handleTunnelRespAck routes one tunnel_resp_ack to its response. Runs inline
+// on the read loop and never blocks.
+func (t *Tunnel) handleTunnelRespAck(payload string) {
+	var msg struct {
+		ReqID string `json:"req_id"`
+		Acked int64  `json:"acked"`
+		Stop  bool   `json:"stop"`
+	}
+	if err := json.Unmarshal([]byte(payload), &msg); err != nil {
+		return
+	}
+	t.respWindowsMu.Lock()
+	w := t.respWindows[msg.ReqID]
+	t.respWindowsMu.Unlock()
+	if w != nil {
+		w.ack(msg.Acked, msg.Stop)
+	}
+}
+
+// stopAllRespWindows ends every streamed response on connection teardown: the
+// relay that would acknowledge them is gone.
+func (t *Tunnel) stopAllRespWindows() {
+	t.respWindowsMu.Lock()
+	ws := t.respWindows
+	t.respWindows = make(map[string]*respWindow)
+	t.respWindowsMu.Unlock()
+	for _, w := range ws {
+		w.ack(0, true)
+	}
 }
 
 // wsStream is one proxied visitor WebSocket. It's registered synchronously the
@@ -294,6 +433,7 @@ func NewTunnel(opts TunnelOptions) (*Tunnel, error) {
 		startedAt:     startedAt, // zero unless resumed; Run stamps a fresh start otherwise
 		wsStreams:     make(map[string]*wsStream),
 		reqBodies:     make(map[string]chan []byte),
+		respWindows:   make(map[string]*respWindow),
 	}, nil
 }
 
@@ -301,8 +441,10 @@ func NewTunnel(opts TunnelOptions) (*Tunnel, error) {
 // is a long one (session.NewExposePIN), so the relay's gate holds wrong PINs
 // per source only. A tunnel carried across a restart with a six-digit PIN
 // from before leaves it out, and keeps the port-wide count that PIN needs.
+// "resp_acks": it reads tunnel_resp_ack, so a relay that sends them may mark
+// its requests resp_acks and stream their responses through a window.
 func tunnelCaps(pin string) []string {
-	caps := []string{"req_chunk", "ws_subproto"}
+	caps := []string{"req_chunk", "ws_subproto", "resp_acks"}
 	if len(pin) >= session.ExposePINLength {
 		caps = append(caps, "long_pin")
 	}
@@ -500,6 +642,9 @@ func (t *Tunnel) runConnection(stop <-chan struct{}) (err error) {
 		// Unblock any handler still waiting for follow-on upload chunks that can
 		// no longer arrive on the dead socket.
 		t.closeAllReqBodies()
+		// And every streamed response waiting on acknowledgements that cannot
+		// arrive any more.
+		t.stopAllRespWindows()
 	}()
 
 	if err := t.writeMsg(conn, protocol.Message{Type: protocol.TypeAuth, PinHash: t.pinHash}); err != nil {
@@ -618,6 +763,8 @@ func (t *Tunnel) runConnection(stop <-chan struct{}) (err error) {
 			go t.handleTunnelReq(conn, m.Data, bodyReqID, bodyCh)
 		case protocol.TypeTunnelReqBody:
 			t.handleTunnelReqBody(m.Data)
+		case protocol.TypeTunnelRespAck:
+			t.handleTunnelRespAck(m.Data)
 		case protocol.TypeTunnelWSOpen:
 			// Runs inline: it only parses + registers the stream (no network), so
 			// a tunnel_ws_data racing in right behind it always finds the stream
@@ -731,6 +878,10 @@ func (t *Tunnel) handleTunnelReq(conn *websocket.Conn, payload, bodyReqID string
 		Headers  map[string]string `json:"headers"`
 		Body     string            `json:"body"`      // base64 (first chunk if BodyMore)
 		BodyMore bool              `json:"body_more"` // more of the body arrives as tunnel_req_body chunks
+		// RespAcks: the relay acknowledges what the visitor takes of a streamed
+		// response (tunnel_resp_ack), so it is sent through a window instead
+		// of being capped at maxTunnelResponse.
+		RespAcks bool `json:"resp_acks"`
 	}
 	if err := json.Unmarshal([]byte(payload), &req); err != nil {
 		return
@@ -999,16 +1150,19 @@ func (t *Tunnel) handleTunnelReq(conn *websocket.Conn, payload, bodyReqID string
 		headers[k] = v[0]
 	}
 
-	// NOTE: we deliberately do NOT forward the backend's Content-Length to give
-	// the visitor a length contract. It was tried: the Workers runtime builds a
-	// streamed response from a ReadableStream and drops/recomputes
-	// content-length, so the header only ever survives on single-chunk bodies —
-	// i.e. never on the large downloads where a truncated file actually matters.
-	// Combined with the edge repairing chunked framing (so erroring the stream
-	// is invisible too, verified on both HTTP/2 and HTTP/1.1), a body that ends
-	// early cannot currently be signalled to the visitor through this relay. The
-	// abort below still matters: it stops the agent treating a failed read as a
-	// clean finish, and logs it for the operator.
+	// The backend's Content-Length is not forwarded as a header: the Workers
+	// runtime drops it from a response streamed from a ReadableStream, and the
+	// edge repairs chunked framing, so an errored stream reaches the visitor as
+	// a clean end. It goes as the head's "length" instead, and the relay streams
+	// the body through a FixedLengthStream of that length: the visitor is given
+	// the real Content-Length, and a body that ends short of it (sendAbort
+	// below, a dropped tunnel) fails for them instead of looking complete. A
+	// body of no stated length still cannot be signalled; the abort then only
+	// stops the agent treating a failed read as a clean finish, and logs it.
+	length := int64(-1)
+	if !strings.EqualFold(req.Method, "HEAD") {
+		length = resp.ContentLength
+	}
 
 	// The first tunnel_resp co-locates status+headers with a body chunk. Measure
 	// the non-body overhead of that head message (marshal the exact head fields
@@ -1016,22 +1170,24 @@ func (t *Tunnel) handleTunnelReq(conn *websocket.Conn, payload, bodyReqID string
 	// message under maxTunnelMessageBytes. Normal responses have tiny headers, so
 	// firstChunkMaxRaw stays at tunnelChunkBytes and nothing changes; only a
 	// backend with unusually large headers pays with a smaller first body chunk.
-	firstChunkMaxRaw := tunnelChunkBytes
-	{
-		headProbe := map[string]any{
-			"req_id":  req.ReqID,
-			"body":    "",
-			"more":    true,
-			"status":  resp.StatusCode,
-			"headers": headers,
-		}
+	// withHead adds what only the head message carries.
+	withHead := func(m map[string]any) map[string]any {
+		m["status"] = resp.StatusCode
+		m["headers"] = headers
 		if len(setCookies) > 0 {
-			headProbe["set_cookies"] = setCookies
+			m["set_cookies"] = setCookies
 		}
 		if len(multiHeaders) > 0 {
-			headProbe["multi_headers"] = multiHeaders
+			m["multi_headers"] = multiHeaders
 		}
-		probe, _ := json.Marshal(headProbe)
+		if length >= 0 {
+			m["length"] = length
+		}
+		return m
+	}
+	firstChunkMaxRaw := tunnelChunkBytes
+	{
+		probe, _ := json.Marshal(withHead(map[string]any{"req_id": req.ReqID, "body": "", "more": true}))
 		// The DO cap applies to the OUTER wire message, where this inner JSON is
 		// carried as an escaped string field (its quotes become \"), so measure
 		// the outer message, not the inner. The base64 body added later needs no
@@ -1071,23 +1227,33 @@ func (t *Tunnel) handleTunnelReq(conn *websocket.Conn, payload, bodyReqID string
 	// body — SSE, long-poll, live logs — reaches the visitor promptly) OR the body
 	// ends. A background reader lets the flush timer fire even while a slow body
 	// has us blocked on Read.
-	var total int64
+	//
+	// To a relay that acknowledges (req.RespAcks), every chunk first waits for
+	// room in the window (respWindowBytes not yet taken by the visitor): the
+	// backend is read no faster than the visitor takes it, the relay holds a
+	// bounded amount, and the body arrives whole however long it is.
+	var win *respWindow
+	if req.RespAcks {
+		var closeWin func()
+		win, closeWin = t.openRespWindow(req.ReqID)
+		defer closeWin()
+	}
+	var total, sentBytes int64
 	firstSent := false
 	send := func(chunk []byte, more bool) error {
+		if win != nil {
+			if err := win.wait(sentBytes+int64(len(chunk)), respWindowBytes, respAckIdle); err != nil {
+				return err
+			}
+		}
+		sentBytes += int64(len(chunk))
 		payload := map[string]any{
 			"req_id": req.ReqID,
 			"body":   base64.StdEncoding.EncodeToString(chunk),
 			"more":   more,
 		}
 		if !firstSent {
-			payload["status"] = resp.StatusCode
-			payload["headers"] = headers
-			if len(setCookies) > 0 {
-				payload["set_cookies"] = setCookies
-			}
-			if len(multiHeaders) > 0 {
-				payload["multi_headers"] = multiHeaders
-			}
+			withHead(payload)
 			firstSent = true
 		}
 		out, _ := json.Marshal(payload)
@@ -1109,9 +1275,10 @@ func (t *Tunnel) handleTunnelReq(conn *websocket.Conn, payload, bodyReqID string
 		return t.writeMsg(conn, protocol.Message{Type: protocol.TypeTunnelResp, Data: string(out)})
 	}
 
-	// emit sends one chunk and tracks the abuse cap. Returns stop=true once the
-	// stream should end — either because this was the final chunk or the cap was
-	// reached (in which case the chunk goes out with more=false, truncating).
+	// emit sends one chunk and, to a relay that does not acknowledge, tracks
+	// the memory cap. Returns stop=true once the stream should end — either
+	// because this was the final chunk or the cap was reached (in which case
+	// the chunk goes out as an abort: the body is cut short).
 	//
 	// hitCap records WHICH of those two happened. The caller only sees a fused
 	// `stop`, so without it a deliberate truncation is indistinguishable from a
@@ -1120,7 +1287,7 @@ func (t *Tunnel) handleTunnelReq(conn *websocket.Conn, payload, bodyReqID string
 	hitCap := false
 	emit := func(chunk []byte, final bool) (stop bool, err error) {
 		total += int64(len(chunk))
-		capped := total >= maxTunnelResponse
+		capped := win == nil && total >= maxTunnelResponse
 		if capped {
 			hitCap = true
 		}
@@ -1136,20 +1303,22 @@ func (t *Tunnel) handleTunnelReq(conn *websocket.Conn, payload, bodyReqID string
 			}
 			chunk = chunk[firstChunkMaxRaw:]
 		}
-		if e := send(chunk, !final && !capped); e != nil {
+		if capped && !final {
+			return true, sendAbort(chunk, fmt.Sprintf("response over the %d MB limit", maxTunnelResponse/(1024*1024)))
+		}
+		if e := send(chunk, !final); e != nil {
 			return true, e
 		}
-		return final || capped, nil
+		return final, nil
 	}
 
-	// warnIfCapped tells the OPERATOR that a response was cut short. The visitor
-	// cannot be told: the Workers runtime drops content-length on a streamed
+	// warnIfCapped tells the OPERATOR that a response was cut short. Only a relay
+	// from before acknowledgements caps a response, and such a relay cannot tell
+	// the visitor: the Workers runtime drops content-length on a streamed
 	// response and the edge repairs chunked framing, so even the explicit
 	// error-on-final-chunk that sendAbort uses arrives as a clean 200 (measured:
-	// curl rc=0 on h1 and h2, and a strict client raises nothing, against rc=18
-	// for the same abort straight from the backend). The person running
-	// `reminal expose` is the only one who can act on it — by fetching the file
-	// another way, or splitting it — and until now nothing anywhere said a word.
+	// curl rc=0 on h1 and h2). The person running `reminal expose` is the only
+	// one who can act on it.
 	//
 	// The cut lands at or just past maxTunnelResponse, never before it: emit only
 	// notices the total AFTER sending a chunk, so the last chunk is whatever had
@@ -1162,6 +1331,16 @@ func (t *Tunnel) handleTunnelReq(conn *websocket.Conn, payload, bodyReqID string
 		fmt.Fprintf(os.Stderr,
 			"reminal expose: %s exceeded the %d MB response limit — the visitor received a truncated file (%d bytes) and their client cannot tell\n",
 			req.URL, maxTunnelResponse/(1024*1024), total)
+	}
+	// ended is where the stream stops early or at its end: err from emit, if
+	// any. A visitor that took nothing for respAckIdle gets its body broken
+	// (nothing else would end it); one that has gone needs nothing more.
+	ended := func(err error) {
+		warnIfCapped()
+		if errors.Is(err, errAckIdle) {
+			fmt.Fprintf(os.Stderr, "reminal expose: %s: %v — ending its response\n", req.URL, err)
+			_ = sendAbort(nil, err.Error())
+		}
 	}
 
 	type bodyRead struct {
@@ -1221,7 +1400,7 @@ func (t *Tunnel) handleTunnelReq(conn *websocket.Conn, payload, bodyReqID string
 					// Keep the remainder, moved to the front of the same backing array.
 					pending = append(pending[:0], pending[tunnelChunkBytes:]...)
 					if err != nil || stop {
-						warnIfCapped()
+						ended(err)
 						return
 					}
 				}
@@ -1239,7 +1418,8 @@ func (t *Tunnel) handleTunnelReq(conn *websocket.Conn, payload, bodyReqID string
 				// silent corruption of, say, a database dump they will only find
 				// out about when they try to restore it.
 				if br.err == io.EOF {
-					_, _ = emit(pending, true)
+					_, err := emit(pending, true)
+					ended(err)
 				} else if firstSent {
 					fmt.Fprintf(os.Stderr, "reminal expose: upstream ended early on %s: %v — signalling a failed transfer\n", req.URL, br.err)
 					_ = sendAbort(pending, br.err.Error())
@@ -1254,7 +1434,7 @@ func (t *Tunnel) handleTunnelReq(conn *websocket.Conn, payload, bodyReqID string
 				stop, err := emit(pending, false)
 				pending = pending[:0]
 				if err != nil || stop {
-					warnIfCapped()
+					ended(err)
 					return
 				}
 			}
