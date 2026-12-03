@@ -383,6 +383,12 @@ func serveNotesOn(d *notesDaemon, stop <-chan struct{}) {
 			time.Sleep(50 * time.Millisecond)
 			continue
 		}
+		// Only this user (or root, on Linux and macOS) is answered: the socket's file mode and
+		// folder are not relied on alone (peerIsThisUser).
+		if !peerIsThisUser(conn) {
+			_ = conn.Close()
+			continue
+		}
 		go d.handleConn(conn)
 	}
 }

@@ -132,6 +132,12 @@ func (a *Agent) listenControl() (cleanup func()) {
 				time.Sleep(50 * time.Millisecond)
 				continue
 			}
+			// Only this user (or root, on Linux and macOS) may drive a session: the socket's file
+			// mode and folder are not relied on alone (peerIsThisUser).
+			if !peerIsThisUser(conn) {
+				_ = conn.Close()
+				continue
+			}
 			go a.handleControlConn(conn)
 		}
 	}()
