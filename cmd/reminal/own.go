@@ -99,7 +99,7 @@ func runAddOwner(args []string) error {
 	enableBackgroundHost()
 	// And tell this machine's sessions and daemon now, so a first owner
 	// sees it listed at once rather than at their next minute's recheck.
-	if client.TellDirectoryHosts() {
+	if client.TellDirectoryHosts(sayServiceWait) {
 		sayServiceDown()
 	}
 	return nil
@@ -114,6 +114,13 @@ func sayServiceDown() {
 	fmt.Println()
 	fmt.Printf("  %s %s.\n", cRed("!"), upperFirst(client.ServiceDownNote))
 	fmt.Println("    Start it with:  " + cBold("reminal daemon --install"))
+}
+
+// sayServiceWait says why `reminal add owner` pauses: it gives the reminal
+// service it has just installed or started a few seconds to answer. Under
+// sudo, the child running as the person says it (`reminal daemon --nudge`).
+func sayServiceWait() {
+	fmt.Println("  " + cDim(client.ServiceWaitNote))
 }
 
 // confirmAddOwner shows what enrollment actually grants and requires a typed

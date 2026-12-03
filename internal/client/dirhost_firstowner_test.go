@@ -6,13 +6,31 @@ package client
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"reminal/internal/session"
 )
+
+// isolateShortHome is isolateHome with a short path, for a test that makes a
+// session's control socket in it: macOS caps a unix socket path at 104
+// bytes, and t.TempDir() embeds the test's name.
+func isolateShortHome(t *testing.T) string {
+	t.Helper()
+	isolateHome(t)
+	home, err := os.MkdirTemp("", "rd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(home) })
+	t.Setenv("HOME", home)
+	t.Setenv("REMINAL_OWNERS_DIR", filepath.Join(home, "etc"))
+	return home
+}
 
 // startDirHost runs a directory host and returns what stops it; stopping
 // waits for it to have returned. It is stopped when the test ends too, before
@@ -298,7 +316,7 @@ func TestASessionStandsByWhileTheDaemonAnswers(t *testing.T) {
 // again after, never two. Fails without the change: the session held the
 // channel until its next minute's recheck (and there was no word to send).
 func TestTheDirectoryIsHandedFromASessionToADaemon(t *testing.T) {
-	isolateHome(t)
+	isolateShortHome(t)
 	startTestRelay(t)
 	_, setAnswers := seem(t, false, false)
 	enrolSelf(t)
@@ -402,7 +420,7 @@ func TestAFloodOfNudgesIsCoalesced(t *testing.T) {
 // The control verb is the bare word: anything after it is not the verb, and
 // does nothing.
 func TestTheDirhostVerbCarriesNothing(t *testing.T) {
-	isolateHome(t)
+	isolateShortHome(t)
 	a := &Agent{}
 	t.Cleanup(a.listenControl())
 	nudge := dirHostNudged()
@@ -460,5 +478,47 @@ func TestServiceNotRunning(t *testing.T) {
 				t.Errorf("installed %v, answers %v: ServiceNotRunning %v, want %v", c.installed, c.answers, got, c.want)
 			}
 		})
+	}
+}
+
+// Many directory answers in a moment ask the daemon once: the answer to
+// "does the daemon answer?" is kept for dirHostAliveCache, in one place
+// (a hung daemon makes each ask take the whole timeout). A nudge forgets it.
+func TestTheDaemonIsAskedOnceForManyAnswers(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("not asked as root")
+	}
+	var pings atomic.Int32
+	ping := func() bool { pings.Add(1); return false }
+	installed := func() bool { return true }
+	wasP := daemonPingFor.Swap(&ping)
+	wasI := serviceInstalledFor.Swap(&installed)
+	wasA := daemonAnswersFor.Swap(nil)
+	forgetDaemonAnswer()
+	t.Cleanup(func() {
+		daemonPingFor.Store(wasP)
+		serviceInstalledFor.Store(wasI)
+		daemonAnswersFor.Store(wasA)
+		forgetDaemonAnswer()
+	})
+
+	var wg sync.WaitGroup
+	for i := 0; i < 50; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if !ServiceNotRunning() {
+				t.Error("a daemon that does not answer counted as running")
+			}
+		}()
+	}
+	wg.Wait()
+	if n := pings.Load(); n != 1 {
+		t.Fatalf("50 answers in a moment asked the daemon %d times, want 1", n)
+	}
+	NudgeDirectoryHost()
+	_ = ServiceNotRunning()
+	if n := pings.Load(); n != 2 {
+		t.Fatalf("after a nudge the daemon was asked %d times in all, want 2", n)
 	}
 }

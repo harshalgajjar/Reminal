@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
 )
@@ -55,24 +54,27 @@ func tellDirectoryHostsAsUser() (serviceDown bool) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, "daemon", "--nudge")
 	cmd.Dir = "/"
-	cmd.Env = asUserEnv(os.Environ(), u.HomeDir, u.Username)
+	cmd.Env = asUserEnv(u.HomeDir, u.Username)
+	// Its one line (that it waits for the service) goes to this terminal.
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: groups}}
 	err = cmd.Run()
 	var ee *exec.ExitError
 	return errors.As(err, &ee) && ee.ExitCode() == NudgeServiceDownExit
 }
 
-// asUserEnv is env for a child run as the person: their HOME, USER and
-// LOGNAME, and none of sudo's own variables.
-func asUserEnv(env []string, home, name string) []string {
-	out := make([]string, 0, len(env)+3)
-	for _, kv := range env {
-		k, _, _ := strings.Cut(kv, "=")
-		switch {
-		case k == "HOME", k == "USER", k == "LOGNAME", strings.HasPrefix(k, "SUDO_"):
-			continue
-		}
-		out = append(out, kv)
+// asUserEnv is the whole environment of the child run as the person, made
+// from nothing: their HOME, USER and LOGNAME, and a fixed system PATH. Not
+// root's environment less some names: under `sudo -E` that would carry the
+// caller's XDG_RUNTIME_DIR, TMPDIR or REMINAL_* settings in. What the child
+// looks up is under HOME (~/.reminal: session records, agent-<pid>.sock,
+// notes.sock, daemon.pid) or in the system's user database (the service
+// files, via the uid); none of it reads XDG_RUNTIME_DIR or TMPDIR.
+func asUserEnv(home, name string) []string {
+	return []string{
+		"HOME=" + home,
+		"USER=" + name,
+		"LOGNAME=" + name,
+		"PATH=/usr/bin:/bin:/usr/sbin:/sbin",
 	}
-	return append(out, "HOME="+home, "USER="+name, "LOGNAME="+name)
 }

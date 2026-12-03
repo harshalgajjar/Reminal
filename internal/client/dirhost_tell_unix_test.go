@@ -10,18 +10,17 @@ import (
 	"testing"
 )
 
-// The child `reminal add owner` runs as the person under sudo gets their
-// home and name, and none of sudo's variables.
+// The child `reminal add owner` runs as the person under sudo gets their home
+// and name and a fixed PATH, and nothing of the environment it was run from:
+// not sudo's variables, and not a runtime or temp directory (`sudo -E`).
 func TestTheNudgeChildIsThePersons(t *testing.T) {
-	got := asUserEnv([]string{"HOME=/var/root", "USER=root", "LOGNAME=root", "SUDO_USER=ann", "SUDO_UID=501", "PATH=/usr/bin", "REMINAL_RELAY=ws://x"}, "/Users/ann", "ann")
-	for _, want := range []string{"HOME=/Users/ann", "USER=ann", "LOGNAME=ann", "PATH=/usr/bin", "REMINAL_RELAY=ws://x"} {
-		if !slices.Contains(got, want) {
-			t.Errorf("missing %s: %v", want, got)
-		}
-	}
-	for _, kv := range got {
-		if kv == "HOME=/var/root" || kv == "USER=root" || kv == "LOGNAME=root" || len(kv) > 5 && kv[:5] == "SUDO_" {
-			t.Errorf("kept %s: %v", kv, got)
-		}
+	t.Setenv("XDG_RUNTIME_DIR", "/run/user/0")
+	t.Setenv("TMPDIR", "/tmp/planted")
+	t.Setenv("SUDO_USER", "ann")
+	t.Setenv("REMINAL_NOTES_SOCK", "/tmp/planted/notes.sock")
+	got := asUserEnv("/Users/ann", "ann")
+	want := []string{"HOME=/Users/ann", "USER=ann", "LOGNAME=ann", "PATH=/usr/bin:/bin:/usr/sbin:/sbin"}
+	if !slices.Equal(got, want) {
+		t.Errorf("child environment %v, want exactly %v", got, want)
 	}
 }

@@ -24,7 +24,7 @@ func runDaemon(args []string) error {
 			// `reminal add owner` under sudo runs this as the person: tell
 			// their sessions and daemon to look at the owners again, and
 			// say (by exit status) whether the service is down.
-			if client.TellDirectoryHostsHere() {
+			if client.TellDirectoryHostsHere(sayServiceWait) {
 				os.Exit(client.NudgeServiceDownExit)
 			}
 			return nil

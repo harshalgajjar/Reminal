@@ -610,6 +610,9 @@ const (
 	// daemon it has just installed or started to answer, before saying the
 	// service isn't running.
 	dirHostServiceStartWait = 3 * time.Second
+	// dirHostAliveCache is how long one answer to "does the daemon answer?"
+	// is kept (daemonAnswers).
+	dirHostAliveCache = 1500 * time.Millisecond
 )
 
 // daemonAnswers reports whether this machine's daemon is running in the one
@@ -618,13 +621,48 @@ const (
 // half-started daemon, or a pid since taken by another program, has one too.
 // Every daemon build answers "ping", so a session never takes the channel from
 // an older daemon either.
+//
+// The answer is kept for dirHostAliveCache, in this one place: every answer
+// a session's directory gives (ServiceNotRunning) and each standing-by
+// session's poll ask it, and a hung daemon makes each ask take the whole
+// timeout. Callers at the same moment wait for the one ask under way. A nudge
+// forgets it, so a host woken to look again asks afresh.
 func daemonAnswers() bool {
 	if f := daemonAnswersFor.Load(); f != nil {
+		return (*f)()
+	}
+	daemonAnswerMu.Lock()
+	defer daemonAnswerMu.Unlock()
+	if !daemonAnswerAt.IsZero() && time.Since(daemonAnswerAt) < dirHostAliveCache {
+		return daemonAnswerWas
+	}
+	daemonAnswerWas = pingDaemon()
+	daemonAnswerAt = time.Now()
+	return daemonAnswerWas
+}
+
+// pingDaemon asks the daemon once: a ping on its notes socket, answered
+// within dirHostAliveTimeout.
+func pingDaemon() bool {
+	if f := daemonPingFor.Load(); f != nil {
 		return (*f)()
 	}
 	r, err := notesRoundTripWithin(notesReq{Cmd: "ping"}, dirHostAliveTimeout)
 	return err == nil && r.OK
 }
+
+// forgetDaemonAnswer drops the kept answer: the next daemonAnswers asks.
+func forgetDaemonAnswer() {
+	daemonAnswerMu.Lock()
+	daemonAnswerAt = time.Time{}
+	daemonAnswerMu.Unlock()
+}
+
+var (
+	daemonAnswerMu  sync.Mutex
+	daemonAnswerAt  time.Time
+	daemonAnswerWas bool
+)
 
 // serviceInstalledHere is DaemonServiceInstalled.
 func serviceInstalledHere() bool {
@@ -638,6 +676,7 @@ func serviceInstalledHere() bool {
 // host a test stopped may still be answering a query.
 var (
 	daemonAnswersFor    atomic.Pointer[func() bool]
+	daemonPingFor       atomic.Pointer[func() bool]
 	serviceInstalledFor atomic.Pointer[func() bool]
 	dirHostEventFor     atomic.Pointer[func(host, event string)]
 )
@@ -670,6 +709,7 @@ var (
 // NudgeDirectoryHost wakes this process's directory host (control verb
 // "dirhost" in a session, {"cmd":"dirhost"} on the daemon's notes socket).
 func NudgeDirectoryHost() {
+	forgetDaemonAnswer() // looked at afresh, not from a kept answer
 	dirHostNudgeMu.Lock()
 	close(dirHostNudgeCh)
 	dirHostNudgeCh = make(chan struct{})
@@ -727,19 +767,22 @@ func (w *hostWait) sleep(stop <-chan struct{}, nudge <-chan struct{}, d time.Dur
 // is done by a child running as the person (SUDO_USER), never by root in
 // their home; with no such person, nobody is told (each host's own recheck
 // still finds the owner). Best-effort and short.
-func TellDirectoryHosts() (serviceDown bool) {
+//
+// waiting is called if it has to wait for the service (ServiceStillDown). As
+// root it is the child that waits, and says so itself on this terminal.
+func TellDirectoryHosts(waiting func()) (serviceDown bool) {
 	if os.Geteuid() == 0 {
 		return tellDirectoryHostsAsUser()
 	}
-	return TellDirectoryHostsHere()
+	return TellDirectoryHostsHere(waiting)
 }
 
 // TellDirectoryHostsHere is TellDirectoryHosts in this process, as this user
 // (`reminal daemon --nudge`, which the sudo case runs as the person).
-func TellDirectoryHostsHere() (serviceDown bool) {
+func TellDirectoryHostsHere(waiting func()) (serviceDown bool) {
 	tellSessionsDirHost()
 	_, _ = notesRoundTripWithin(notesReq{Cmd: "dirhost"}, dirHostAliveTimeout)
-	return ServiceStillDown(dirHostServiceStartWait)
+	return ServiceStillDown(dirHostServiceStartWait, waiting)
 }
 
 // tellSessionsDirHost nudges every running session's directory host, with
@@ -785,14 +828,27 @@ func ServiceNotRunning() bool {
 }
 
 // ServiceStillDown is ServiceNotRunning once the daemon has had up to d to
-// answer.
-func ServiceStillDown(d time.Duration) bool {
+// answer. waiting, if set, is called once if it has to wait, so the person is
+// told why the command pauses.
+func ServiceStillDown(d time.Duration, waiting func()) bool {
 	deadline := time.Now().Add(d)
-	for ServiceNotRunning() {
+	told := false
+	for {
+		forgetDaemonAnswer() // each look asks the daemon, not a kept answer
+		if !ServiceNotRunning() {
+			return false
+		}
 		if !time.Now().Before(deadline) {
 			return true
 		}
+		if !told && waiting != nil {
+			told = true
+			waiting()
+		}
 		time.Sleep(250 * time.Millisecond)
 	}
-	return false
 }
+
+// ServiceWaitNote is what `reminal add owner` says while it waits for the
+// reminal service it has just installed or started.
+const ServiceWaitNote = "Waiting up to 3 seconds for this machine's reminal service to start..."
