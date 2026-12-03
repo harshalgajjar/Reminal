@@ -7,9 +7,15 @@ package client
 
 import "net"
 
-// peerAllowed: the peer is not read on this platform, so nothing is taken on
-// a local socket here.
-func peerAllowed(net.Conn, bool) bool { return false }
+// peerAllowed: on systems where reminal does not read who is at the other
+// end of a local socket (no builds are published for them; a source build
+// must still work), it falls back to what guarded these sockets before the
+// peer check: the private folder and the 0600 socket (listenPrivate), with
+// no check of the peer. Every connection is taken.
+func peerAllowed(net.Conn, bool) bool { return true }
+
+// peerUID: not read on this system.
+func peerUID(net.Conn) (uint32, bool) { return 0, false }
 
 // peerChecked says whether peerAllowed asks who the peer is here.
-const peerChecked = true
+const peerChecked = false

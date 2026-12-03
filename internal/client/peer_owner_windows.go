@@ -9,5 +9,8 @@ import "net"
 // by the access control of the folder they are in (the user's profile).
 func peerAllowed(net.Conn, bool) bool { return true }
 
+// peerUID: Windows has no uid to read (and no root).
+func peerUID(net.Conn) (uint32, bool) { return 0, false }
+
 // peerChecked says whether peerAllowed asks who the peer is here.
 const peerChecked = false

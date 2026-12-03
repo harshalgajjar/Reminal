@@ -144,6 +144,25 @@ func (a *Agent) listenControl() (cleanup func()) {
 	}
 }
 
+// rootControlVerbs are the control verbs root may send a session that does
+// not run as root: "rekey" alone (`sudo reminal owners revoke`). "dirhost"
+// has no root sender: under sudo, `reminal add owner` sends it from a child
+// running as the person (TellDirectoryHosts).
+var rootControlVerbs = map[string]bool{"rekey": true}
+
+// controlPeerUID is peerUID; a test says who the peer is.
+var controlPeerUID = peerUID
+
+// controlVerbFromRootAllowed reports whether line may be served on conn: any
+// verb from this user, only rootControlVerbs from root.
+func controlVerbFromRootAllowed(conn net.Conn, line string) bool {
+	uid, ok := controlPeerUID(conn)
+	if !ok || uid != 0 || os.Geteuid() == 0 {
+		return true // not root, or this session is root's own (or not told)
+	}
+	return rootControlVerbs[line]
+}
+
 // handleControlConn reads one command line and dispatches.
 // Protocol is intentionally trivial — one connection per command:
 //
@@ -163,6 +182,15 @@ func (a *Agent) handleControlConn(conn net.Conn) {
 		return
 	}
 	line = strings.TrimSpace(line)
+	// Root reaches this socket (listenControl takes it) for one verb only:
+	// "rekey", which `sudo reminal owners revoke` sends to restart sessions
+	// after an owner is removed. Any other verb from root (keys, the
+	// transcript, the at-rest key, …) is refused: closed unanswered, as a
+	// peer that is not let in. A session that itself runs as root is root's
+	// own, and takes every verb from it.
+	if !controlVerbFromRootAllowed(conn, line) {
+		return
+	}
 	switch {
 	case strings.HasPrefix(line, "send "):
 		path := strings.TrimSpace(strings.TrimPrefix(line, "send "))
