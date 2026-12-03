@@ -5229,16 +5229,27 @@
           // A button, since a tap does not always select text on a phone.
           const copy = document.createElement('button');
           copy.type = 'button';
-          copy.className = 'own-copy svc-copy';
+          copy.className = 'svc-copy';
           copy.textContent = 'Copy';
+          let back = 0;
           copy.addEventListener('click', async (e) => {
             e.stopPropagation(); // the row behind it opens a session
-            try { await navigator.clipboard.writeText(START); copy.textContent = 'Copied'; }
-            catch (_) { copy.textContent = 'Select it to copy'; }
-            setTimeout(() => { copy.textContent = 'Copy'; }, 2000);
+            clearTimeout(back);
+            try {
+              await navigator.clipboard.writeText(START);
+              copy.textContent = 'Copied';
+              back = setTimeout(() => { copy.textContent = 'Copy'; }, 2000);
+            } catch (_) {
+              // Stays until the next tap: time to find and select the text.
+              copy.textContent = 'Select it to copy';
+            }
           });
-          how.append('To start it, run this on that machine: ', cmd, ' ', copy);
-          svcDown.append(what, how);
+          how.textContent = 'To start it, run this on that machine:';
+          // The command and its button on a line of their own, kept together.
+          const line = document.createElement('div');
+          line.className = 'svc-line';
+          line.append(cmd, copy);
+          svcDown.append(what, how, line);
         }
       } else if (svcDown) svcDown.remove();
       // Colour the (online) machine dot by what its sessions need — anything
