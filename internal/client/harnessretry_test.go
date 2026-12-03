@@ -22,6 +22,7 @@ func TestHarnessRetryRowReadsTheStatusWording(t *testing.T) {
 		// The raw JSON body an overload retry carries must not hide it.
 		{"⎿ API Error (529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"}}) · Retrying in 1 seconds… (attempt 1/10)", harnessRetryOwn},
 		{"Session paused", harnessRetryOwn},
+		{"⏺ Session paused", harnessRetryOwn},
 		{"Claude's safeguards flagged this message. Details: [cyber]", harnessRetryOwn},
 		{"Fable 5.2's safeguards stopped the response above · continuing once with that noted", harnessRetryOwn},
 		// Generic: a retry word with a count or a time — a harness or a tool.

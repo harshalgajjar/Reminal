@@ -115,7 +115,7 @@ var retryPausedAnchors = []string{
 // optional mark, then "Session paused", or the model's name and the safeguards
 // wording. Anchored so an agent's continuation that mentions a paused session
 // mid-sentence is not one.
-var retryPausedStartRe = regexp.MustCompile(`^[\s●•⎿└>›❯]*(?:session paused|[^·\n]{0,24}['’]s safeguards (?:flagged this message|stopped the response))`)
+var retryPausedStartRe = regexp.MustCompile(`^[\s●•⏺✻⎿└>›❯]*(?:session paused|[^·\n]{0,24}['’]s safeguards (?:flagged this message|stopped the response))`)
 
 // harnessRetryExtra are a CLI's own retry or pause wordings that carry no
 // count or time, by CLI ("" for any). Each is added only once the CLI's
