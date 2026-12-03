@@ -29,16 +29,26 @@ type NoteInput struct {
 // call: these are rare, tiny, and a long-lived connection would only add
 // reconnect logic for no benefit.
 func notesRoundTrip(req notesReq) (notesResp, error) {
+	return notesRoundTripWithin(req, 3*time.Second)
+}
+
+// notesRoundTripWithin is notesRoundTrip, answered within d (dialling within
+// half a second of it at most).
+func notesRoundTripWithin(req notesReq, d time.Duration) (notesResp, error) {
 	sock, err := notesSockPath()
 	if err != nil {
 		return notesResp{}, err
 	}
-	conn, err := net.DialTimeout("unix", sock, 500*time.Millisecond)
+	dial := 500 * time.Millisecond
+	if d < dial {
+		dial = d
+	}
+	conn, err := net.DialTimeout("unix", sock, dial)
 	if err != nil {
 		return notesResp{}, err
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	_ = conn.SetDeadline(time.Now().Add(d))
 	body, err := json.Marshal(req)
 	if err != nil {
 		return notesResp{}, err

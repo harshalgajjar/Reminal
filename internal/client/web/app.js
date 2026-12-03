@@ -5210,6 +5210,14 @@
       const list = (resp.sessions || []);
       noteAttnList(list, attnAt); // feed the store before painting, so the chips read fresh values
       renderMachineSessions(box, list, b64);
+      // The machine's own reminal service is installed but not running: a
+      // session there answers for it now, and the machine shows offline once
+      // none is open (service_down, in its end-to-end encrypted reply).
+      let svcDown = box.querySelector('.machine-svc-down');
+      if (resp.service_down) {
+        if (!svcDown) { svcDown = document.createElement('div'); svcDown.className = 'machine-sub machine-svc-down'; sessions.after(svcDown); }
+        svcDown.textContent = "This machine's reminal service isn't running";
+      } else if (svcDown) svcDown.remove();
       // Colour the (online) machine dot by what its sessions need — anything
       // awaiting you wins, else anything working, else stay green (idle / all
       // done, which also just means "online"). Offline/checking set above.

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"strings"
 )
 
 // Service identifiers + the pure generators for the two platforms' service
@@ -96,6 +97,36 @@ func xmlEscape(s string) string {
 // domain, never root's. So we resolve the *target* user (SUDO_USER when we're
 // root) and the platform code creates + loads the service into that user's
 // domain (launchctl asuser / systemctl --user), chowning files to them.
+
+// ErrNoServiceManager is InstallDaemonService's error when this system has no
+// service manager for the user that could ever start the service (Linux: no
+// systemd user manager answers). Nothing is left installed then.
+var ErrNoServiceManager = errors.New("no service manager answers for this user here")
+
+// ServiceStartError is InstallDaemonService's error when the service is
+// installed (it will start at the next login, or its manager tries again) but
+// could not be started now. Reason is one line, the system's own words for
+// why, for the person to read.
+type ServiceStartError struct {
+	Reason string
+	Err    error
+}
+
+func (e *ServiceStartError) Error() string { return e.Err.Error() }
+func (e *ServiceStartError) Unwrap() error { return e.Err }
+
+// serviceStartError makes a ServiceStartError whose Reason is the first
+// non-empty line of what the system printed, or err's own words.
+func serviceStartError(err error, out []byte) error {
+	reason := err.Error()
+	for _, l := range strings.Split(string(out), "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			reason = l
+			break
+		}
+	}
+	return &ServiceStartError{Reason: reason, Err: err}
+}
 
 // InstallDaemonService installs and starts the background-host login service for
 // the owning user. Idempotent. Safe to call right after enrolling an owner, as

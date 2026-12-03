@@ -60,10 +60,24 @@ func installService(exe string, u *user.User) error {
 		// machine that took it for a service waited on a daemon that never
 		// came (serviceInstalled). Enabled but not started: the manager has
 		// it, and starts it again (Restart=always).
+		//
+		// Enabled (the link made) but no user manager answers at all (a host
+		// with systemctl and no user bus): nothing will ever start it either,
+		// so the link and the file go too, and the caller is told why
+		// (ErrNoServiceManager). Only when a manager answered and just the
+		// start failed are both kept: "installed but not running" is then
+		// true, and the manager tries again.
+		if !userManagerAnswers(u, amRoot) {
+			_ = os.Remove(filepath.Join(unitDir, "default.target.wants", daemonUnit))
+			_ = os.Remove(unitPath)
+			return fmt.Errorf("%w (systemctl --user enable --now: %v: %s)", ErrNoServiceManager, err, out)
+		}
 		if !unitEnabled(u) {
 			_ = os.Remove(unitPath)
+			return fmt.Errorf("systemctl --user enable --now: %v: %s", err, out)
 		}
-		return fmt.Errorf("systemctl --user enable --now: %v: %s", err, out)
+		// Installed, not started: why, in the system's words.
+		return serviceStartError(fmt.Errorf("systemctl --user enable --now: %v: %s", err, out), out)
 	}
 	return nil
 }
@@ -116,6 +130,12 @@ func restartService(u *user.User) error {
 	amRoot := os.Geteuid() == 0
 	_ = userSystemctl(u, amRoot, "restart", daemonUnit).Run()
 	return nil
+}
+
+// userManagerAnswers reports whether u's systemd user manager answers at all
+// (`systemctl --user show-environment`).
+func userManagerAnswers(u *user.User, amRoot bool) bool {
+	return userSystemctl(u, amRoot, "show-environment").Run() == nil
 }
 
 // userSystemctl builds a `systemctl --user …` command for u's manager. As the

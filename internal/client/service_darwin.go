@@ -68,7 +68,10 @@ func installService(exe string, u *user.User) error {
 	}
 	if err != nil {
 		if out2, err2 := launchctl(uid, amRoot, "load", "-w", plistPath).CombinedOutput(); err2 != nil {
-			return fmt.Errorf("launchctl bootstrap: %v: %s", err, firstNonEmpty(out, out2))
+			// The plist stays: launchd loads it at the next login, so the
+			// service is installed, not started (ServiceStartError).
+			why := firstNonEmpty(out, out2)
+			return serviceStartError(fmt.Errorf("launchctl bootstrap: %v: %s", err, why), []byte(why))
 		}
 	}
 	// Make "start now" explicit (bootstrap honours RunAtLoad; kickstart is a
