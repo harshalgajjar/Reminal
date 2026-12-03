@@ -8,63 +8,88 @@ import (
 	"strings"
 )
 
-// A CLI retrying a failed request, or paused between retries, keeps drawing —
-// a countdown, a spinner — so its screen never settles and reads as working,
-// though nothing is moving forward. harnessRetryRow says whether one row is a
-// CLI's own retry or pause status, as its words read with the styling taken
-// out. It is the one place that wording lives, so the attention probe (the
-// paused chooser it must not miss) and a stuck-retrying alert read the same
-// table and cannot drift apart. It is only the words: which rows to read, the
-// mark that tells a CLI's own status from an agent's sentence about retrying,
-// and how long a retry runs before it is stuck, are the caller's.
-func harnessRetryRow(row, prog string) bool {
+// retryKind is how a row's words read: not a retry or pause status at all, a
+// generic retry a harness and a tool it runs both draw, or one that is the
+// harness's own.
+type retryKind int
+
+const (
+	harnessRetryNone retryKind = iota
+	// harnessRetryGeneric is a retry word with a count or a time ("Retrying
+	// in 5s", "attempt 3/10"), which a harness draws for its own request and
+	// a tool it runs (a docker push, an npm install) draws for its. The
+	// caller takes it on a free-standing row, not inside a tool's own block.
+	harnessRetryGeneric
+	// harnessRetryOwn is the harness's own retry or pause status — an API
+	// error retrying, a paused header, or a per-CLI wording — taken even
+	// inside a tool block, since a tool does not draw these.
+	harnessRetryOwn
+)
+
+// harnessRetryRow reads one row's words, with the styling taken out, for a
+// CLI's retry or pause status, and says which kind. It is the one place that
+// wording lives, so the attention probe (the paused chooser it must not miss)
+// and a stuck-retrying alert read the same table and cannot drift apart.
+//
+// It is only the words, and it rules out the ones that are plainly not a
+// status wherever they appear: a row the agent leads with its own mark (●/•),
+// and the words carried inside double quotes or code (a quoted notice, a line
+// of source). An API error's own "(529 …)" is not a call — only a word run
+// straight into "(" is. What stays — telling the harness's own retry on a
+// tool's ⎿/└ block from the tool's, and how long a retry runs before it is
+// stuck — is the caller's.
+func harnessRetryRow(row, prog string) retryKind {
 	low := strings.ToLower(stripANSI(row))
-	// Its retry or reconnect status: a retry word with a count or a time
-	// ("Retrying in 5s", "attempt 3/10", "Reconnecting 2/5", "will retry"),
-	// or an API error that is retrying. A retry word alone is an agent's
-	// sentence about retrying ("I'll retry the deploy"), not a status.
-	if retryWordRe.MatchString(low) && retryWhenRe.MatchString(low) {
-		return true
+	if t := strings.TrimSpace(low); strings.HasPrefix(t, "●") || strings.HasPrefix(t, "•") {
+		return harnessRetryNone
 	}
-	if retryAPIErrorRe.MatchString(low) {
-		return true
+	if harnessRetryQuotedOrCode.MatchString(low) {
+		return harnessRetryNone
 	}
-	// Its paused status: the header a model draws above a chooser only the
-	// person can answer (its safeguards flagged the message, or it stopped),
-	// read with the spaces out as the anchors are.
+	// Its own retry or pause status: an API error retrying, a paused header,
+	// or a per-CLI wording that carries no count.
+	if harnessRetryAPIErrorRe.MatchString(low) {
+		return harnessRetryOwn
+	}
 	flat := strings.ReplaceAll(low, " ", "")
 	for _, a := range retryPausedAnchors {
 		if strings.Contains(flat, a) {
-			return true
+			return harnessRetryOwn
 		}
 	}
-	// A CLI's own words for it that carry no count — added per CLI only once
-	// its screen is confirmed to draw them as a status (harnessRetryExtra),
-	// so a loose word is never taken for one.
 	for _, re := range harnessRetryExtra[prog] {
 		if re.MatchString(low) {
-			return true
+			return harnessRetryOwn
 		}
 	}
 	for _, re := range harnessRetryExtra[""] {
 		if re.MatchString(low) {
-			return true
+			return harnessRetryOwn
 		}
 	}
-	return false
+	// A generic retry: a retry or reconnect word with a count or a time.
+	if harnessRetryWordRe.MatchString(low) && harnessRetryWhenRe.MatchString(low) {
+		return harnessRetryGeneric
+	}
+	return harnessRetryNone
 }
 
-// retryWordRe and retryWhenRe together say a row is a retry status: a retry or
-// reconnect word, and a count, a time, or "will retry" beside it. Apart, a
-// retry word is an agent's own sentence ("let me retry that"), and a bare
-// count is any list.
+// harnessRetryWordRe and harnessRetryWhenRe together say a row is a generic
+// retry status: a retry or reconnect word, and a count, a time, or "will
+// retry" beside it. Apart, a retry word is an agent's own sentence ("let me
+// retry that"), and a bare count is any list. The names carry the harnessRetry
+// prefix so they do not clash with a separate retry detector's own names.
 var (
-	retryWordRe = regexp.MustCompile(`(?i)\b(?:retry|retrying|reconnect|reconnecting)\b`)
-	retryWhenRe = regexp.MustCompile(`(?i)\d+\s*/\s*\d+|\bin\s+\d+(?:\.\d+)?\s*(?:ms|s|secs?|seconds?|m|mins?|minutes?)\b|\bwill\s+retry\b|\battempt\s+\d+`)
-	// retryAPIErrorRe is an API error that is retrying on its own row ("API
-	// Error (529 Overloaded) · Retrying in 5 seconds"): the error, then
-	// retrying, within the row.
-	retryAPIErrorRe = regexp.MustCompile(`(?i)\bapi error\b[^·\n]{0,120}·\s*retrying\b`)
+	harnessRetryWordRe = regexp.MustCompile(`(?i)\b(?:retry|retrying|reconnect|reconnecting)\b`)
+	harnessRetryWhenRe = regexp.MustCompile(`(?i)\d+\s*/\s*\d+|\bin\s+\d+(?:\.\d+)?\s*(?:ms|s|secs?|seconds?|m|mins?|minutes?)\b|\bwill\s+retry\b|\battempt\s+\d+`)
+	// harnessRetryAPIErrorRe is an API error that is retrying on its own row
+	// ("API Error (529 Overloaded) · Retrying in 5 seconds").
+	harnessRetryAPIErrorRe = regexp.MustCompile(`(?i)\bapi error\b[^·\n]{0,120}·\s*retrying\b`)
+	// harnessRetryQuotedOrCode marks a row whose words are not a status: a
+	// double quote or backtick (a quoted notice), a word run into "(" (a
+	// call), or code punctuation. A single quote is left out — it is in
+	// "won't" and "5.2's" as much as in a quote.
+	harnessRetryQuotedOrCode = regexp.MustCompile("[\"`]|\\w\\(|[{};=]")
 )
 
 // retryPausedAnchors mark a model's own paused screen: it stopped on its

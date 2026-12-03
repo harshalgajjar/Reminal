@@ -5,39 +5,43 @@ package client
 
 import "testing"
 
-// harnessRetryRow reads a row's words alone: a retry word needs a count or a
-// time beside it, an API error must be retrying, and a paused header is read
-// with the spaces out. Which rows to read, and the mark that tells a status
-// from an agent's sentence, are the caller's — so a bare retry word, or an
-// agent's own "I'll retry", is not a status here.
+// harnessRetryRow reads a row's words alone. The harness's own retry or pause
+// (an API error retrying, a paused header, a per-CLI wording) is Own, taken
+// even inside a tool's block; a bare retry word with a count is Generic, which
+// a tool's own output carries too, so the caller takes it only on a
+// free-standing row. A retry word with no count, an agent's ●/•-led row, and
+// the words inside quotes or code are None — not a status at all.
 func TestHarnessRetryRowReadsTheStatusWording(t *testing.T) {
-	for _, r := range []string{
-		"API Error (529 Overloaded) · Retrying in 5 seconds",
-		"⎿ API Error (503 Service Unavailable) · Retrying in 12s",
-		"Reconnecting 2/5",
-		"✻ Waiting for API response · will retry in 2m 40s · check your network",
-		"Retrying… attempt 3 of 10",
-		"Session paused",
-		"Claude's safeguards flagged this message. Details: [cyber]",
-		"Fable 5.2's safeguards stopped the response above · continuing once with that noted",
+	for _, c := range []struct {
+		row  string
+		want retryKind
+	}{
+		// Own: the harness's own retry or pause, drawn by nothing else.
+		{"API Error (529 Overloaded) · Retrying in 5 seconds", harnessRetryOwn},
+		{"⎿ API Error (503 Service Unavailable) · Retrying in 12s", harnessRetryOwn},
+		{"Session paused", harnessRetryOwn},
+		{"Claude's safeguards flagged this message. Details: [cyber]", harnessRetryOwn},
+		{"Fable 5.2's safeguards stopped the response above · continuing once with that noted", harnessRetryOwn},
+		// Generic: a retry word with a count or a time — a harness or a tool.
+		{"Reconnecting 2/5", harnessRetryGeneric},
+		{"✻ Waiting for API response · will retry in 2m 40s · check your network", harnessRetryGeneric},
+		{"Retrying… attempt 3 of 10", harnessRetryGeneric},
+		// None: a retry word with no count or time.
+		{"I'll retry the deploy once the build is green", harnessRetryNone},
+		{"the retry logic lives in retry.go", harnessRetryNone},
+		{"Do you want to proceed?", harnessRetryNone},
+		// None: the agent's own words, led by its mark — even when they carry
+		// the wording (what the shared place must itself rule out).
+		{"● I'll retry in 5 minutes if the API is still overloaded", harnessRetryNone},
+		{"● The session paused overnight while I waited", harnessRetryNone},
+		{"● I'll retry the deploy on 12/04", harnessRetryNone},
+		// None: the words inside quotes or code, not a status row.
+		{"It printed \"Retrying in 5 seconds\" and stopped", harnessRetryNone},
+		{"for attempt 3 of 5: retry(fetch)", harnessRetryNone},
+		{")}}class TC{limits;last", harnessRetryNone},
 	} {
-		if !harnessRetryRow(r, "claude") {
-			t.Errorf("not read as a retry/pause status: %q", r)
-		}
-	}
-	// Words that are not a status: a retry word with no count or time, an
-	// agent's own sentence, and an unrelated row. (A prose row that happens
-	// to carry the wording is left for the caller to rule out by its mark or
-	// its place — the row's words alone cannot.)
-	for _, r := range []string{
-		"I'll retry the deploy once the build is green",
-		"Let me reconnect the database and carry on",
-		"the retry logic lives in retry.go",
-		"● Reading the files",
-		"Do you want to proceed?",
-	} {
-		if harnessRetryRow(r, "claude") {
-			t.Errorf("read as a retry/pause status, but is not: %q", r)
+		if got := harnessRetryRow(c.row, "claude"); got != c.want {
+			t.Errorf("harnessRetryRow(%q) = %d, want %d", c.row, got, c.want)
 		}
 	}
 }
