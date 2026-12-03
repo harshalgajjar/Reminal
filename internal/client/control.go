@@ -150,13 +150,20 @@ func (a *Agent) listenControl() (cleanup func()) {
 // running as the person (TellDirectoryHosts).
 var rootControlVerbs = map[string]bool{"rekey": true}
 
-// controlPeerUID is peerUID; a test says who the peer is.
-var controlPeerUID = peerUID
-
 // controlVerbFromRootAllowed reports whether line may be served on conn: any
 // verb from this user, only rootControlVerbs from root.
-func controlVerbFromRootAllowed(conn net.Conn, line string) bool {
-	uid, ok := controlPeerUID(conn)
+func (a *Agent) controlVerbFromRootAllowed(conn net.Conn, line string) bool {
+	who := a.controlPeerUID
+	if who == nil {
+		who = peerUID
+	}
+	uid, ok := who(conn)
+	return controlVerbAllowed(uid, ok, line)
+}
+
+// controlVerbAllowed reports whether line may be served to a peer running as
+// uid (ok false: the system could not say who it is).
+func controlVerbAllowed(uid uint32, ok bool, line string) bool {
 	if !ok || uid != 0 || os.Geteuid() == 0 {
 		return true // not root, or this session is root's own (or not told)
 	}
@@ -188,7 +195,7 @@ func (a *Agent) handleControlConn(conn net.Conn) {
 	// transcript, the at-rest key, …) is refused: closed unanswered, as a
 	// peer that is not let in. A session that itself runs as root is root's
 	// own, and takes every verb from it.
-	if !controlVerbFromRootAllowed(conn, line) {
+	if !a.controlVerbFromRootAllowed(conn, line) {
 		return
 	}
 	switch {

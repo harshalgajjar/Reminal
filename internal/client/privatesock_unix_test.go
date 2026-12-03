@@ -82,10 +82,15 @@ func TestAPrivateSocketsNameComesOnlyWithItsMode(t *testing.T) {
 	}
 }
 
-// A folder open to others is made this user's alone before a socket is made
-// in it.
+// ~/.reminal open to others is made this user's alone before a socket is
+// made in it.
 func TestAPrivateSocketsFolderIsTightened(t *testing.T) {
-	dir := shortDir(t)
+	home := shortDir(t)
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".reminal")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chmod(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +100,7 @@ func TestAPrivateSocketsFolderIsTightened(t *testing.T) {
 	}
 	defer ln.Close()
 	if st, _ := os.Stat(dir); st.Mode().Perm() != 0o700 {
-		t.Errorf("folder mode %o, want 700", st.Mode().Perm())
+		t.Errorf("~/.reminal mode %o, want 700", st.Mode().Perm())
 	}
 }
 

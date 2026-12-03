@@ -31,6 +31,11 @@ func listenPrivate(path string, allowRoot bool) (net.Listener, error) {
 		return nil, err
 	}
 	if err := dirIsPrivate(dir); err != nil {
+		if !isReminalDir(dir) {
+			// A folder reminal did not make (a REMINAL_*_SOCK setting):
+			// never changed, so it is served only if already private.
+			return nil, fmt.Errorf("%s: %w: %v, and reminal does not change a folder it did not make", dir, errNotPrivate, err)
+		}
 		return nil, fmt.Errorf("%s: %w: %v", dir, errNotPrivate, err)
 	}
 	var ln net.Listener

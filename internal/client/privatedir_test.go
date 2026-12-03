@@ -4,6 +4,7 @@
 package client
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -17,52 +18,110 @@ func TestTheSocketFolderIsMadePrivate(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows folders are governed by their access control")
 	}
-	base := t.TempDir()
-	wide := filepath.Join(base, "wide")
-	if err := os.Mkdir(wide, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(wide, 0o777); err != nil {
-		t.Fatal(err)
-	}
-	// Read-only to all (0555): made 0700, not 0500, so its owner can still
-	// make a socket in it.
-	readOnly := filepath.Join(base, "readonly")
-	if err := os.Mkdir(readOnly, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(readOnly, 0o555); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(readOnly, 0o700) })
-	fresh := filepath.Join(base, "fresh", ".reminal")
-	for _, dir := range []string{wide, readOnly, fresh} {
-		if err := ensurePrivateDir(dir); err != nil {
-			t.Fatal(err)
-		}
-		fi, err := os.Stat(dir)
+	// ~/.reminal open to all (0777), and read-only to all (0555): each made
+	// 0700 (not 0500: its owner can still make a socket in it).
+	for _, mode := range []os.FileMode{0o777, 0o555} {
+		home, err := os.MkdirTemp("", "rh")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := fi.Mode().Perm(); got != 0o700 {
-			t.Errorf("%s: mode %o, want 700", dir, got)
+		t.Cleanup(func() { _ = os.RemoveAll(home) })
+		t.Setenv("HOME", home)
+		own := filepath.Join(home, ".reminal")
+		if err := os.Mkdir(own, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(own, mode); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(own, 0o700) })
+		if err := ensurePrivateDir(own); err != nil {
+			t.Fatal(err)
+		}
+		if fi, _ := os.Stat(own); fi.Mode().Perm() != 0o700 {
+			t.Errorf("~/.reminal at %o: now %o, want 700", mode, fi.Mode().Perm())
+		}
+		if os.Geteuid() != 0 { // root can write anywhere; the point is the owner
+			ln, err := listenPrivate(filepath.Join(own, "x.sock"), false)
+			if err != nil {
+				t.Fatalf("no socket in ~/.reminal that was %o: %v", mode, err)
+			}
+			ln.Close()
 		}
 	}
-	// And a socket can be made in the one that was read-only.
-	if os.Geteuid() != 0 { // root can write anywhere; the point is the owner
-		short, err := os.MkdirTemp("", "ro")
-		if err != nil {
+	// A folder it makes (for a socket set elsewhere) is made 0700.
+	fresh := filepath.Join(t.TempDir(), "fresh", "socks")
+	if err := ensurePrivateDir(fresh); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(fresh); fi.Mode().Perm() != 0o700 {
+		t.Errorf("a folder it made: %o, want 700", fi.Mode().Perm())
+	}
+}
+
+// A socket set somewhere else (REMINAL_NOTES_SOCK and the like) never
+// changes the folder it is in: a home, or a folder open to its group, is
+// left exactly as it was, and the socket is refused unless the folder is
+// already this user's alone.
+func TestASocketSetElsewhereNeverChangesItsFolder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows folders are governed by their access control")
+	}
+	home, err := os.MkdirTemp("", "rh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(home) })
+	t.Setenv("HOME", home)
+	for _, mode := range []os.FileMode{0o755, 0o750} {
+		// The home folder itself (REMINAL_NOTES_SOCK=$HOME/notes.sock).
+		if err := os.Chmod(home, mode); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = os.Chmod(short, 0o700); _ = os.RemoveAll(short) })
-		if err := os.Chmod(short, 0o555); err != nil {
+		ln, err := listenPrivate(filepath.Join(home, "notes.sock"), false)
+		if err == nil {
+			ln.Close()
+			t.Errorf("served a socket in a home folder at %o", mode)
+		} else if !errors.Is(err, errNotPrivate) || !strings.Contains(err.Error(), "does not change a folder it did not make") {
+			t.Errorf("home at %o: %v, want the not-private refusal", mode, err)
+		}
+		if fi, _ := os.Stat(home); fi.Mode().Perm() != mode {
+			t.Errorf("the home folder was changed from %o to %o", mode, fi.Mode().Perm())
+		}
+		// A project folder open to its group.
+		project := filepath.Join(home, "project")
+		if err := os.MkdirAll(project, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		ln, err := listenPrivate(filepath.Join(short, "x.sock"), false)
-		if err != nil {
-			t.Fatalf("no socket in a folder that was 0555: %v", err)
+		if err := os.Chmod(project, mode); err != nil {
+			t.Fatal(err)
 		}
-		ln.Close()
+		if ln, err := listenPrivate(filepath.Join(project, "s.sock"), false); err == nil {
+			ln.Close()
+			t.Errorf("served a socket in a project folder at %o", mode)
+		}
+		if fi, _ := os.Stat(project); fi.Mode().Perm() != mode {
+			t.Errorf("the project folder was changed from %o to %o", mode, fi.Mode().Perm())
+		}
+	}
+	// Already private (0700): served there, and left at 0700.
+	if err := os.Chmod(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := listenPrivate(filepath.Join(home, "notes.sock"), false)
+	if err != nil {
+		t.Fatalf("a socket in a home folder already at 700: %v", err)
+	}
+	ln.Close()
+	// A folder listenPrivate makes for such a socket is 0700.
+	made := filepath.Join(home, "made", "here")
+	ln, err = listenPrivate(filepath.Join(made, "s.sock"), false)
+	if err != nil {
+		t.Fatalf("a socket in a folder it made: %v", err)
+	}
+	ln.Close()
+	if fi, _ := os.Stat(made); fi.Mode().Perm() != 0o700 {
+		t.Errorf("a folder it made: %o, want 700", fi.Mode().Perm())
 	}
 }
 

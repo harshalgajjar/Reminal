@@ -32,7 +32,9 @@ func peerUID(c net.Conn) (uint32, bool) {
 	}
 	var cred *unix.Xucred
 	var serr error
-	if err := raw.Control(func(fd uintptr) { cred, serr = unix.GetsockoptXucred(int(fd), unix.SOL_LOCAL, unix.LOCAL_PEERCRED) }); err != nil || serr != nil || cred == nil {
+	// Version 0 is XUCRED_VERSION (sys/ucred.h): a structure of any other
+	// version is not read as one.
+	if err := raw.Control(func(fd uintptr) { cred, serr = unix.GetsockoptXucred(int(fd), unix.SOL_LOCAL, unix.LOCAL_PEERCRED) }); err != nil || serr != nil || cred == nil || cred.Version != 0 {
 		return 0, false
 	}
 	return cred.Uid, true
