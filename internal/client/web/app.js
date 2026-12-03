@@ -13081,17 +13081,23 @@
       if (termProcWaiting()) return true; // another agent_online meanwhile: still the first tag that tells
       if (!(termCaps.sid === sessionId && termCaps.epoch)) return false;
       if (termProcWait) clearTimeout(termProcWait.timer);
-      termProcWait = { sid: sessionId, epoch: termCaps.epoch, caps: Object.assign({}, termCaps), at: Date.now(), timer: setTimeout(() => termProcWaitEnd(false), TERM_PROC_WAIT_MS) };
+      termProcWait = { sid: sessionId, epoch: termCaps.epoch, at: Date.now(), timer: setTimeout(() => termProcWaitEnd(false), TERM_PROC_WAIT_MS) };
       return true;
     }
-    // A tag on an ack or a link answer while waiting: it says which process
-    // is there before anything is matched. Another one ends the wait as a new
-    // process (its acks must never confirm the old one's keys: a restarted
-    // machine numbers its streams from 1 again, so the numbers can meet); the
-    // same one ends it as the same process, sooner than the offer would.
+    // A tag on an ack or a link answer while waiting may only say that another
+    // process is there: it ends the wait as a new process before anything is
+    // matched (a restarted machine numbers its streams from 1 again, so its
+    // acks could meet the old count's numbers). The same tag says nothing:
+    // neither path can show it is fresh. The direct channel is the peer of the
+    // process that was there, and an ack it sent before going can land after
+    // agent_online; and the relay's messages are opened without waiting on one
+    // another, so an old process's ack sent before agent_online can be read
+    // after it. Only the next offer says "the same" (termCapsSeen): it answers
+    // the peer this page asked for after agent_online (retryWebRTC, a new peer
+    // id), so it comes from the process on the relay now.
     function termProcTag(e) {
-      if (!termProcWaiting() || typeof e !== 'string' || !e) return;
-      termProcWaitEnd(e === termProcWait.epoch);
+      if (!termProcWaiting() || typeof e !== 'string' || !e || e === termProcWait.epoch) return;
+      termProcWaitEnd(false);
     }
     function termProcWaitEnd(same) {
       const w = termProcWait;
@@ -13099,9 +13105,6 @@
       clearTimeout(w.timer);
       termProcWait = null;
       if (w.sid !== sessionId) return;
-      // The same process, told by a tag before its offer came (termProcTag):
-      // what the page knew of it again, so its keys go again as proven.
-      if (same && termCaps.sid !== sessionId) termCaps = Object.assign({}, w.caps);
       // The wait does not age what is held: keys held before it (typed while
       // the machine was away) are not made "too late to send" by it alone.
       if (heldInput.length && heldSince) heldSince += Date.now() - Math.max(w.at, heldSince);

@@ -474,15 +474,18 @@ async function caseO() {
 // the old process, with its tag) and agent_online let go in one burst (the
 // proxy's /tmp/hold-v): the page opens its messages one after another without
 // waiting on the one before, so the old ack can be read after agent_online.
-// Its tag is the old process's, the tab's new offer held back: it must not
-// count as the same process. k7, which the old process typed and acked,
-// leaves the note; zp4, which never reached it, is in the note, typed 0x.
+// Let go in one burst, they are mostly opened in the order sent: the ack
+// read after agent_online is then given to the page's own ack path just
+// after it, as the relay would (onTermAck: its stream, its tag). Its tag is
+// the old process's, the tab's new offer held back: it must not count as
+// the same process. k7, which the old process typed and acked, leaves the
+// note; zp4, which never reached it, is in the note, typed 0x.
 async function caseP() {
   const a = await open();
   const typeKeys = (s) => a.page.evaluate(async (s) => { for (const c of s) { window.__term.input(c, true); await new Promise((r) => setTimeout(r, 120)); } }, s);
   await typeKeys('echo QP2\r');
   await a.page.waitForTimeout(2000);
-  const epoch = await a.page.evaluate(() => termCaps.epoch);
+  const { epoch, stream } = await a.page.evaluate(() => ({ epoch: termCaps.epoch, stream: sealState && sealState.stream }));
   await a.page.evaluate(() => { window.__dropTerm = true; }); // the relay alone carries keys and acks from here
   execSync('touch /tmp/hold-v');
   await typeKeys('k7'); // reaches the old process: typed, acked on the relay (held)
@@ -496,6 +499,12 @@ async function caseP() {
   await a.page.waitForTimeout(3000); // the restart said on the relay, held
   execSync('rm -f /tmp/hold-v'); // all of it at once
   await a.page.waitForFunction(() => window.__td.log.some((x) => x.k === 'ws-in' && x.type === 'agent_online'), null, { timeout: 30000 }).catch(() => {});
+  // The old process's ack, read after agent_online (its tag the old one's).
+  const late = await a.page.evaluate((o) => {
+    const waiting = termProcWaiting();
+    try { onTermAck(o.stream, 0, o.epoch); } catch (_) { return { waiting, ok: false }; }
+    return { waiting, ok: true };
+  }, { stream, epoch });
   await a.page.evaluate(() => { window.__dropInner.clear(); window.__dropTerm = false; });
   await a.page.waitForTimeout(25000);
   const r = await a.page.evaluate(({ idx }) => {
@@ -505,8 +514,8 @@ async function caseP() {
     return { k7: rows.filter((x) => x.includes('k7')).length, zp4: rows.filter((x) => x.includes('zp4')).length, burst: order.slice(0, 6).join(','), tail: rows.filter((x) => x).slice(-6), once: 1 };
   }, { idx });
   const s = await state(a.page);
-  const ok = a.ready && !!epoch && /ack.*online|online.*ack/.test(r.burst) && r.k7 >= 1 && r.zp4 === 0 && /^3 characters may not have been delivered$/.test(s.chip);
-  report('p: old ack and agent_online in one burst', ok, r, s, ` | relay order after the restart: ${r.burst || 'none'} | k7 on screen ${r.k7}x | zp4 typed ${r.zp4}x (want 0)`);
+  const ok = a.ready && !!epoch && !!stream && /ack.*online|online.*ack/.test(r.burst) && late.ok && late.waiting && r.k7 >= 1 && r.zp4 === 0 && /^3 characters may not have been delivered$/.test(s.chip);
+  report('p: old ack and agent_online in one burst', ok, r, s, ` | relay order after the restart: ${r.burst || 'none'} | the old ack read after agent_online, while waiting: ${late.ok && late.waiting} | k7 on screen ${r.k7}x | zp4 typed ${r.zp4}x (want 0)`);
   await a.ctx.close();
 }
 
