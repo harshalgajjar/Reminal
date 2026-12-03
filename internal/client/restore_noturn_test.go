@@ -156,3 +156,70 @@ func TestAConversationIsWrittenByItsOwnHooksWord(t *testing.T) {
 		t.Fatalf("got %q, note %q: want a fresh start and its conversation named", argv, note)
 	}
 }
+
+// A chat named by the agent's start hook alone (Cursor CLI's sessionStart)
+// and then used: its turn was seen on screen, or its turn hook said
+// "working" with no id in it. That chat was written and must be resumed;
+// it was started afresh, a new chat, after every restart. A turn from before
+// the chat was named (before a /clear) still makes nothing written.
+func TestATurnAfterTheStartHookNamedTheChatIsSeen(t *testing.T) {
+	isolateHome(t)
+	front := time.Now().Add(-time.Minute)
+	r := session.Restore{ID: "CURS0001", Fg: "cursor-agent", FgArgs: []string{"/h/.local/bin/agent", "-f"}, Conv: "chat-aaaa-1111"}
+	if err := session.WriteConv("CURS0001", "chat-aaaa-1111"); err != nil {
+		t.Fatal(err)
+	}
+	named := time.Now()
+	a := &Agent{sessionID: "CURS0001", attnFGAt: front}
+	if a.turnSeenIn(r) {
+		t.Fatal("a chat named and never used was taken to have a turn")
+	}
+	// Seen working on screen, after the chat was named.
+	a.attnTurnAt = named.Add(time.Second)
+	if !a.turnSeenIn(r) {
+		t.Error("a turn seen on screen after its start hook named the chat was not counted: restored as a new chat")
+	}
+	// Its turn hook said "working", naming no chat.
+	b := &Agent{sessionID: "CURS0001", attnFGAt: front}
+	time.Sleep(10 * time.Millisecond)
+	if err := session.WriteHookState("CURS0001", "working"); err != nil {
+		t.Fatal(err)
+	}
+	if !b.turnSeenIn(r) {
+		t.Error("a turn its own hook began after the chat was named was not counted: restored as a new chat")
+	}
+	if got := resumeArgv(session.Restore{Fg: "cursor-agent", FgArgs: r.FgArgs, Conv: r.Conv, NoTurn: !b.turnSeenIn(r)}); !reflect.DeepEqual(got, []string{"cursor-agent", "-f", "--resume", "chat-aaaa-1111"}) {
+		t.Fatalf("restore would type %q", got)
+	}
+	// A chat other than the one the hook named (read from elsewhere): the
+	// turn says nothing about it.
+	if b.turnSeenIn(session.Restore{ID: "CURS0001", Fg: "cursor-agent", Conv: "chat-bbbb-2222"}) {
+		t.Fatal("a turn after one chat was named made another written")
+	}
+}
+
+// After a /clear the start hook names a new chat: a turn from before it,
+// seen by the hook or on screen, is the old chat's, and the new one stays
+// new (resumed, it would be a chat that does not exist).
+func TestATurnBeforeAClearDoesNotMakeTheNewChatWritten(t *testing.T) {
+	isolateHome(t)
+	front := time.Now().Add(-time.Minute)
+	if err := session.WriteHookState("CLR00001", "working"); err != nil {
+		t.Fatal(err)
+	}
+	a := &Agent{sessionID: "CLR00001", attnFGAt: front, attnTurnAt: time.Now()}
+	time.Sleep(10 * time.Millisecond)
+	if err := session.WriteHookState("CLR00001", "done"); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.WriteConv("CLR00001", "chat-new-0001"); err != nil { // the /clear
+		t.Fatal(err)
+	}
+	r := session.Restore{ID: "CLR00001", Fg: "cursor-agent", FgArgs: []string{"cursor-agent"}, Conv: "chat-new-0001"}
+	if a.turnSeenIn(r) {
+		t.Fatal("a turn from before a /clear made the new chat resumable")
+	}
+	if got := resumeArgv(session.Restore{Fg: "cursor-agent", FgArgs: r.FgArgs, Conv: r.Conv, NoTurn: !a.turnSeenIn(r)}); !reflect.DeepEqual(got, []string{"cursor-agent"}) {
+		t.Fatalf("restore would type %q, want a new chat", got)
+	}
+}
