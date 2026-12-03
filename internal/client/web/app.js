@@ -5216,7 +5216,14 @@
       let svcDown = box.querySelector('.machine-svc-down');
       if (resp.service_down) {
         if (!svcDown) { svcDown = document.createElement('div'); svcDown.className = 'machine-sub machine-svc-down'; sessions.after(svcDown); }
-        svcDown.textContent = "This machine's reminal service isn't running";
+        // What it is, then how to put it right: the command is run on that
+        // machine (a session open there will do), and is the one its own
+        // `reminal doctor` and `reminal owners` give.
+        if (!svcDown.firstChild) {
+          const cmd = document.createElement('code');
+          cmd.textContent = 'reminal daemon --install';
+          svcDown.append("This machine's reminal service isn't running. To start it, run this on that machine: ", cmd);
+        }
       } else if (svcDown) svcDown.remove();
       // Colour the (online) machine dot by what its sessions need — anything
       // awaiting you wins, else anything working, else stay green (idle / all
