@@ -51,6 +51,17 @@ export function storedAnswer(waitMs) {
 // Whether every worker asked said yes.
 export const allSaidStored = (answers) => Promise.all(answers).then((all) => all.every(Boolean));
 
+// Which starts to remember after one that worked. ran: the start as it
+// ran (the voice it ended up with); chosen: as the settings asked for it,
+// which differs when the natural voice was loaded and then dropped as too
+// slow. The one that ran is remembered when its own files were stored; the
+// one chosen only when the dropped voice's files were stored too. So a
+// natural voice that could not be stored does not cost the start that works.
+export function startsStored({ ran, chosen, ranStored, allStored }) {
+  if (!ranStored) return [];
+  return allStored && chosen !== ran ? [ran, chosen] : [ran];
+}
+
 // Asked once a start has stored its files (there is something to keep),
 // and only while the browser has not already said yes. Firefox asks the
 // person, so there it is asked once and the fact remembered; a browser that

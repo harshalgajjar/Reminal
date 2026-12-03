@@ -105,3 +105,14 @@ test('a start counts as stored only when every worker that fetched files said so
   assert.equal(await stored.allSaidStored([t, f]), false, 'a natural voice dropped as too slow still counts');
   assert.equal(await stored.allSaidStored([]), true);
 });
+
+test('which starts are remembered: the one that ran on its own files, the one chosen only when a dropped natural voice was stored too', () => {
+  const own = 'd|tiny|cpu|own', natural = 'd|tiny|cpu|natural';
+  // Auto on a computer whose natural voice was dropped as too slow.
+  assert.deepEqual(stored.startsStored({ ran: own, chosen: natural, ranStored: true, allStored: true }), [own, natural]);
+  assert.deepEqual(stored.startsStored({ ran: own, chosen: natural, ranStored: true, allStored: false }), [own], 'hearing yes, natural no or silent: the start that works is kept');
+  assert.deepEqual(stored.startsStored({ ran: own, chosen: natural, ranStored: false, allStored: false }), []);
+  // The start ran as chosen.
+  assert.deepEqual(stored.startsStored({ ran: natural, chosen: natural, ranStored: true, allStored: true }), [natural]);
+  assert.deepEqual(stored.startsStored({ ran: own, chosen: own, ranStored: false, allStored: false }), []);
+});
