@@ -103,17 +103,19 @@ func (a *Agent) listenControl() (cleanup func()) {
 	if err != nil {
 		return func() {}
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return func() {}
-	}
-	// Remove any stale socket from a crashed previous agent with our PID
-	// (rare — PIDs recycle).
-	_ = os.Remove(path)
-	ln, err := net.Listen("unix", path)
+	// This user's alone (listenPrivate): a stale socket from a crashed
+	// previous agent with our pid (rare, pids recycle) is replaced. Root is
+	// taken too: `sudo reminal owners revoke` restarts sessions through this
+	// socket ("rekey").
+	ln, err := listenPrivate(path, true)
 	if err != nil {
+		// Not served wider than this user: `reminal` commands can't reach
+		// this session until it restarts, and it says so.
+		if errors.Is(err, errNotPrivate) {
+			a.notify("  reminal: this session's control socket could not be made private (%v), so commands can't reach it\n", err)
+		}
 		return func() {}
 	}
-	_ = os.Chmod(path, 0o600)
 
 	var stopOnce sync.Once
 	stop := make(chan struct{})
@@ -138,9 +140,34 @@ func (a *Agent) listenControl() (cleanup func()) {
 
 	return func() {
 		stopOnce.Do(func() { close(stop) })
-		_ = ln.Close()
-		_ = os.Remove(path)
+		_ = ln.Close() // and its name, if still its own
 	}
+}
+
+// rootControlVerbs are the control verbs root may send a session that does
+// not run as root: "rekey" alone (`sudo reminal owners revoke`). "dirhost"
+// has no root sender: under sudo, `reminal add owner` sends it from a child
+// running as the person (TellDirectoryHosts).
+var rootControlVerbs = map[string]bool{"rekey": true}
+
+// controlVerbFromRootAllowed reports whether line may be served on conn: any
+// verb from this user, only rootControlVerbs from root.
+func (a *Agent) controlVerbFromRootAllowed(conn net.Conn, line string) bool {
+	who := a.controlPeerUID
+	if who == nil {
+		who = peerUID
+	}
+	uid, ok := who(conn)
+	return controlVerbAllowed(uid, ok, line)
+}
+
+// controlVerbAllowed reports whether line may be served to a peer running as
+// uid (ok false: the system could not say who it is).
+func controlVerbAllowed(uid uint32, ok bool, line string) bool {
+	if !ok || uid != 0 || os.Geteuid() == 0 {
+		return true // not root, or this session is root's own (or not told)
+	}
+	return rootControlVerbs[line]
 }
 
 // handleControlConn reads one command line and dispatches.
@@ -162,6 +189,15 @@ func (a *Agent) handleControlConn(conn net.Conn) {
 		return
 	}
 	line = strings.TrimSpace(line)
+	// Root reaches this socket (listenControl takes it) for one verb only:
+	// "rekey", which `sudo reminal owners revoke` sends to restart sessions
+	// after an owner is removed. Any other verb from root (keys, the
+	// transcript, the at-rest key, …) is refused: closed unanswered, as a
+	// peer that is not let in. A session that itself runs as root is root's
+	// own, and takes every verb from it.
+	if !a.controlVerbFromRootAllowed(conn, line) {
+		return
+	}
 	switch {
 	case strings.HasPrefix(line, "send "):
 		path := strings.TrimSpace(strings.TrimPrefix(line, "send "))

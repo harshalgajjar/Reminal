@@ -143,6 +143,7 @@ func TestProseAboutApprovalIsNotAPrompt(t *testing.T) {
 		"Do you want to proceed?\n❯ 1. Yes",
 		"Run this command?\n→ Run (once) (y)",
 		"Confirm? (y/n)",
+		"This project's command check wanted to change this command, which it may not do for a cloud session. Approve the command as written?",
 	} {
 		if !attnLooksLikePrompt(p) {
 			t.Errorf("a real prompt was not recognised: %q", p)
