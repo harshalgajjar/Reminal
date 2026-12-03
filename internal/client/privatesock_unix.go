@@ -72,6 +72,26 @@ func listenPrivate(path string, allowRoot bool) (net.Listener, error) {
 	return &peerListener{Listener: ln, allowRoot: allowRoot, path: path, info: info}, nil
 }
 
+// LocalSocketsProblem says, in plain words, why a session started now would
+// have no local sockets (listenPrivate refuses its folder): ~/.reminal is
+// another user's, or open to others and cannot be made private. "" when the
+// folder is fine (or is not there yet: it is made private then). For
+// `reminal new` and a plain `reminal` start to say on their own output.
+func LocalSocketsProblem() string {
+	dir, err := reminalDir()
+	if err != nil {
+		return ""
+	}
+	if _, err := os.Stat(dir); err != nil {
+		return ""
+	}
+	_ = ensurePrivateDir(dir)
+	if dirIsPrivate(dir) == nil {
+		return ""
+	}
+	return dir + " is not yours alone (it belongs to another user, or others can open it and it cannot be changed), so `reminal list`, rename and attach will not reach this session until that folder is yours."
+}
+
 // dirIsPrivate reports why dir is not this user's alone: owned by another
 // user, or open to its group or to others.
 func dirIsPrivate(dir string) error {

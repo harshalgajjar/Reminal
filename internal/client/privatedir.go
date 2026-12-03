@@ -22,8 +22,12 @@ func ensurePrivateDir(dir string) error {
 	if runtime.GOOS == "windows" {
 		return nil
 	}
-	if fi, err := os.Stat(dir); err == nil && fi.Mode().Perm()&0o077 != 0 {
-		_ = os.Chmod(dir, fi.Mode().Perm()&0o700)
+	// 0700 exactly, not the mode less the others' bits: a folder at 0555
+	// would become 0500, which its owner cannot make a socket in. One that
+	// is not this user's cannot be changed and is left (listenPrivate then
+	// refuses it).
+	if fi, err := os.Stat(dir); err == nil && fi.Mode().Perm() != 0o700 {
+		_ = os.Chmod(dir, 0o700)
 	}
 	return nil
 }

@@ -9,6 +9,10 @@ import (
 	"path/filepath"
 )
 
+// LocalSocketsProblem: on Windows the folder's access control governs it,
+// and nothing here refuses it.
+func LocalSocketsProblem() string { return "" }
+
 // listenPrivate on Windows serves a local socket at path as before: its
 // folder made if missing (access to it is the user profile's access
 // control, which a socket's mode does not change), a stale socket removed,

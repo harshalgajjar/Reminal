@@ -25,8 +25,18 @@ func TestTheSocketFolderIsMadePrivate(t *testing.T) {
 	if err := os.Chmod(wide, 0o777); err != nil {
 		t.Fatal(err)
 	}
+	// Read-only to all (0555): made 0700, not 0500, so its owner can still
+	// make a socket in it.
+	readOnly := filepath.Join(base, "readonly")
+	if err := os.Mkdir(readOnly, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(readOnly, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(readOnly, 0o700) })
 	fresh := filepath.Join(base, "fresh", ".reminal")
-	for _, dir := range []string{wide, fresh} {
+	for _, dir := range []string{wide, readOnly, fresh} {
 		if err := ensurePrivateDir(dir); err != nil {
 			t.Fatal(err)
 		}
@@ -34,9 +44,25 @@ func TestTheSocketFolderIsMadePrivate(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := fi.Mode().Perm(); got&0o077 != 0 {
-			t.Errorf("%s: mode %o, want no group or other bits", dir, got)
+		if got := fi.Mode().Perm(); got != 0o700 {
+			t.Errorf("%s: mode %o, want 700", dir, got)
 		}
+	}
+	// And a socket can be made in the one that was read-only.
+	if os.Geteuid() != 0 { // root can write anywhere; the point is the owner
+		short, err := os.MkdirTemp("", "ro")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(short, 0o700); _ = os.RemoveAll(short) })
+		if err := os.Chmod(short, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		ln, err := listenPrivate(filepath.Join(short, "x.sock"), false)
+		if err != nil {
+			t.Fatalf("no socket in a folder that was 0555: %v", err)
+		}
+		ln.Close()
 	}
 }
 

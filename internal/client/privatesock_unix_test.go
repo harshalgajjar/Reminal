@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -231,4 +232,31 @@ func copyTestBinary(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return exe
+}
+
+// `reminal new` and a plain start say when ~/.reminal would leave a session
+// with no local sockets: nothing for a missing or private folder; a plain
+// sentence for one that belongs to another user (needs root, to give it
+// away).
+func TestLocalSocketsProblemIsSaid(t *testing.T) {
+	home := isolateShortHome(t)
+	if p := LocalSocketsProblem(); p != "" {
+		t.Errorf("no ~/.reminal yet: %q, want nothing", p)
+	}
+	dir := filepath.Join(home, ".reminal")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if p := LocalSocketsProblem(); p != "" {
+		t.Errorf("this user's own folder (made private): %q, want nothing", p)
+	}
+	if os.Geteuid() != 0 {
+		return
+	}
+	if err := os.Chown(dir, 65534, 65534); err != nil {
+		t.Fatal(err)
+	}
+	if p := LocalSocketsProblem(); p == "" || !strings.Contains(p, "reminal list") {
+		t.Errorf("another user's folder: %q, want a plain sentence", p)
+	}
 }
