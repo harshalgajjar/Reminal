@@ -255,10 +255,19 @@ func signOutOpenSessions() {
 		saySignedOut(rekeySessions())
 		return
 	}
-	if _, err := runAsPerson(60*time.Second, "daemon", "--sign-out"); err != nil {
+	// Done only when the child ran to the end and said so (exit 0). An
+	// error, any other exit, or -1 (it was stopped, by the time limit or a
+	// signal) is not done.
+	code, err := runAsPerson(60*time.Second, "daemon", "--sign-out")
+	switch {
+	case err != nil:
 		fmt.Printf("  %s The open sessions were not signed out: %v.\n", cRed("!"), err)
-		fmt.Println("    Run " + cBold("reminal repin --all") + " as yourself to sign them out.")
+	case code != 0:
+		fmt.Printf("  %s Signing the open sessions out did not finish (exit %d); some may not be signed out.\n", cRed("!"), code)
+	default:
+		return
 	}
+	fmt.Println("    Run " + cBold("reminal repin --all") + " as yourself to sign them out.")
 }
 
 // What signOutOpenSessions uses; a test says what each does.

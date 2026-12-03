@@ -270,27 +270,55 @@ func RekeySessions() RekeyResult {
 	if err != nil {
 		return res
 	}
-	for _, r := range recs {
+	// Every session at once (at most rekeyAtOnce in flight), so a machine
+	// with many sessions is done in a few of the per-session caps, well
+	// inside the caller's limit, and none is reported unreached for lack
+	// of time. Reported in the records' order.
+	kind := make([]int, len(recs)) // 0 skipped, 1 restarted, 2 current, 3 unreached
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, rekeyAtOnce)
+	for i, r := range recs {
 		if r.PID <= 0 {
 			continue
 		}
-		reply, err := sendControlToDeadline(r.PID, "rekey", 2*time.Second)
-		if err == nil && reply == "unchanged" {
-			reply, err = sendControlToDeadline(r.PID, "repin", 2*time.Second)
-		}
-		switch {
-		case err != nil:
-			res.Unreached = append(res.Unreached, r)
-		case reply == "" || reply == "restarting":
+		wg.Add(1)
+		go func(i, pid int) {
+			defer wg.Done()
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			reply, err := sendControlToDeadline(pid, "rekey", 2*time.Second)
+			if err == nil && reply == "unchanged" {
+				reply, err = sendControlToDeadline(pid, "repin", 2*time.Second)
+			}
+			switch {
+			case err != nil:
+				kind[i] = 3
+			case reply == "" || reply == "restarting":
+				kind[i] = 1
+			case reply == "current":
+				kind[i] = 2
+			default:
+				kind[i] = 3
+			}
+		}(i, r.PID)
+	}
+	wg.Wait()
+	for i, r := range recs {
+		switch kind[i] {
+		case 1:
 			res.Restarted = append(res.Restarted, r)
-		case reply == "current":
+		case 2:
 			res.Current = append(res.Current, r)
-		default:
+		case 3:
 			res.Unreached = append(res.Unreached, r)
 		}
 	}
 	return res
 }
+
+// rekeyAtOnce is how many sessions RekeySessions asks at the same time (as
+// many as ReadAllActive asks for PINs).
+const rekeyAtOnce = session.AskAtOnce
 
 // tokenBucket is a leaky-bucket limiter: burst up to max, refilling perSec.
 type tokenBucket struct {

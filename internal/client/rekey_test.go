@@ -5,8 +5,10 @@ package client
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
 	"net"
 	"os"
 	"os/exec"
@@ -17,6 +19,7 @@ import (
 	"time"
 
 	"reminal/internal/crypto"
+	"reminal/internal/protocol"
 	"reminal/internal/session"
 )
 
@@ -97,7 +100,7 @@ func setTimesBack(t *testing.T) {
 func TestARevokeIsDueWhateverTheClock(t *testing.T) {
 	rekeyTestHome(t)
 	d := newOwner(t)
-	a := &Agent{revokedAt: currentRevokeRevisions()}
+	a := &Agent{revokedAt: revisionsNow()}
 	if a.rekeyDue() {
 		t.Fatal("a rekey is due with nothing revoked")
 	}
@@ -115,7 +118,7 @@ func TestARevokeIsDueWhateverTheClock(t *testing.T) {
 func TestAnAddThenARevokeIsDue(t *testing.T) {
 	rekeyTestHome(t)
 	newOwner(t)
-	a := &Agent{revokedAt: currentRevokeRevisions()}
+	a := &Agent{revokedAt: revisionsNow()}
 	d := newOwner(t)
 	if a.rekeyDue() {
 		t.Fatal("adding an owner made a rekey due")
@@ -132,7 +135,7 @@ func TestAnAddThenARevokeIsDue(t *testing.T) {
 func TestASelfRevokeIsDue(t *testing.T) {
 	rekeyTestHome(t)
 	d := newOwner(t)
-	a := &Agent{revokedAt: currentRevokeRevisions()}
+	a := &Agent{revokedAt: revisionsNow()}
 	if err := RevokeSelf(d); err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +163,7 @@ func rekeyReply(t *testing.T, a *Agent) string {
 func TestABurstOfRevokesRestartsOnce(t *testing.T) {
 	rekeyTestHome(t)
 	d1, d2 := newOwner(t), newOwner(t)
-	a := &Agent{revokedAt: currentRevokeRevisions()}
+	a := &Agent{revokedAt: revisionsNow()}
 	for _, d := range []ed25519.PublicKey{d1, d2} {
 		if _, _, err := RemoveOwner(ownerID(d)); err != nil {
 			t.Fatal(err)
@@ -170,7 +173,7 @@ func TestABurstOfRevokesRestartsOnce(t *testing.T) {
 	if got := rekeyReply(t, a); got != "ok restarting\n" {
 		t.Fatalf("a second rekey during the restart: %q", got)
 	}
-	after := &Agent{revokedAt: currentRevokeRevisions()} // the restarted process
+	after := &Agent{revokedAt: revisionsNow()} // the restarted process
 	if got := rekeyReply(t, after); got != "ok current\n" {
 		t.Fatalf("a rekey after the restart: %q, want no second restart", got)
 	}
@@ -182,6 +185,12 @@ func TestABurstOfRevokesRestartsOnce(t *testing.T) {
 // fakeControl serves a control socket at the pid's path that answers each
 // verb from replies; what it returns lists the verbs it was sent.
 func fakeControl(t *testing.T, pid int, replies map[string]string) func() string {
+	t.Helper()
+	return fakeControlAfter(t, pid, replies, "", 0)
+}
+
+// fakeControlAfter is fakeControl answering the verb slow only after delay.
+func fakeControlAfter(t *testing.T, pid int, replies map[string]string, slow string, delay time.Duration) func() string {
 	t.Helper()
 	path, err := controlSockPath(pid)
 	if err != nil {
@@ -212,16 +221,21 @@ func fakeControl(t *testing.T, pid int, replies map[string]string) func() string
 			if !ok {
 				r = "error: unknown command"
 			}
-			_, _ = c.Write([]byte(r + "\n"))
-			c.Close()
+			go func(c net.Conn, wait bool) {
+				if wait {
+					time.Sleep(delay)
+				}
+				_, _ = c.Write([]byte(r + "\n"))
+				c.Close()
+			}(c, verb == slow)
 		}
 	}()
 	return func() string { mu.Lock(); defer mu.Unlock(); return strings.Join(got, ",") }
 }
 
-// standIn starts a process that stays alive (a session's pid with no
+// rekeyStandIn starts a process that stays alive (a session's pid with no
 // socket: one that does not answer).
-func standIn(t *testing.T) int {
+func rekeyStandIn(t *testing.T) int {
 	t.Helper()
 	c := exec.Command(os.Args[0])
 	c.Env = append(os.Environ(), "REMINAL_TEST_STAND_IN=1")
@@ -241,9 +255,9 @@ func TestRekeySessionsReportsEverySession(t *testing.T) {
 		t.Skip("starts a stand-in process")
 	}
 	isolateShortHome(t)
-	old := standIn(t)
-	cur := standIn(t)
-	gone := standIn(t)
+	old := rekeyStandIn(t)
+	cur := rekeyStandIn(t)
+	gone := rekeyStandIn(t)
 	newer := os.Getpid()
 	newerVerbs := fakeControl(t, newer, map[string]string{"rekey": "ok"})
 	oldVerbs := fakeControl(t, old, map[string]string{"rekey": "ok unchanged", "repin": "ok"})
@@ -275,11 +289,13 @@ func TestRekeySessionsReportsEverySession(t *testing.T) {
 	if got := ids(res.Unreached); got != "GONEX234" {
 		t.Errorf("unreached %q, want GONEX234 (reported, not left out)", got)
 	}
-	if got := oldVerbs(); got != "rekey,repin" {
-		t.Errorf("an older session was sent %q, want rekey then repin", got)
+	// Reading a record whose PIN cannot be opened asks its session for the
+	// PIN first ("pin"), which is not part of the sign-out.
+	if got := strings.TrimPrefix(oldVerbs(), "pin,"); got != "rekey,repin" {
+		t.Errorf("an older session was sent %q, want rekey then repin", oldVerbs())
 	}
-	if got := newerVerbs(); got != "rekey" {
-		t.Errorf("a newer session was sent %q, want rekey alone", got)
+	if got := strings.TrimPrefix(newerVerbs(), "pin,"); got != "rekey" {
+		t.Errorf("a newer session was sent %q, want rekey alone", newerVerbs())
 	}
 }
 
@@ -323,5 +339,287 @@ func TestTheOldKeyOpensNothingAfterARekey(t *testing.T) {
 	}
 	if _, err := newBox.Decrypt(enc); err == nil {
 		t.Fatal("a message encrypted with the old key decrypted with the new one")
+	}
+}
+
+// midWindow runs begin between a revoke's first raise and its save.
+func midWindow(t *testing.T, begin func()) {
+	t.Helper()
+	revokeMidWindow = begin
+	t.Cleanup(func() { revokeMidWindow = nil })
+}
+
+// A session that begins while a revoke is being written (its counter
+// raised, the list not yet saved, so the device still counts as an owner)
+// records the raised counter; the revoke is still due for it after the
+// save. For `reminal owners revoke` and for a self-revoke.
+func TestASessionBegunMidRevokeIsStillDue(t *testing.T) {
+	rekeyTestHome(t)
+	d := newOwner(t)
+	var mid *Agent
+	stillOwner := false
+	midWindow(t, func() {
+		mid = &Agent{revokedAt: revisionsNow()}
+		stillOwner, _ = IsOwner(d)
+	})
+	if _, _, err := RemoveOwner(ownerID(d)); err != nil {
+		t.Fatal(err)
+	}
+	if mid == nil || !stillOwner {
+		t.Fatalf("no session began mid-revoke with the device still an owner (%v, %v)", mid != nil, stillOwner)
+	}
+	if !mid.rekeyDue() {
+		t.Error("owners revoke: a session begun between the raise and the save never sees the revoke as due")
+	}
+
+	s := newOwner(t)
+	mid, stillOwner = nil, false
+	midWindow(t, func() {
+		mid = &Agent{revokedAt: revisionsNow()}
+		revoked, _ := IsRevoked(s)
+		stillOwner = !revoked
+	})
+	if err := RevokeSelf(s); err != nil {
+		t.Fatal(err)
+	}
+	if mid == nil || !stillOwner {
+		t.Fatalf("no session began mid-self-revoke with the device not yet revoked (%v, %v)", mid != nil, stillOwner)
+	}
+	if !mid.rekeyDue() {
+		t.Error("self-revoke: a session begun between the raise and the save never sees the revoke as due")
+	}
+}
+
+// A counter that goes back (its file removed or reset) is a change too: the
+// session re-keys rather than ignore it.
+func TestACounterThatWentBackIsDue(t *testing.T) {
+	rekeyTestHome(t)
+	for i := 0; i < 2; i++ {
+		if _, _, err := RemoveOwner(ownerID(newOwner(t))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := &Agent{revokedAt: revisionsNow()}
+	if a.rekeyDue() {
+		t.Fatal("due with nothing changed")
+	}
+	if err := os.WriteFile(machineRevisionPath(), []byte("1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !a.rekeyDue() {
+		t.Error("a counter reset lower was ignored")
+	}
+	if err := os.Remove(machineRevisionPath()); err != nil {
+		t.Fatal(err)
+	}
+	if !a.rekeyDue() {
+		t.Error("a counter file removed was ignored")
+	}
+}
+
+// A counter file that is there but cannot be read or parsed is never taken
+// as 0: a session that recorded a number (here 0, nothing revoked yet)
+// re-keys once; the restarted session, which records it unreadable, does
+// not re-key again while it stays so (a file that is not a number, or a
+// folder at its path); a number again is a change again. An absent file is
+// 0 and changes nothing. For the machine's counter and the person's.
+func TestAnUnreadableCounterReKeysOnceAndDoesNotLoop(t *testing.T) {
+	rekeyTestHome(t)
+	if got := readRevision(machineRevisionPath()); got != (revision{}) {
+		t.Fatalf("an absent counter reads %+v, want 0", got)
+	}
+	userPath, err := userRevisionPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{machineRevisionPath(), userPath} {
+		a := &Agent{revokedAt: revisionsNow()}
+		if a.rekeyDue() {
+			t.Fatalf("%s absent: due with nothing revoked", path)
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("not a number\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !a.rekeyDue() {
+			t.Errorf("%s unreadable: a session that recorded 0 did not re-key", path)
+		}
+		b := &Agent{revokedAt: revisionsNow()} // the restarted session
+		if b.rekeyDue() {
+			t.Errorf("%s unreadable at start and now: re-keys again (a loop)", path)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(path, 0o700); err != nil { // there, and cannot be read as a file
+			t.Fatal(err)
+		}
+		if b.rekeyDue() {
+			t.Errorf("%s unreadable another way: re-keys again (a loop)", path)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("7\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !b.rekeyDue() {
+			t.Errorf("%s a number again: not taken as a change", path)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A revoke over an unreadable counter writes a number no session
+	// recorded: one that recorded it unreadable re-keys.
+	if err := os.WriteFile(machineRevisionPath(), []byte("garbage"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c := &Agent{revokedAt: revisionsNow()}
+	if _, _, err := RemoveOwner(ownerID(newOwner(t))); err != nil {
+		t.Fatal(err)
+	}
+	if got := readRevision(machineRevisionPath()); got.Unreadable || !c.rekeyDue() {
+		t.Errorf("a revoke over an unreadable counter: now %+v, due %v; want a number, due", got, c.rekeyDue())
+	}
+}
+
+// restartSeen makes a's restart a stand-in that says when it ran.
+func restartSeen(a *Agent) <-chan struct{} {
+	ran := make(chan struct{}, 4)
+	a.restartFn = func() error { ran <- struct{}{}; return nil }
+	return ran
+}
+
+// A session no one tells (the command never reached it) re-keys on its own
+// timer once a revoke is due, with a new PIN for the restarted session; and
+// not before.
+func TestASessionNeverToldReKeysOnItsOwn(t *testing.T) {
+	rekeyTestHome(t)
+	d := newOwner(t)
+	a := &Agent{revokedAt: revisionsNow(), pin: "111111"}
+	ran := restartSeen(a)
+	stop := make(chan struct{})
+	defer close(stop)
+	go a.watchRevokes(stop, 10*time.Millisecond)
+	select {
+	case <-ran:
+		t.Fatal("restarted with nothing revoked")
+	case <-time.After(200 * time.Millisecond):
+	}
+	if _, _, err := RemoveOwner(ownerID(d)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ran:
+	case <-time.After(3 * time.Second):
+		t.Fatal("a session never sent a rekey did not re-key on its own")
+	}
+	if a.nextPIN == "" || a.nextPIN == a.pin {
+		t.Errorf("the restarted session's PIN %q, want a new one", a.nextPIN)
+	}
+}
+
+// A PIN handshake that arrives while a revoke is due is not answered with
+// the key from before it: the re-key starts, and the viewer's next try,
+// reaching the restarted session, gets that session's new key.
+func TestAPINHandshakeWhileDueNeverGetsTheOldKey(t *testing.T) {
+	rekeyTestHome(t)
+	d := newOwner(t)
+	a := pakeAgent(t)
+	a.revokedAt = revisionsNow()
+	ran := restartSeen(a)
+	if _, _, err := RemoveOwner(ownerID(d)); err != nil {
+		t.Fatal(err)
+	}
+	conn, got := ownerConn(t)
+	exHex, _, err := crypto.NewExID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	exID, _ := crypto.ParseExID(exHex)
+	_, mine, err := crypto.NewCPace([]byte(a.pin), []byte(pakeChannel), pakeSID(a.sessionID, exID, false), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.handlePakeInit(conn, exHex, base64.StdEncoding.EncodeToString(mine), "", 0, "")
+	if reply, ok := nextOwnerMsg(t, got); ok && reply.Wrap != "" {
+		t.Fatalf("a PIN handshake while a revoke was due got a key: %+v", reply)
+	}
+	select {
+	case <-ran:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the handshake did not start the re-key")
+	}
+	// The restarted session: a new key, its revisions as they are now.
+	b := pakeAgent(t)
+	b.revokedAt = revisionsNow()
+	sk, ok := viewerHalf(t, b, b.pin)
+	if !ok || !bytes.Equal(sk, b.sessionKey) || bytes.Equal(sk, a.sessionKey) {
+		t.Fatal("the next try did not get the restarted session's new key")
+	}
+}
+
+// An owner's handshake while a revoke is due is not answered with the key
+// from before it either; the restarted session answers it.
+func TestAnOwnerHandshakeWhileDueNeverGetsTheOldKey(t *testing.T) {
+	rekeyTestHome(t)
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := AddOwner(ownerID(pub), "kept"); err != nil {
+		t.Fatal(err)
+	}
+	d := newOwner(t)
+	a := ownerAgent(t)
+	a.revokedAt = revisionsNow()
+	ran := restartSeen(a)
+	if _, _, err := RemoveOwner(ownerID(d)); err != nil {
+		t.Fatal(err)
+	}
+	conn, got := ownerConn(t)
+	a.handleOwnerInit(conn, ownInit(t, a.sessionID, priv))
+	if reply, ok := nextOwnerMsg(t, got); ok && reply.Type == protocol.TypeOwnerResp {
+		t.Fatalf("an owner handshake while a revoke was due got a key: %+v", reply)
+	}
+	select {
+	case <-ran:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the handshake did not start the re-key")
+	}
+	b := ownerAgent(t)
+	b.revokedAt = revisionsNow()
+	conn2, got2 := ownerConn(t)
+	b.handleOwnerInit(conn2, ownInit(t, b.sessionID, priv))
+	if reply, ok := nextOwnerMsg(t, got2); !ok || reply.Type != protocol.TypeOwnerResp {
+		t.Fatalf("the restarted session did not answer the owner: %+v", reply)
+	}
+}
+
+// Sessions are asked at the same time: six that each take 1.5 s to answer
+// are all signed out in well under the nine seconds one after another
+// would take.
+func TestRekeySessionsAsksEverySessionAtOnce(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts stand-in processes")
+	}
+	isolateShortHome(t)
+	for i := 0; i < 6; i++ {
+		pid := rekeyStandIn(t)
+		fakeControlAfter(t, pid, map[string]string{"rekey": "ok", "pin": "ok 135790"}, "rekey", 1500*time.Millisecond)
+		if err := session.WriteActive(session.Active{ID: "SLOW" + string(rune('A'+i)) + "234", PID: pid}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := time.Now()
+	res := RekeySessions()
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("six sessions took %v, want them asked at once", took)
+	}
+	if len(res.Restarted) != 6 || len(res.Unreached) != 0 {
+		t.Errorf("restarted %d, unreached %d; want 6 and 0", len(res.Restarted), len(res.Unreached))
 	}
 }

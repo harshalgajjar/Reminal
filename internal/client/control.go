@@ -256,32 +256,22 @@ func (a *Agent) handleControlConn(conn net.Conn) {
 		// Share menu shows the PIN, so both change.
 		//
 		// Decided by the revoke revisions (revision.go), not by time: only
-		// if one is higher than when this process began. A burst of revokes
+		// if one differs from when this process began. A burst of revokes
 		// covered by one restart does not restart again; that is answered
 		// "ok current" (a reminal from before the revisions answers "ok
-		// unchanged", which RekeySessions follows with a repin).
-		if !a.rekeyDue() {
-			_, _ = fmt.Fprintln(conn, "ok current")
-			return
-		}
-		if !a.rekeying.CompareAndSwap(false, true) {
-			_, _ = fmt.Fprintln(conn, "ok restarting")
-			return
-		}
-		pin, err := session.NewPIN(session.PINLength)
-		if err != nil {
-			a.rekeying.Store(false)
+		// unchanged", which RekeySessions follows with a repin). The
+		// session also re-keys on its own (rekeyNow), so this verb only
+		// makes it sooner.
+		state, err := a.rekeyNow()
+		switch {
+		case err != nil:
 			_, _ = fmt.Fprintln(conn, "error:", err)
-			return
+		case state == "":
+			_, _ = fmt.Fprintln(conn, "ok")
+		default:
+			_, _ = fmt.Fprintln(conn, "ok", state)
 		}
-		hash, err := session.HashPIN(pin)
-		if err != nil {
-			a.rekeying.Store(false)
-			_, _ = fmt.Fprintln(conn, "error:", err)
-			return
-		}
-		a.nextPIN, a.nextPinHash = pin, hash
-		fallthrough
+		return
 	case line == "restart":
 		// Hot-restart: ack the CLI first (so it doesn't see the WS
 		// vanish before getting a response), then schedule the Exec

@@ -42,7 +42,10 @@ func TestRootSignsSessionsOutAsThePerson(t *testing.T) {
 	var args []string
 	signOutOutput(t, true,
 		func(_ time.Duration, a ...string) (int, error) { args = a; return 0, nil },
-		func() client.RekeyResult { t.Fatal("root read the session records itself"); return client.RekeyResult{} })
+		func() client.RekeyResult {
+			t.Fatal("root read the session records itself")
+			return client.RekeyResult{}
+		})
 	if strings.Join(args, " ") != "daemon --sign-out" {
 		t.Errorf("the person's child ran %q, want daemon --sign-out", args)
 	}
@@ -52,10 +55,34 @@ func TestRootSignsSessionsOutAsThePerson(t *testing.T) {
 // and how to finish it.
 func TestRootWithNoPersonSaysSessionsWereNotSignedOut(t *testing.T) {
 	out := signOutOutput(t, true,
-		func(time.Duration, ...string) (int, error) { return 0, errors.New("there is no person to act for") },
-		func() client.RekeyResult { t.Fatal("root read the session records itself"); return client.RekeyResult{} })
+		func(time.Duration, ...string) (int, error) {
+			return 0, errors.New("there is no person to act for")
+		},
+		func() client.RekeyResult {
+			t.Fatal("root read the session records itself")
+			return client.RekeyResult{}
+		})
 	if !strings.Contains(out, "were not signed out") || !strings.Contains(out, "reminal repin --all") {
 		t.Errorf("output %q, want it to say the sessions were not signed out and how to finish", out)
+	}
+}
+
+// The person's child counts as done only when it ran to the end (exit 0):
+// one that failed (non-zero) or was stopped (-1: the time limit, a signal)
+// is said, with the way to finish; a finished one adds nothing.
+func TestASignOutThatDidNotFinishIsSaid(t *testing.T) {
+	fatal := func() client.RekeyResult {
+		t.Fatal("root read the session records itself")
+		return client.RekeyResult{}
+	}
+	for _, code := range []int{-1, 1, 2} {
+		out := signOutOutput(t, true, func(time.Duration, ...string) (int, error) { return code, nil }, fatal)
+		if !strings.Contains(out, "did not finish") || !strings.Contains(out, "reminal repin --all") {
+			t.Errorf("exit %d: %q, want it said that signing out did not finish, and how to finish", code, out)
+		}
+	}
+	if out := signOutOutput(t, true, func(time.Duration, ...string) (int, error) { return 0, nil }, fatal); out != "" {
+		t.Errorf("exit 0: %q, want nothing more (the child said what it did)", out)
 	}
 }
 
