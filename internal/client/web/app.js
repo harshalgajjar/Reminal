@@ -4093,7 +4093,7 @@
           throw declined('not remembered: this browser has not been listed for that machine before, and it was not confirmed');
         }
       } else if (!confirm('This browser has not connected to this machine before.\n\nMachine: ' + id + '\n\nConnect, and remember it?')) {
-        throw declined('not connected — this browser has not connected to that machine before, and it was not confirmed');
+        throw declined('not connected: this browser has not connected to that machine before, and it was not confirmed');
       }
       await pinMachine(sid, machineB64);
     }
