@@ -4,6 +4,8 @@
 package client
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -11,28 +13,35 @@ import (
 
 // ensurePrivateDir readies the folder a local socket is made in, before
 // every socket (listenPrivate, which then refuses a folder that is still not
-// this user's alone). It makes the folder if it is missing. On Linux and
-// macOS it sets to exactly 0700 only reminal's own folder (~/.reminal: a
-// folder made wider before kept its mode, as MkdirAll sets one only on a
-// folder it creates) or a folder it has just made. Any other folder (where a
-// REMINAL_*_SOCK setting puts a socket: a home, a project, /tmp) is never
-// changed. 0700 exactly, not the mode less the others' bits: a folder at
-// 0555 would become 0500, which its owner cannot make a socket in. Windows
-// folders are governed by their access control, not this mode.
+// this user's alone). It makes the folder if it is missing: its parents with
+// MkdirAll, then the folder itself with one Mkdir, so "made here" is exactly
+// that Mkdir succeeding (a real folder, never a link; anything already at the
+// path, a link included, makes it fail and is not taken as made). On Linux
+// and macOS it sets to exactly 0700 only reminal's own folder (~/.reminal: a
+// folder made wider before kept its mode) or the folder it has just made,
+// through the folder itself, never through a link (tightenDir). Any other
+// folder (where a REMINAL_*_SOCK setting puts a socket: a home, a project,
+// /tmp) is never changed. 0700 exactly, not the mode less the others' bits:
+// a folder at 0555 would become 0500, which its owner cannot make a socket
+// in. Windows folders are governed by their access control, not this mode.
 func ensurePrivateDir(dir string) error {
-	_, statErr := os.Stat(dir)
-	made := os.IsNotExist(statErr)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+		return err
+	}
+	made := false
+	switch err := os.Mkdir(dir, 0o700); {
+	case err == nil:
+		made = true
+	case errors.Is(err, fs.ErrExist):
+	default:
 		return err
 	}
 	if runtime.GOOS == "windows" || !(made || isReminalDir(dir)) {
 		return nil
 	}
-	// One that is not this user's cannot be changed and is left
+	// One that is not this user's, or is a link, is left as it is
 	// (listenPrivate then refuses it).
-	if fi, err := os.Stat(dir); err == nil && fi.Mode().Perm() != 0o700 {
-		_ = os.Chmod(dir, 0o700)
-	}
+	tightenDir(dir)
 	return nil
 }
 

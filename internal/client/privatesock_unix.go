@@ -87,22 +87,44 @@ func LocalSocketsProblem() string {
 	if err != nil {
 		return ""
 	}
-	if _, err := os.Stat(dir); err != nil {
+	if _, err := os.Lstat(dir); err != nil {
 		return ""
 	}
 	_ = ensurePrivateDir(dir)
 	if dirIsPrivate(dir) == nil {
 		return ""
 	}
-	return dir + " is not yours alone (it belongs to another user, or others can open it and it cannot be changed), so `reminal list`, rename and attach will not reach this session until that folder is yours."
+	return dir + " is not yours alone (it belongs to another user, others can open it and it cannot be changed, or it is a link to another folder), so `reminal list`, rename and attach will not reach this session until that folder is yours."
 }
 
-// dirIsPrivate reports why dir is not this user's alone: owned by another
-// user, or open to its group or to others.
+// tightenDir sets dir to 0700 through the folder itself: opened without
+// following a link (a link at dir fails to open and is left as it is), then
+// its mode set on what was opened, so nothing put at the path in between is
+// changed. A folder this user cannot open or change is left as it is.
+func tightenDir(dir string) {
+	f, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err == nil && fi.IsDir() && fi.Mode().Perm() != 0o700 {
+		_ = f.Chmod(0o700)
+	}
+}
+
+// dirIsPrivate reports why dir is not this user's alone: a link (to a
+// folder reminal does not look into), not a folder, owned by another user,
+// or open to its group or to others.
 func dirIsPrivate(dir string) error {
-	fi, err := os.Stat(dir)
+	fi, err := os.Lstat(dir)
 	if err != nil {
 		return err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return errors.New("the folder is a link to another folder")
+	}
+	if !fi.IsDir() {
+		return errors.New("it is not a folder")
 	}
 	if st, ok := fi.Sys().(*syscall.Stat_t); ok && int(st.Uid) != os.Geteuid() {
 		return errors.New("the folder is another user's")
