@@ -4,6 +4,8 @@
 package main
 
 import (
+	"os"
+
 	"reminal/internal/client"
 )
 
@@ -18,6 +20,14 @@ func runDaemon(args []string) error {
 			return client.InstallDaemonService()
 		case "--uninstall":
 			return client.UninstallDaemonService()
+		case "--nudge":
+			// `reminal add owner` under sudo runs this as the person: tell
+			// their sessions and daemon to look at the owners again, and
+			// say (by exit status) whether the service is down.
+			if client.TellDirectoryHostsHere() {
+				os.Exit(client.NudgeServiceDownExit)
+			}
+			return nil
 		}
 	}
 	return client.RunDaemon(version)

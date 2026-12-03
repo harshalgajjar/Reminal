@@ -5216,7 +5216,7 @@
       let svcDown = box.querySelector('.machine-svc-down');
       if (resp.service_down) {
         if (!svcDown) { svcDown = document.createElement('div'); svcDown.className = 'machine-sub machine-svc-down'; sessions.after(svcDown); }
-        svcDown.textContent = "This machine's reminal service isn't running, so it shows offline whenever no reminal session is open there.";
+        svcDown.textContent = "This machine's reminal service isn't running";
       } else if (svcDown) svcDown.remove();
       // Colour the (online) machine dot by what its sessions need — anything
       // awaiting you wins, else anything working, else stay green (idle / all

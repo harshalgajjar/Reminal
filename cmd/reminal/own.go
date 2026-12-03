@@ -99,18 +99,18 @@ func runAddOwner(args []string) error {
 	enableBackgroundHost()
 	// And tell this machine's sessions and daemon now, so a first owner
 	// sees it listed at once rather than at their next minute's recheck.
-	client.TellDirectoryHosts()
-	warnServiceDown(3 * time.Second)
+	if client.TellDirectoryHosts() {
+		sayServiceDown()
+	}
 	return nil
 }
 
-// warnServiceDown says so when this machine's reminal service is installed
-// but its daemon isn't running (given up to d to start): its owners then see
-// it offline whenever no reminal session is open here.
-func warnServiceDown(d time.Duration) {
-	if !client.ServiceStillDown(d) {
-		return
-	}
+// sayServiceDown says that this machine's reminal service is installed but
+// not running: its owners then see it offline whenever no reminal session is
+// open here. `reminal daemon --install` starts an installed, stopped service
+// on every system (launchd bootstrap, systemctl enable --now, or a new
+// daemon on Windows).
+func sayServiceDown() {
 	fmt.Println()
 	fmt.Printf("  %s %s.\n", cRed("!"), upperFirst(client.ServiceDownNote))
 	fmt.Println("    Start it with:  " + cBold("reminal daemon --install"))
@@ -429,7 +429,9 @@ func listOwners() error {
 		fmt.Println("\n  " + cRed("A self-revoked device has no PIN-free access until you run:"))
 		fmt.Println("    " + cBold("reminal owners restore <id|label>"))
 	}
-	warnServiceDown(0)
+	if client.ServiceNotRunning() {
+		sayServiceDown()
+	}
 	return nil
 }
 

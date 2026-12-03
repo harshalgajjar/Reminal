@@ -169,11 +169,14 @@ func checkOwnerKey() (level, string) {
 }
 
 // checkBackgroundService says whether this machine's reminal service (the
-// always-on daemon) runs. Installed but not running is a warning: the
-// machine's owners then see it offline whenever no session is open here.
+// always-on daemon) runs, meaning it answers (daemonAnswers). Installed but
+// not running is a warning: the machine's owners then see it offline
+// whenever no session is open here.
 func checkBackgroundService() (level, string) {
 	switch {
-	case daemonRunning():
+	case os.Geteuid() == 0:
+		return levelOK, "not checked as root (run `reminal doctor` without sudo)"
+	case daemonAnswers():
 		return levelOK, "running"
 	case serviceInstalledHere():
 		return levelWarn, ServiceDownNote + "; start it with `reminal daemon --install`"
