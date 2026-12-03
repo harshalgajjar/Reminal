@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -325,7 +326,26 @@ func checkConfigDir() (level, string) {
 	name := tmp.Name()
 	_ = tmp.Close()
 	_ = os.Remove(name)
+	if wide := wideFolderNote(dir); wide != "" {
+		return levelWarn, wide
+	}
 	return levelOK, fmt.Sprintf("%s writable", dir)
+}
+
+// wideFolderNote says, on Linux and macOS, when dir (~/.reminal, where this
+// user's local sockets and keys live) can be opened by other users of this
+// computer: reminal makes it private as it starts, and a folder it could not
+// change is left as it was. Empty when it is private, or on Windows (whose
+// folders are governed by their access control).
+func wideFolderNote(dir string) string {
+	if runtime.GOOS == "windows" {
+		return ""
+	}
+	fi, err := os.Stat(dir)
+	if err != nil || fi.Mode().Perm()&0o077 == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s can be opened by other users of this computer (mode %o); only you should have access to it: chmod 700 %s", dir, fi.Mode().Perm(), dir)
 }
 
 // checkAtRestKey: the key everything saved is sealed with. Missing from its

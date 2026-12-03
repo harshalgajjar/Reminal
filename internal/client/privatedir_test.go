@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -60,5 +61,30 @@ func TestTheControlSocketTightensItsFolder(t *testing.T) {
 	}
 	if got := fi.Mode().Perm(); got != 0o700 {
 		t.Errorf("~/.reminal mode %o after the control socket was made, want 700", got)
+	}
+}
+
+// doctor says when ~/.reminal can be opened by other users (a folder reminal
+// could not make private), and says nothing when it is private.
+func TestDoctorSaysTheFolderIsTooOpen(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows folders are governed by their access control")
+	}
+	home := isolateHome(t)
+	dir := filepath.Join(home, ".reminal")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if lvl, msg := checkConfigDir(); lvl != levelWarn || !strings.Contains(msg, "other users") {
+		t.Errorf("0755: %v %q, want a warning that other users can open it", lvl, msg)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if lvl, msg := checkConfigDir(); lvl != levelOK {
+		t.Errorf("0700: %v %q, want ok", lvl, msg)
 	}
 }
