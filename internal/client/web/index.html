@@ -249,9 +249,14 @@
        refit as it shows, one as it goes). Its words fill the band as the
        button that opens Host; the close is its own button. */
     #machine-notice { flex: 0 0 auto; display: flex; align-items: stretch; background: #2b2111; border-bottom: 1px solid #9e6a03; color: #e3b341; font-size: 12.5px; line-height: 1.35; }
-    #machine-notice[hidden] { display: none; }
+    /* Empty (nothing to say), it stays as a live region and takes no room. */
+    #machine-notice:empty { border-bottom: 0; }
     #machine-notice .vn-open { flex: 1 1 auto; background: none; border: 0; margin: 0; padding: 8px 12px; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-    #machine-notice .vn-close { flex: none; background: none; border: 0; margin: 0; padding: 0 14px; color: inherit; font-size: 18px; line-height: 1; cursor: pointer; }
+    /* The close is the band's full height and 44 px wide; on a touch screen
+       the band is at least 44 px tall, so it is at least 44 by 44 there (a
+       phone's two-line band already is: it grows only where it must). */
+    #machine-notice .vn-close { flex: none; align-self: stretch; min-width: 44px; margin: 0; padding: 0; background: none; border: 0; color: inherit; font-size: 18px; line-height: 1; cursor: pointer; }
+    @media (pointer: coarse), (any-pointer: coarse) { #machine-notice:not(:empty) { min-height: 44px; } }
     /* Upload toast (uploadToast in app.js): at the foot of the terminal while
        files upload, a spinner and a bar of what has left the browser, then
        "Saving" until the machine says it wrote the file, then where it landed. */
@@ -2323,7 +2328,7 @@
     <div id="status" class="">Session + PIN required</div>
   </header>
   <script data-build="header"></script>
-  <div id="machine-notice" role="status" hidden></div>
+  <div id="machine-notice" role="status"></div>
   <div id="terminal-wrap">
     <div id="terminal"></div>
     <div id="overlay"><span id="overlay-text">Connecting…</span></div>

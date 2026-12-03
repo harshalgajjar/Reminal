@@ -642,6 +642,10 @@
       } catch (_) {}
     }
     function setOwnNote(text, kind, id) {
+      // A verdict of this connection's: the one held over a remake is settled.
+      ownNoteStale = false;
+      if (ownNoteStaleTimer) { clearTimeout(ownNoteStaleTimer); ownNoteStaleTimer = 0; }
+      ownNoteSession = text ? sessionId : '';
       ownNote = text || '';
       ownNoteKind = (text && kind) || '';
       const warn = ownNoteKind === 'unchecked' || ownNoteKind === 'otherMachine';
@@ -650,6 +654,42 @@
       if (warn && host && host.open) markOwnNoteSeen(ownNoteId); // seen as it arrives
       ownNoteUnread = warn && !ownNoteSeen(ownNoteId);
       paintHostMark();
+    }
+    // A warning held over a remade connection (holdOwnWarning): it stays as
+    // it is, dot and band and all, so the remake costs the session no resize
+    // pair, until this connection settles it. The same warning again leaves it
+    // as it is; a verified owner answer, or none within OWN_WARNING_HOLD_MS of
+    // the key, takes it away (settleHeldOwnWarning), so it never outlives
+    // what it says.
+    let ownNoteSession = ''; // the session the note is about
+    let ownNoteStale = false;
+    let ownNoteStaleTimer = 0;
+    const OWN_WARNING_HOLD_MS = 15000;
+    // holdOwnWarning: at a new socket. A warning about this same session is
+    // held for the new connection to settle; anything else goes now.
+    function holdOwnWarning() {
+      const warn = ownNoteKind === 'unchecked' || ownNoteKind === 'otherMachine';
+      if (warn && ownNoteSession === sessionId) {
+        ownNoteStale = true;
+        if (ownNoteStaleTimer) { clearTimeout(ownNoteStaleTimer); ownNoteStaleTimer = 0; }
+        return;
+      }
+      setOwnNote('');
+    }
+    // settleHeldOwnWarning: this connection's owner answer was verified: a
+    // warning held from the last one no longer applies.
+    function settleHeldOwnWarning() {
+      if (ownNoteStale) setOwnNote('');
+    }
+    // holdOwnWarningUntil: the key has come on this connection; a warning
+    // still held after OWN_WARNING_HOLD_MS (no owner answer came at all) goes.
+    function holdOwnWarningUntil() {
+      if (!ownNoteStale || ownNoteStaleTimer) return;
+      const sock = ws;
+      ownNoteStaleTimer = setTimeout(() => {
+        ownNoteStaleTimer = 0;
+        if (ownNoteStale && ws === sock) setOwnNote('');
+      }, OWN_WARNING_HOLD_MS);
     }
     // paintHostMark: the dot on the Host button, and why, in its tooltip and
     // accessible name, while a warning note is unread.
@@ -4403,6 +4443,7 @@
       // dock rank by.
       noteSessionAuthed(sessionId, '');
       // We're connected PIN-free → we own this machine; hide the enroll offer.
+      settleHeldOwnWarning(); // verified: a warning held from the last connection goes
       iOwnThisMachine = true;
       if (typeof renderHost === 'function') renderHost();
       return true;
@@ -4414,6 +4455,7 @@
     // stays the one the PIN gave (keyByPin is left as it is).
     async function noteOwnedHere(machineB64) {
       try { await recordOwnedMachineWeb(machineB64); } catch (_) {}
+      settleHeldOwnWarning(); // verified: a warning held from the last connection goes
       iOwnThisMachine = true;
       if (typeof renderHost === 'function') renderHost();
     }
@@ -6305,6 +6347,9 @@
       // on the first, in place of "Connected to …".
       const machineWarn = ownNoteKind === 'otherMachine' && ownNoteUnread;
       if (machineWarn) paintMachineNotice();
+      // A warning held over a remake that this connection's owner answer has
+      // not settled by now goes after a while (holdOwnWarningUntil).
+      holdOwnWarningUntil();
       if (!helloShown) {
         helloShown = true;
         const ht = lastDialMs > 0 ? ' · handshake ' + lastDialMs + 'ms' : '';
@@ -6593,14 +6638,20 @@
     function paintMachineNotice() {
       const band = document.getElementById('machine-notice');
       if (!band) return;
+      // The band is always there as a live region (role="status"), empty and
+      // taking no room while there is nothing to say: filling it is a change
+      // a screen reader announces, and emptying it gives the room back.
+      const showing = band.childElementCount > 0;
       // Closed (not tapped) on this page: not said again for this warning
-      // here; the dot stays until Host is opened.
-      const want = ownNoteKind === 'otherMachine' && ownNoteUnread && !!cryptoKey && machineNoticeClosed !== ownNoteId;
+      // here; the dot stays until Host is opened. It first shows once the
+      // session has its key; one already showing stays through a remade
+      // connection, until that connection settles the warning.
+      const want = ownNoteKind === 'otherMachine' && ownNoteUnread && machineNoticeClosed !== ownNoteId && (!!cryptoKey || showing);
       if (!want) {
-        if (!band.hidden) { band.hidden = true; band.textContent = ''; }
+        if (showing) band.replaceChildren();
         return;
       }
-      if (!band.hidden) return;
+      if (showing) return;
       // It says what "Connected to …" would have, and more: that one goes.
       if (helloNoteEl) { helloNoteEl.remove(); helloNoteEl = null; }
       // Two buttons side by side in the status: its words, filling the band
@@ -6616,9 +6667,8 @@
       // Opening Host marks the warning seen: the Host toggle clears the dot
       // and this band.
       open.addEventListener('click', () => { const h = document.getElementById('host'); if (h) h.open = true; });
-      close.addEventListener('click', () => { machineNoticeClosed = ownNoteId; band.hidden = true; band.textContent = ''; });
+      close.addEventListener('click', () => { machineNoticeClosed = ownNoteId; band.replaceChildren(); });
       band.replaceChildren(open, close);
-      band.hidden = false;
     }
     // The machine warning's words, in this one place.
     const MACHINE_NOTICE_TEXT = 'A different machine answered. Don\'t type anything private yet. Open Host for details.';
@@ -8198,7 +8248,10 @@
       // owner connect, but prime it from the pin store so a machine we already own
       // hides the enroll offer immediately instead of flashing it.
       keyByPin = false;
-      setOwnNote(''); // what a check on the last connection found is not this one's
+      // What a check on the last connection found is not this one's; a
+      // warning about this same session is held for this connection to
+      // settle (holdOwnWarning), so its band and dot do not go and come back.
+      holdOwnWarning();
       iOwnThisMachine = false;
       isOwnedMachine(sessionId).then(v => { if (v && !iOwnThisMachine && !keyByPin) { iOwnThisMachine = true; if (typeof renderHost === 'function') renderHost(); } }).catch(() => {});
       // A new socket means a fresh session key; tear down any peer connection so
