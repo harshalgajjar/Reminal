@@ -133,6 +133,9 @@ jobs:
         # Alone: it proves something only when the two tabs' stream numbers meet, and the cases before it in
         # one run move them (its line says both numbers).
         run: SCRIPT=stage2.mjs CASES=n scripts/typing-stall-test/run.sh
+      - name: What was typed for one session is never sent to another, nor dropped on a switch
+        if: always()
+        run: SCRIPT=stage2.mjs CASES=q scripts/typing-stall-test/run.sh
 
   # Releases build one platform per job, so a break on a platform this machine
   # is not gets found at tag time, when the fix costs a re-tag. Compile them all
