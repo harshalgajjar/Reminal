@@ -5,6 +5,7 @@ package client
 
 import (
 	"net"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -12,7 +13,13 @@ import (
 // A connection from this user's own process is taken; where the peer is
 // checked, one the system cannot name a peer for (not a unix socket) is not.
 func TestThePeerCheckTakesOnlyThisUser(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "p.sock")
+	// Not t.TempDir(): macOS caps a unix socket path at 104 bytes.
+	dir, err := os.MkdirTemp("", "rp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "p.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Skipf("no unix sockets here: %v", err)

@@ -113,7 +113,14 @@ func (a *Agent) listenControl() (cleanup func()) {
 	if err != nil {
 		return func() {}
 	}
-	_ = os.Chmod(path, 0o600)
+	if err := makeSocketPrivate(path); err != nil {
+		// Not served wider than this user: `reminal` commands can't reach
+		// this session until it restarts, and it says so.
+		_ = ln.Close()
+		_ = os.Remove(path)
+		a.notify("  reminal: this session's control socket could not be made private (%v), so commands can't reach it\n", err)
+		return func() {}
+	}
 
 	var stopOnce sync.Once
 	stop := make(chan struct{})

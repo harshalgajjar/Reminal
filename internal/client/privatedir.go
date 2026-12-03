@@ -28,3 +28,17 @@ func ensurePrivateDir(dir string) error {
 	}
 	return nil
 }
+
+// makeSocketPrivate sets a socket the control or notes server has just made
+// to 0600, on Linux and macOS (on Windows the mode means nothing: the
+// folder's access control governs it). A socket it could not set is not
+// served: the caller closes and removes it, and says why.
+func makeSocketPrivate(path string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	return chmodSocket(path, 0o600)
+}
+
+// chmodSocket is os.Chmod; a test makes it fail.
+var chmodSocket = os.Chmod

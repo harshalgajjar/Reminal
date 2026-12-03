@@ -362,7 +362,13 @@ func serveNotesOn(d *notesDaemon, stop <-chan struct{}) {
 	if err != nil {
 		return
 	}
-	_ = os.Chmod(sock, 0o600)
+	if err := makeSocketPrivate(sock); err != nil {
+		// Not served wider than this user. Said in the daemon's log.
+		_ = ln.Close()
+		_ = os.Remove(sock)
+		fmt.Fprintf(os.Stderr, "reminal daemon: the notes socket could not be made private (%v), so it is not served\n", err)
+		return
+	}
 	go func() {
 		<-stop
 		_ = ln.Close()
