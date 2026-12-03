@@ -47,7 +47,7 @@ page.on('console', (m) => {
 });
 const ICON_HOST = 'icons.example.invalid';
 page.on('request', (r) => { if (r.url().includes(ICON_HOST)) offHost.push(r.url()); });
-page.on('dialog', (d) => (/has not connected to this machine before/.test(d.message()) ? d.accept() : d.dismiss()));
+page.on('dialog', (d) => (/has not connected to this machine before|saved as an owner of this machine/.test(d.message()) ? d.accept() : d.dismiss()));
 
 const resp = await page.goto('http://127.0.0.1:8080/');
 const policy = resp.headers()['content-security-policy'] || '';

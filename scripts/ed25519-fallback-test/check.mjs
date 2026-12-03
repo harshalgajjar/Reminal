@@ -45,7 +45,7 @@ async function page(noEd, ctx) {
   const p = await ctx.newPage();
   p.errs = [];
   p.on('pageerror', (e) => p.errs.push(String(e)));
-  p.on('dialog', (d) => (/has not connected to this machine before/.test(d.message()) ? d.accept() : d.dismiss()));
+  p.on('dialog', (d) => (/has not connected to this machine before|saved as an owner of this machine/.test(d.message()) ? d.accept() : d.dismiss()));
   await p.goto(BASE);
   await p.waitForFunction(() => typeof ownDeviceId === 'function', null, { timeout: 30000 });
   return p;
