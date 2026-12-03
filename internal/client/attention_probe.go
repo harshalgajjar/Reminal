@@ -1060,24 +1060,26 @@ var attnPausedAnchors = []string{
 	"safeguardsstoppedtheresponse",
 }
 
-// attnPausedChooser reports whether the screen's bottom shows a chooser the
-// model put up while paused: one of attnPausedAnchors, with a marked numbered
-// option under it (❯/›/> then "1.", "2."…), both within the bottom rows. This
-// "needs you" state has to outrank the "Waiting for API response · will retry
-// in …" spinner Claude Code draws below the chooser — which keeps the screen
-// moving so it would otherwise read as working — and a hook still at "working"
-// because the turn is blocked on the person. Both the anchor and the marked
-// option must be present, so an agent that merely writes "session paused" in
-// its transcript, or lists numbered steps in prose, is not taken for one.
+// attnPausedChooser reports whether the screen shows a chooser the model put up
+// while paused: one of attnPausedAnchors, with a chooser (a marked numbered
+// option and at least one more numbered option) in the rows a prompt can be in.
+// This "needs you" state has to outrank the "Waiting for API response · will
+// retry in …" spinner Claude Code draws below the chooser — which keeps the
+// screen moving so it would otherwise read as working — and a hook still at
+// "working" because the turn is blocked on the person.
+//
+// Only attnPromptRegion's rows are read — the chooser, or the footer under an
+// input box, never the box's own line or the transcript above it — so a lead
+// quoting a paused screen above a session's idle box is not taken for one, and
+// a number typed into the box under "Session paused. Start typing to resume" is
+// not an option. A chooser is two or more numbered choices, which the box's one
+// line is not; the anchor on its own (prose, a quote) is not enough.
 func attnPausedChooser(tail string) bool {
-	rows := strings.Split(stripANSI(tail), "\n")
-	if len(rows) > attnPausedRows {
-		rows = rows[len(rows)-attnPausedRows:]
-	}
-	if !attnHasMarkedOption(rows) {
+	region := attnPromptRegion(tail)
+	if !attnChooserRows(strings.Split(region, "\n")) {
 		return false
 	}
-	flat := attnFlat(strings.Join(rows, "\n"))
+	flat := attnFlat(region)
 	for _, a := range attnPausedAnchors {
 		if strings.Contains(flat, a) {
 			return true
@@ -1086,22 +1088,40 @@ func attnPausedChooser(tail string) bool {
 	return false
 }
 
-// attnHasMarkedOption reports whether any row is a chooser's selected option:
-// the caret (❯/›/>) then a number, as Claude Code draws the highlighted
-// choice. A bare caret (its empty input box) or an unmarked numbered line in
-// prose is not one.
-func attnHasMarkedOption(rows []string) bool {
+// attnChooserRows reports whether rows hold a chooser: a marked option (the
+// caret ❯/›/> then a number, as Claude Code draws the highlighted choice) and
+// at least one more numbered option in all. An input box's own line, even with
+// a number typed into it ("❯ 1. …"), is one option alone, never a chooser; a
+// bare caret or a single numbered line in prose is not a chooser either.
+func attnChooserRows(rows []string) bool {
+	options, marked := 0, false
 	for _, r := range rows {
 		l := attnInputLine(r)
-		for _, m := range []string{"❯", "›", ">"} {
-			if rest, ok := strings.CutPrefix(l, m); ok {
-				if attnOptionRe.MatchString(strings.TrimSpace(rest)) {
-					return true
-				}
+		if l == "" {
+			continue
+		}
+		if rest, ok := attnCutCaret(l); ok {
+			if attnOptionRe.MatchString(rest) {
+				options, marked = options+1, true
 			}
+			continue
+		}
+		if attnOptionRe.MatchString(l) {
+			options++
 		}
 	}
-	return false
+	return marked && options >= 2
+}
+
+// attnCutCaret strips a chooser caret (❯/›/>) from the front of a row, reporting
+// whether one was there and what follows it (trimmed).
+func attnCutCaret(l string) (string, bool) {
+	for _, m := range []string{"❯", "›", ">"} {
+		if rest, ok := strings.CutPrefix(l, m); ok {
+			return strings.TrimSpace(rest), true
+		}
+	}
+	return "", false
 }
 
 // attnReadScreen is what the screen says: the state (classifyAttnFor, on its

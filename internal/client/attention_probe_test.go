@@ -869,7 +869,13 @@ func TestAPausedChooserOutranksItsRetrySpinner(t *testing.T) {
 		"   1. switch the model\n   2. edit and retry\n" +
 		" I'll just retry it myself now.\n────────\n❯ \n────────"
 	quote := "⏺ The notice reads \"safeguards flagged this message\" — noting it.\n────────\n❯ \n────────"
-	for _, s := range []string{running, resumeByTyping, prose, quote} {
+	// A lead quoting a paused screen above its own idle input box: the quote,
+	// chooser and all, is above the box, so only the box's footer is read.
+	quotedAboveBox := "⏺ The screen I saw was:\n Session paused\n ❯ 1. Switch to Opus 4.8\n   2. Edit prompt and retry with Fable 5.2\n────────\n❯ \n────────\n  ⏵⏵ bypass permissions on"
+	// A number typed into the box under "Start typing to resume": one option
+	// (the box's own line), not a chooser.
+	typedIntoResumeBox := "⏺ Session paused. Start typing to resume. Uncommitted files may not carry over.\n────────\n❯ 1. let me try this\n────────\n  ⏵⏵ bypass permissions on"
+	for _, s := range []string{running, resumeByTyping, prose, quote, quotedAboveBox, typedIntoResumeBox} {
 		if attnPausedChooser(s) {
 			t.Errorf("read as a paused chooser, but is not:\n%s", s)
 		}
