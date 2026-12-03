@@ -195,16 +195,23 @@ func (a *Agent) turnSeenIn(r session.Restore) bool {
 	if prev, err := session.PeekRestore(a.sessionID); err == nil && prev.Fg == r.Fg && prev.Conv == r.Conv && !prev.NoTurn {
 		return true
 	}
-	// A hook that says which conversation it is in says when one is
-	// written, too: a turn it ran in another (before a /clear) is not this
-	// one's. Only an agent with no such word is read by its state — a turn
-	// begun since it came to the front.
-	if hookConv, _ := session.ReadConvAt(a.sessionID); hookConv != "" {
-		return false
-	}
 	a.metaMu.Lock()
 	since, turn := a.attnFGAt, a.attnTurnAt
 	a.metaMu.Unlock()
+	// A turn begun since it came to the front, by its state or its hook. A
+	// hook that names its conversation says from when: a turn begun before
+	// it was named ran in another (before a /clear), and one after it, in
+	// it — though the hook that said so named none (Cursor CLI's start hook
+	// names the chat, and nothing else may: its chats came back new after
+	// every restart). A conversation other than the one named is not told.
+	if hookConv, namedAt := session.ReadConvAt(a.sessionID); hookConv != "" {
+		if hookConv != r.Conv {
+			return false
+		}
+		if namedAt.After(since) {
+			since = namedAt
+		}
+	}
 	if !turn.IsZero() && !turn.Before(since) {
 		return true
 	}
