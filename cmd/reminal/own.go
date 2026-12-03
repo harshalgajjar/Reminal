@@ -245,6 +245,60 @@ func parseAddOwnerArgs(args []string) (id, label string, yes bool) {
 	return id, label, yes
 }
 
+// signOutOpenSessions signs every open session of the person out after a
+// revoke, and says so. The sessions are the person's: under sudo it is done
+// by a child running as them (`reminal daemon --sign-out`, which says what
+// it did on this terminal); root itself never reads their session records
+// nor dials their sockets.
+func signOutOpenSessions() {
+	if !actingForAPerson() {
+		saySignedOut(rekeySessions())
+		return
+	}
+	// Done only when the child ran to the end and said so (exit 0). An
+	// error, any other exit, or -1 (it was stopped, by the time limit or a
+	// signal) is not done.
+	code, err := runAsPerson(60*time.Second, "daemon", "--sign-out")
+	switch {
+	case err != nil:
+		fmt.Printf("  %s The open sessions were not signed out: %v.\n", cRed("!"), err)
+	case code != 0:
+		fmt.Printf("  %s Signing the open sessions out did not finish (exit %d); some may not be signed out.\n", cRed("!"), code)
+	default:
+		return
+	}
+	fmt.Println("    Run " + cBold("reminal repin --all") + " as yourself to sign them out.")
+}
+
+// What signOutOpenSessions uses; a test says what each does.
+var (
+	actingForAPerson = client.ActingForAPerson
+	runAsPerson      = client.RunAsPerson
+	rekeySessions    = client.RekeySessions
+)
+
+// saySignedOut says what RekeySessions did, never nothing: how many open
+// sessions were signed out, each with its new PIN; those a revoke a moment
+// ago had signed out already; and any that could not be reached or did not
+// confirm, with the way to finish.
+func saySignedOut(res client.RekeyResult) {
+	if len(res.Restarted)+len(res.Current)+len(res.Unreached) == 0 {
+		fmt.Printf("  %s No open sessions here to sign out.\n", cDim("·"))
+		return
+	}
+	printRekeyed(res.Restarted)
+	if n := len(res.Current); n > 0 {
+		fmt.Printf("  %s %d open session(s) were signed out already, by a revoke a moment ago.\n", cGreen("✓"), n)
+	}
+	if n := len(res.Unreached); n > 0 {
+		fmt.Printf("  %s %d open session(s) could not be signed out (no answer, or not confirmed). They keep their key and PIN:\n", cRed("!"), n)
+		for i := range res.Unreached {
+			fmt.Printf("    %s\n", repinLabel(&res.Unreached[i]))
+		}
+		fmt.Println("    Run " + cBold("reminal repin --all") + " to sign them out.")
+	}
+}
+
 // printRekeyed says which sessions a revoke restarted, and their new PINs:
 // the revoked device may have learned the old ones (an owner's Share menu
 // shows them), so they change, as with repin.
@@ -308,13 +362,9 @@ func runOwners(args []string) error {
 		for _, target := range args[1:] {
 			o, n, err := client.RemoveOwner(target)
 			if needsSudoRetry(err) {
-				// Run as root for the store; the sessions are this user's, and
-				// this process tells them once root's is done.
-				if err := sudoReexec(); err != nil {
-					return err
-				}
-				printRekeyed(client.RekeySessions())
-				return nil
+				// Run as root for the owners list. That run signs the open
+				// sessions out too, as this person (signOutOpenSessions).
+				return sudoReexec()
 			}
 			if err != nil {
 				return err
@@ -334,10 +384,10 @@ func runOwners(args []string) error {
 			}
 		}
 		if revoked > 0 {
-			// Signed out of the sessions open on this machine straight away:
-			// each restarts in place under a new key (programs keep running,
-			// PIN viewers and the remaining owners reconnect on their own).
-			printRekeyed(client.RekeySessions())
+			// Every open session on this machine is signed out straight
+			// away: each restarts in place under a new key and a new PIN
+			// (programs keep running, viewers reconnect on their own).
+			signOutOpenSessions()
 			// The background daemon stays installed — it is the machine's permanent
 			// presence + stats layer, not an ownership-gated feature (see above).
 			// But bounce it so it re-keys the machine channel NOW: a revoked device

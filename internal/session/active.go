@@ -502,7 +502,7 @@ func ReadAllActive() ([]Active, error) {
 			continue
 		}
 		full := filepath.Join(dir, name)
-		a, err := readActiveFile(full)
+		a, err := readActiveOpened(full)
 		if err != nil {
 			continue // skip corrupt entries silently — best-effort enumeration
 		}
@@ -515,9 +515,42 @@ func ReadAllActive() ([]Active, error) {
 		}
 		out = append(out, *a)
 	}
+	askPINs(out)
 	sort.Slice(out, func(i, j int) bool { return out[i].StartedAt.Before(out[j].StartedAt) })
 	return out, nil
 }
+
+// AskAtOnce is how many running sessions are asked something at the same
+// time: their PINs here, a sign-out in the client's RekeySessions.
+const AskAtOnce = 32
+
+// askPINs asks each live session whose PIN its record could not give for
+// it (PINFromSession), at most AskAtOnce at a time, so many such records
+// take a few of its time limits, not one per record.
+func askPINs(recs []Active) {
+	if PINFromSession == nil {
+		return
+	}
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, AskAtOnce)
+	for i := range recs {
+		if !recs[i].needsAskedPIN() {
+			continue
+		}
+		wg.Add(1)
+		go func(a *Active) {
+			defer wg.Done()
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			a.PIN = PINFromSession(a.PID)
+		}(&recs[i])
+	}
+	wg.Wait()
+}
+
+// needsAskedPIN: no PIN opened from the record (older versions always wrote
+// one), and not a port's record, which has none.
+func (a *Active) needsAskedPIN() bool { return a.PIN == "" && a.Kind != KindPort }
 
 // ReadActive returns the single active session if exactly one is running.
 // Errors with os.ErrNotExist if none are running. Returns the first (oldest)
@@ -566,6 +599,21 @@ func readActiveRaw(path string) (*Active, error) {
 }
 
 func readActiveFile(path string) (*Active, error) {
+	a, err := readActiveOpened(path)
+	if err != nil {
+		return nil, err
+	}
+	// No PIN it could open: ask the running session itself.
+	if a.needsAskedPIN() && PINFromSession != nil {
+		a.PIN = PINFromSession(a.PID)
+	}
+	return a, nil
+}
+
+// readActiveOpened is a record with its sealed PIN opened when it can be;
+// a PIN it cannot open is left "" (readActiveFile and askPINs ask the
+// session).
+func readActiveOpened(path string) (*Active, error) {
 	data, err := readRecord(path, maxActiveRecord)
 	if err != nil {
 		return nil, err
@@ -578,11 +626,6 @@ func readActiveFile(path string) (*Active, error) {
 		if pin, err := atrest.Open(kindActivePIN, a.ID, a.PinSealed); err == nil {
 			a.PIN = string(pin)
 		}
-	}
-	// No PIN it could open (older versions always wrote one): ask the
-	// running session itself.
-	if a.PIN == "" && a.Kind != KindPort && PINFromSession != nil {
-		a.PIN = PINFromSession(a.PID)
 	}
 	a.PinSealed = nil
 	return &a, nil
