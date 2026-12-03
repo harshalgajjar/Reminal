@@ -614,6 +614,121 @@
     let ownCopied = false;
     let ownRevealed = false; // the raw id string is hidden by default (it's ugly)
     let ownErr = '';
+    let ownNote = '';        // what Done's check found (or that it is checking), under the enroll command
+    // ownNoteKind: what ownNote is about: "unchecked" (an answer that could
+    // not be checked) or "otherMachine" (a different machine answered), shown
+    // as warnings; "declined" or "" (plain). Set with setOwnNote.
+    let ownNoteKind = '';
+    // ownNoteUnread: a warning note (could not be checked, a different
+    // machine) that has not been seen: the Host button carries a dot until the
+    // panel is opened (paintHostMark). Seen means the Host panel was open
+    // while this same warning was showing; that is remembered in this tab
+    // (sessionStorage, which a reload keeps), by the warning's identity
+    // (ownNoteId: its kind, the session, and for a different machine that
+    // machine's key), so the same warning coming back after a reload brings
+    // no dot, and a new, different one does.
+    let ownNoteUnread = false;
+    let ownNoteId = '';
+    const OWN_NOTE_SEEN_KEY = 'reminal.ownNoteSeen';
+    function ownNoteSeen(id) {
+      try { return (JSON.parse(sessionStorage.getItem(OWN_NOTE_SEEN_KEY) || '[]')).includes(id); } catch (_) { return false; }
+    }
+    function markOwnNoteSeen(id) {
+      if (!id) return;
+      try {
+        const seen = (JSON.parse(sessionStorage.getItem(OWN_NOTE_SEEN_KEY) || '[]')).filter(x => x !== id);
+        seen.push(id);
+        sessionStorage.setItem(OWN_NOTE_SEEN_KEY, JSON.stringify(seen.slice(-20)));
+      } catch (_) {}
+    }
+    function setOwnNote(text, kind, id) {
+      // A verdict of this connection's: the one held over a remake is settled.
+      ownNoteStale = false;
+      if (ownNoteStaleTimer) { clearTimeout(ownNoteStaleTimer); ownNoteStaleTimer = 0; }
+      ownNoteSession = text ? sessionId : '';
+      ownNote = text || '';
+      ownNoteKind = (text && kind) || '';
+      const warn = ownNoteKind === 'unchecked' || ownNoteKind === 'otherMachine';
+      ownNoteId = warn ? (id || ownNoteKind + ':' + sessionId) : '';
+      const host = document.getElementById('host');
+      if (warn && host && host.open) markOwnNoteSeen(ownNoteId); // seen as it arrives
+      ownNoteUnread = warn && !ownNoteSeen(ownNoteId);
+      paintHostMark();
+    }
+    // A warning held over a remade connection (holdOwnWarning): it stays as
+    // it is, dot and band and all, so the remake costs the session no resize
+    // pair, until this connection settles it. The same warning again leaves it
+    // as it is; a verified owner answer, or none within OWN_WARNING_HOLD_MS of
+    // the key, takes it away (settleHeldOwnWarning), so it never outlives
+    // what it says.
+    let ownNoteSession = ''; // the session the note is about
+    let ownNoteStale = false;
+    let ownNoteStaleTimer = 0;
+    const OWN_WARNING_HOLD_MS = 15000;
+    // holdOwnWarning: at a new socket. A warning about this same session is
+    // held for the new connection to settle; anything else goes now.
+    function holdOwnWarning() {
+      const warn = ownNoteKind === 'unchecked' || ownNoteKind === 'otherMachine';
+      if (warn && ownNoteSession === sessionId) {
+        ownNoteStale = true;
+        if (ownNoteStaleTimer) { clearTimeout(ownNoteStaleTimer); ownNoteStaleTimer = 0; }
+        return;
+      }
+      setOwnNote('');
+    }
+    // settleHeldOwnWarning: this connection's owner answer was verified: a
+    // warning held from the last one no longer applies.
+    function settleHeldOwnWarning() {
+      if (ownNoteStale) setOwnNote('');
+    }
+    // holdOwnWarningUntil: the key has come on this connection; a warning
+    // still held after OWN_WARNING_HOLD_MS (no owner answer came at all) goes.
+    function holdOwnWarningUntil() {
+      if (!ownNoteStale || ownNoteStaleTimer) return;
+      const sock = ws;
+      ownNoteStaleTimer = setTimeout(() => {
+        ownNoteStaleTimer = 0;
+        if (ownNoteStale && ws === sock) setOwnNote('');
+      }, OWN_WARNING_HOLD_MS);
+    }
+    // paintHostMark: the dot on the Host button, and why, in its tooltip and
+    // accessible name, while a warning note is unread.
+    function paintHostMark() {
+      paintMachineNotice(); // and the notice that says it unprompted
+      const host = document.getElementById('host');
+      if (!host) return;
+      const name = 'Host: 1 thing to look at';
+      host.classList.toggle('has-note', ownNoteUnread);
+      host.title = ownNoteUnread ? name : 'Info about the host computer';
+      const s = host.querySelector('summary');
+      if (!s) return;
+      // The toolbar names its controls (header.js nameControls, in every fit
+      // mode); data-fit-name is the name it gives this one while the dot
+      // shows. Also set here at once, as the toolbar does not re-name under
+      // an open menu.
+      const label = [...s.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join('').trim();
+      if (ownNoteUnread) s.setAttribute('data-fit-name', name);
+      else s.removeAttribute('data-fit-name');
+      const now = ownNoteUnread ? name : label;
+      if (now) s.setAttribute('aria-label', now);
+      if (s.hasAttribute('data-fit-title') && now) s.setAttribute('title', now);
+    }
+    let ownChecking = false; // Done's check is under way
+    // ownCheckGen: which connection Done's check belongs to. Each new socket
+    // moves it on, and resets Done: a check from an earlier one ends quietly.
+    let ownCheckGen = 0;
+    // ownDoneQuietUntil: after a press the machine did not answer, Done waits
+    // this long before it asks again (OWN_DONE_COOLDOWN_MS).
+    let ownDoneQuietUntil = 0;
+    const OWN_DONE_COOLDOWN_MS = 5000;
+    // moveOwnCheckOn: a new socket for the page (a fresh one, or a parked one
+    // taken up): Done's check belonged to the last, so it ends quietly, and
+    // Done can be pressed again here.
+    function moveOwnCheckOn() {
+      ownCheckGen++;
+      ownDoneQuietUntil = 0;
+      if (ownChecking) { ownChecking = false; setOwnNote(''); if (typeof renderHost === 'function') renderHost(); }
+    }
     let iOwnThisMachine = false; // true once we've owner-connected to the current machine → hide the enroll offer
     // keyByPin: this socket's session key came by the PIN handshake, so the
     // machine did not answer this device as an owner here, whatever it did
@@ -1919,9 +2034,12 @@
         if (!document.body.classList.contains('connected')) msg = 'Connect to a session to see host stats.';
         else if (hostWaitSince && (Date.now() - hostWaitSince) < HOST_WAIT_MS) msg = 'Loading host stats…';
         else msg = 'This host is on an older reminal — update it (v1.9.1+) to show stats.';
-        root.innerHTML = '<div class="recents-empty">' + msg + '</div>';
+        const warnFirst = ownWarnHTML(false);
+        root.innerHTML = (warnFirst ? '<div class="host-wrap">' + warnFirst + '</div>' : '') + '<div class="recents-empty">' + msg + '</div>';
         return;
       }
+      // A warning about this machine leads the panel (ownWarnHTML).
+      const doneShownNow = !(iOwnThisMachine && !ownReenroll) && !ownErr && !!ownIdShown && (ownRevealed || ownCopied);
       // Every one of these comes off the wire from the host, and a viewer
       // joins hosts it does not control — a PIN is enough to connect, so the
       // machine on the other end is not trusted to hand us markup. Escaped at
@@ -1931,6 +2049,7 @@
       const sub = [i.os, i.arch, i.cpu_model, i.cpus ? i.cpus + ' cores' : '']
         .filter(Boolean).map(escHTML).join(' · ');
       let html = '<div class="host-wrap">'
+        + ownWarnHTML(doneShownNow)
         + '<div class="host-name">' + name + '</div>'
         + '<div class="host-sub">' + sub + '</div>';
       if (i.mem_total) {
@@ -2006,18 +2125,45 @@
           + (ownRevealed ? 'hide command' : 'show command') + '</span>';
         // Once they've seen or copied the command, a Done button re-checks and
         // re-renders so they don't have to reload the page after running it.
-        if (ownRevealed || ownCopied) {
-          html += ' <button class="own-done">Done — I ran it</button>';
+        const doneShown = ownRevealed || ownCopied;
+        if (doneShown) {
+          html += ' <button class="own-done"' + (ownChecking ? ' disabled' : '') + '>Done, I ran it</button>';
         }
-        html += '</div></div>';
+        html += '</div>';
+        html += ownNoteHTML(doneShown, 'own-label own-note');
+        html += '</div>';
       } else {
         html += '<button class="host-desktop host-own">Own this machine</button>';
       }
+      // What an owner check found, shown wherever the person is: under the
+      // "Own this machine" button or the owned line too, not only inside the
+      // enroll box (a session opened in a fresh tab has no box open).
+      if (!ownIdShown || ownErr || (iOwnThisMachine && !ownReenroll)) html += ownNoteHTML(false, 'own-fp own-note');
       // Last: which reminal this machine runs, and the controls for changing it.
       html += hostVersionBlockHTML(i);
       html += '</div>';
       root.innerHTML = html;
     }
+    // ownNoteHTML: a plain owner-check note ("Not saved as yours.",
+    // "Checking with this machine", Done's own results), in plainCls where it
+    // is drawn. A warning is not drawn here: it leads the panel (ownWarnHTML).
+    function ownNoteHTML(doneShown, plainCls) {
+      if (!ownNote || ownNoteIsWarning()) return '';
+      return '<div class="' + plainCls + '">' + escHTML(ownNote) + '</div>';
+    }
+    // ownWarnHTML: a warning about this machine (an answer that could not be
+    // checked, or one from a different machine), at the top of the Host panel
+    // in its warning box (as under "View full desktop"): what happened, then
+    // what to do. For an answer that could not be checked that is "Try Done
+    // again." where a Done button is shown, else "Reload the page to try
+    // again."; a different machine's note says it itself.
+    function ownWarnHTML(doneShown) {
+      if (!ownNote || !ownNoteIsWarning()) return '';
+      let text = ownNote;
+      if (ownNoteKind === 'unchecked') text += doneShown ? ' Try Done again.' : ' Reload the page to try again.';
+      return '<div class="windows-hint own-note own-warn">' + escHTML(text) + '</div>';
+    }
+    function ownNoteIsWarning() { return ownNoteKind === 'unchecked' || ownNoteKind === 'otherMachine'; }
     function fmtAgo(ts) {
       const s = Math.floor((Date.now() - ts) / 1000);
       if (s < 60) return s + 's ago';
@@ -4043,7 +4189,7 @@
     async function checkMachineIdentity(sid, machineB64) {
       const pinned = await getPinnedMachine(sid);
       if (pinned) {
-        if (pinned !== machineB64) throw new Error('this machine’s identity changed since first connect — refusing');
+        if (pinned !== machineB64) throw ownerAnswerErr('otherMachine', 'this machine’s identity changed since first connect, so it is refused', machineB64, pinned);
         noteSessionHome(sid, machineB64);
         return;
       }
@@ -4064,14 +4210,72 @@
       const home = await findSessionHome(sid, keys);
       if (home) {
         const name = (owned[home] && owned[home].name) || 'one of your machines';
-        throw new Error('session ' + sid + ' is on ' + name + ', but a different machine answered — not connecting');
+        throw ownerAnswerErr('otherMachine', 'session ' + sid + ' is on ' + name + ', but a different machine answered, so it is not connecting', machineB64, home);
       }
       const id = 'mach_' + machineB64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-      if (!confirm('This browser has not connected to this machine before.\n\nMachine: ' + id + '\n\nConnect, and remember it?')) {
-        throw new Error('not connected — this browser has not connected to that machine before, and it was not confirmed');
+      // Already connected (a check after Done, or the PIN got in first), or
+      // a PIN is there to connect with: saying no does not stop the
+      // connection, it only leaves the machine unsaved, so the question asks
+      // only that. "Connect" is asked only when no means not connecting.
+      if (cryptoKey || pinValue) {
+        if (!confirm('This browser isn\'t saved as an owner of this machine yet.\n\nMachine: ' + id + '\n\nSave it as yours?')) {
+          throw declined('not saved: the person did not save this machine as theirs');
+        }
+      } else if (!confirm('This browser isn\'t saved as an owner of this machine yet.\n\nMachine: ' + id + '\n\nConnect, and save it as yours?')) {
+        throw declined('not connected: this machine was not saved as yours');
       }
       await pinMachine(sid, machineB64);
     }
+    // ownerAnswerErr: an owner answer not used, and why (kind): "declined"
+    // (the person said no to the machine's key), "unverified" (its signature
+    // or its form is wrong), "otherMachine" (a different machine answered than
+    // the one this browser knows for the session), or "changed" (the
+    // connection changed meanwhile). The message is what a failed connect says.
+    // For "otherMachine", answered is the key that answered and known the one
+    // this browser holds for the session (ownerAnswerId).
+    function ownerAnswerErr(kind, message, answered, known) {
+      const e = new Error(message);
+      e.kind = kind;
+      if (answered) e.answered = answered;
+      if (known) e.known = known;
+      if (kind === 'declined') e.declined = true;
+      return e;
+    }
+    // ownerAnswerId: which warning this is, for the Host dot's "seen"
+    // (setOwnNote). A different machine is the pair of keys: the one this
+    // browser holds for the session and the one that answered, so a change of
+    // either is a new warning. An answer that could not be checked is one per
+    // session: nothing in such an answer can be trusted to tell two apart.
+    function ownerAnswerId(e) {
+      const k = ownerAnswerKind(e);
+      if (k === 'otherMachine') return k + ':' + sessionId + ':' + (e.known || '') + ':' + (e.answered || '');
+      return k + ':' + sessionId;
+    }
+    // declined: the person said no to trusting a machine's key. Marked, so a
+    // session that is (or is about to be) connected by its PIN carries on.
+    function declined(message) { return ownerAnswerErr('declined', message); }
+    // ownerAnswerNote: what the page says, under the enroll command or as
+    // Done's result, when an owner answer was not used on a session that
+    // carries on. Plain words for each cause; what was thrown stays in dbg and
+    // never reaches the page. Empty when there is nothing to say (the
+    // connection changed).
+    function ownerAnswerNote(e) {
+      switch (e && e.kind) {
+        case 'declined': return OWN_NOTE_DECLINED;
+        case 'otherMachine': return 'A different machine answered for this session, not the one this browser knows, so it wasn\'t added to your machines. If you didn\'t expect this, don\'t type anything private until you\'ve checked with whoever runs it.';
+        case 'changed': return '';
+      }
+      return OWN_NOTE_UNCHECKED;
+    }
+    // ownerAnswerKind: the note's kind for setOwnNote (ownNoteKind).
+    function ownerAnswerKind(e) {
+      const k = e && e.kind;
+      return k === 'declined' || k === 'otherMachine' || k === 'changed' ? k : 'unchecked';
+    }
+    const OWN_NOTE_DECLINED = 'Not saved as yours.';
+    // What to do is added where it is shown (ownNoteHTML): " Try Done again."
+    // where a Done button is, else " Reload the page to try again."
+    const OWN_NOTE_UNCHECKED = 'This machine\'s answer could not be checked, so it wasn\'t added to your machines.';
     async function pinnedForAnySession(machineB64) {
       try {
         const db = await openOwnDB();
@@ -4168,26 +4372,31 @@
     // handshake can bring a second answer while the first is still being
     // checked or confirmed. A new connection is not held up by the old one's.
     let ownerCheckingSock = null;
+    // completeOwner: true when this answer installed the session key.
     async function completeOwner(msg) {
-      if (ownerCheckingSock === ws) return;
+      if (ownerCheckingSock === ws) return false;
       const sock = ws;
       ownerCheckingSock = sock;
-      try { await completeOwnerChecked(msg); } finally { if (ownerCheckingSock === sock) ownerCheckingSock = null; }
+      try { return await completeOwnerChecked(msg); } finally { if (ownerCheckingSock === sock) ownerCheckingSock = null; }
     }
     async function completeOwnerChecked(msg) {
       const att = ownerAttempts.get(msg.ex_id);
-      if (!att || cryptoKey) return;
+      if (!att) return false;
+      // Already in (the PIN won the race, or this is a check on a live
+      // session): no key to install, but a verified answer still says this
+      // device owns this machine, and the machine is recorded from it.
+      if (cryptoKey) { await recordFromOwnerAnswer(msg, att); return false; }
       const sock = ws, sid = sessionId;
       const agentEph = base64ToU8(msg.data || '');
       const machinePub = base64ToU8(msg.machine_pub || '');
       const machineSig = base64ToU8(msg.machine_sig || '');
-      if (agentEph.length !== 32 || machinePub.length !== 32) throw new Error('bad key length');
+      if (agentEph.length !== 32 || machinePub.length !== 32) throw ownerAnswerErr('unverified', 'bad key length');
       // 1. Verify the machine's signature over both ephemerals + both identities.
       //    Signed with the answer to the sealed-frames offer (bound), or over
       //    the transcript as before by an agent that predates it.
       const bound = await ownerAnswerBound(sessionId, att.viewerEph, agentEph, att.devicePubRaw, machinePub, machineSig, msg.seal);
       if (bound === null) {
-        throw new Error('machine signature invalid — refusing (possible relay tampering)');
+        throw ownerAnswerErr('unverified', 'machine signature invalid, so it is refused (possible relay tampering)');
       }
       // 2. The machine must be one this browser trusts: the one it met on this
       //    session before, or any machine it has connected to as an owner.
@@ -4195,7 +4404,10 @@
       await checkMachineIdentity(sessionId, machineB64);
       // The check can take a while (a lookup, a question). Carry on only if
       // this is still the connection and the attempt it was for.
-      if (ws !== sock || sessionId !== sid || cryptoKey || ownerAttempts.get(msg.ex_id) !== att) return;
+      if (ws !== sock || sessionId !== sid || ownerAttempts.get(msg.ex_id) !== att) return false;
+      // The PIN won meanwhile: no key to install, but this answer is verified
+      // (signature and identity above), so the machine is recorded from it.
+      if (cryptoKey) { ownerAttempts.delete(msg.ex_id); await noteOwnedHere(machineB64); return false; }
       // 3. Same wrapped-session-key path as the PIN handshake.
       const shared = await att.eph.deriveShared(agentEph);
       const sharedKey = await crypto.subtle.importKey('raw', shared, 'HKDF', false, ['deriveBits']);
@@ -4210,7 +4422,9 @@
       const st = await admitSeal(shared, att.exIDBytes, msg.seal, sessionKeyRaw, bound, 'm:' + machineB64);
       const key = await crypto.subtle.importKey('raw', sessionKeyRaw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
       // Install the key only for the connection and attempt it was made for.
-      if (ws !== sock || sessionId !== sid || cryptoKey || ownerAttempts.get(msg.ex_id) !== att) return;
+      if (ws !== sock || sessionId !== sid || ownerAttempts.get(msg.ex_id) !== att) return false;
+      // The PIN won while the key was being opened: recorded, not installed.
+      if (cryptoKey) { ownerAttempts.delete(msg.ex_id); await noteOwnedHere(machineB64); return false; }
       sealState = st;
       cryptoKey = key;
       termOnHandshake(st); // stage 2: acks asked for, and this stream linked to the count before it
@@ -4229,8 +4443,109 @@
       // dock rank by.
       noteSessionAuthed(sessionId, '');
       // We're connected PIN-free → we own this machine; hide the enroll offer.
+      settleHeldOwnWarning(); // verified: a warning held from the last connection goes
       iOwnThisMachine = true;
       if (typeof renderHost === 'function') renderHost();
+      return true;
+    }
+
+    // noteOwnedHere: a verified owner answer from this session's machine (its
+    // signature and identity checked) while the session is already keyed:
+    // recorded as this browser's machine, and the enroll offer goes. The key
+    // stays the one the PIN gave (keyByPin is left as it is).
+    async function noteOwnedHere(machineB64) {
+      try { await recordOwnedMachineWeb(machineB64); } catch (_) {}
+      settleHeldOwnWarning(); // verified: a warning held from the last connection goes
+      iOwnThisMachine = true;
+      if (typeof renderHost === 'function') renderHost();
+    }
+
+    // recordFromOwnerAnswer: an owner answer that came once the session was
+    // already keyed (the PIN won the race, or a check after Done). Checked as
+    // any owner answer is (the machine's signature over this session, both
+    // ephemerals and this device; the machine's identity), and recorded from;
+    // it installs nothing. A failure here never touches the live session.
+    async function recordFromOwnerAnswer(msg, att) {
+      ownerAttempts.delete(msg.ex_id);
+      const sid = sessionId, sock = ws;
+      try {
+        const agentEph = base64ToU8(msg.data || '');
+        const machinePub = base64ToU8(msg.machine_pub || '');
+        const machineSig = base64ToU8(msg.machine_sig || '');
+        if (agentEph.length !== 32 || machinePub.length !== 32) throw ownerAnswerErr('unverified', 'bad key length');
+        const bound = await ownerAnswerBound(sid, att.viewerEph, agentEph, att.devicePubRaw, machinePub, machineSig, msg.seal);
+        if (bound === null) throw ownerAnswerErr('unverified', 'machine signature invalid');
+        const machineB64 = u8ToBase64(machinePub);
+        await checkMachineIdentity(sid, machineB64);
+        if (ws !== sock || sessionId !== sid) throw ownerAnswerErr('changed', 'the connection changed');
+        await noteOwnedHere(machineB64);
+        if (att.answered) att.answered({ ok: true });
+      } catch (e) {
+        dbg('owner answer on a keyed session not recorded: ' + ((e && e.message) || e));
+        // Said in plain words, by why: a "no" is the person's choice, a bad
+        // answer is not. A Done check shows it as its own result.
+        const note = ownerAnswerNote(e);
+        if (att.answered) att.answered(note ? { ok: false, error: note, kind: ownerAnswerKind(e), id: ownerAnswerId(e) } : { ok: false, quiet: true });
+        else if (note && ws === sock && sessionId === sid) {
+          setOwnNote(note, ownerAnswerKind(e), ownerAnswerId(e));
+          if (typeof renderHost === 'function') renderHost();
+        }
+      }
+    }
+
+    // sendOwnerCheck: one owner handshake on the live, keyed session, to ask
+    // the machine whether it now answers this device as an owner (after the
+    // enroll command was run on it). Sent as the connect's own one is, with
+    // the sealed-frames offer, so the machine's frames for this session stay
+    // as they are. Resolves {ok, error}, or {ok: false, and why it did not
+    // ask}: notConnected, noKey (this browser has no device key), or changed
+    // (the connection changed while it was getting ready).
+    async function sendOwnerCheck(waitMs) {
+      if (!ws || ws.readyState !== WebSocket.OPEN || !cryptoKey) return { ok: false, notConnected: true };
+      const sock = ws;
+      const dk = await loadDeviceKeyPair();
+      if (sock !== ws) return { ok: false, changed: true };
+      if (!dk) return { ok: false, noKey: true };
+      const eph = await newEphemeralX25519();
+      const exIDBytes = crypto.getRandomValues(new Uint8Array(16));
+      const exID = Array.from(exIDBytes).map(b => b.toString(16).padStart(2, '0')).join('');
+      const sigs = await ownerInitSigs(dk, sessionId, eph.pub);
+      let answered;
+      const result = new Promise((res) => { answered = res; });
+      ownerAttempts.set(exID, { eph, exIDBytes, viewerEph: eph.pub, devicePubRaw: dk.pubRaw, answered });
+      if (sock !== ws || sock.readyState !== WebSocket.OPEN) { ownerAttempts.delete(exID); return { ok: false, changed: true }; }
+      sock.send(JSON.stringify({
+        type: 'own_init', ex_id: exID,
+        data: u8ToBase64(eph.pub),
+        device_pub: u8ToBase64(dk.pubRaw),
+        device_sig: sigs.device_sig,
+        frames_sig: sigs.frames_sig,
+        frames: 1,
+      }));
+      // A machine that does not own this device answers nothing: silence, then.
+      const timer = setTimeout(() => {
+        if (ownerAttempts.get(exID) && ownerAttempts.get(exID).answered === answered) ownerAttempts.delete(exID);
+        answered({ ok: false, silent: true });
+      }, waitMs);
+      return result.finally(() => clearTimeout(timer));
+    }
+
+    // confirmOwnerHere: after Done, asks the machine (up to three times, a
+    // busy or slow machine can miss one) whether it answers this device as an
+    // owner; recorded only from its verified answer.
+    async function confirmOwnerHere(gen) {
+      for (let i = 0; i < 3; i++) {
+        if (gen !== ownCheckGen) return { ok: false, quiet: true };
+        const r = await sendOwnerCheck(6000);
+        if (gen !== ownCheckGen) return { ok: false, quiet: true };
+        // The connection changed: this check ends quietly (the new one
+        // reset Done, see ownCheckGen).
+        if (r.changed) return { ok: false, quiet: true };
+        if (r.noKey) return { ok: false, error: 'This browser has no device key to check with.' };
+        if (r.notConnected) return { ok: false, error: 'Not connected to this machine: connect, then press Done again.' };
+        if (r.ok || !r.silent) return r;
+      }
+      return { ok: false, error: 'This machine does not answer this device as an owner yet. Run the command on it, then press Done again.' };
     }
 
     // startHandshake tries the owner path first (if this browser has a key),
@@ -6068,10 +6383,19 @@
     function startSessionFlow() {
       if (!cryptoKey || !agentLive) return;
       settleUploadWaiters(true); // an upload waiting for this link goes now
+      // A different machine answered and it is not yet seen: the machine
+      // warning is said now, as the key has just come, on this page's first
+      // connect or any later one (it waits for the key: paintMachineNotice);
+      // on the first, in place of "Connected to …".
+      const machineWarn = ownNoteKind === 'otherMachine' && ownNoteUnread;
+      if (machineWarn) paintMachineNotice();
+      // A warning held over a remake that this connection's owner answer has
+      // not settled by now goes after a while (holdOwnWarningUntil).
+      holdOwnWarningUntil();
       if (!helloShown) {
         helloShown = true;
         const ht = lastDialMs > 0 ? ' · handshake ' + lastDialMs + 'ms' : '';
-        viewerNote('Connected to ' + sessionId + ht + ' · AES-256-GCM end-to-end');
+        if (!machineWarn) helloNoteEl = viewerNote('Connected to ' + sessionId + ht + ' · AES-256-GCM end-to-end');
       } else if (reconnectMessagePending) {
         // We dropped (either WS hiccup or agent_offline transition)
         // and just came back. Status-bar change alone isn't enough —
@@ -6333,14 +6657,65 @@
     // until something made it repaint (a resize).
     function viewerNote(text, ms = 5000) {
       const box = document.getElementById('viewer-notes');
-      if (!box) return;
+      if (!box) return null;
       const el = document.createElement('div');
       el.className = 'viewer-note';
       el.textContent = text;
       box.appendChild(el);
       while (box.children.length > 3) box.firstChild.remove();
       setTimeout(() => { el.classList.add('gone'); setTimeout(() => el.remove(), 450); }, ms);
+      return el;
     }
+
+    // The machine warning notice: when a different machine answered for this
+    // session and the person has not seen the warning yet (the Host dot's
+    // rule: ownNoteUnread), it is said once, unprompted, in place of
+    // "Connected to …". It is its own full-width band between the bar and the
+    // terminal (#machine-notice, a role="status"), covering nothing: the
+    // terminal gives it the room through the page's one size loop (the
+    // ResizeObserver on #terminal-wrap and TermSize), so the session sees one
+    // resize as it shows and one as it goes. It stays until its words are
+    // tapped (which opens Host) or it is closed, and nothing replaces it. It
+    // goes when the warning is seen or no longer applies (setOwnNote).
+    function paintMachineNotice() {
+      const band = document.getElementById('machine-notice');
+      if (!band) return;
+      // The band is always there as a live region (role="status"), empty and
+      // taking no room while there is nothing to say: filling it is a change
+      // a screen reader announces, and emptying it gives the room back.
+      const showing = band.childElementCount > 0;
+      // Closed (not tapped) on this page: not said again for this warning
+      // here; the dot stays until Host is opened. It first shows once the
+      // session has its key; one already showing stays through a remade
+      // connection, until that connection settles the warning.
+      const want = ownNoteKind === 'otherMachine' && ownNoteUnread && machineNoticeClosed !== ownNoteId && (!!cryptoKey || showing);
+      if (!want) {
+        if (showing) band.replaceChildren();
+        return;
+      }
+      if (showing) return;
+      // It says what "Connected to …" would have, and more: that one goes.
+      if (helloNoteEl) { helloNoteEl.remove(); helloNoteEl = null; }
+      // Two buttons side by side in the status: its words, filling the band
+      // (so the whole band opens Host), and the close. Real buttons: each is
+      // reached by Tab, and Enter and Space work on each.
+      const open = document.createElement('button');
+      open.className = 'vn-open';
+      open.textContent = MACHINE_NOTICE_TEXT;
+      const close = document.createElement('button');
+      close.className = 'vn-close';
+      close.setAttribute('aria-label', 'Close');
+      close.textContent = '×';
+      // Opening Host marks the warning seen: the Host toggle clears the dot
+      // and this band.
+      open.addEventListener('click', () => { const h = document.getElementById('host'); if (h) h.open = true; });
+      close.addEventListener('click', () => { machineNoticeClosed = ownNoteId; band.replaceChildren(); });
+      band.replaceChildren(open, close);
+    }
+    // The machine warning's words, in this one place.
+    const MACHINE_NOTICE_TEXT = 'A different machine answered. Don\'t type anything private yet. Open Host for details.';
+    let helloNoteEl = null; // the "Connected to …" notice, while it shows
+    let machineNoticeClosed = ''; // the warning whose notice was closed on this page
 
     function setStatus(text, cls) {
       statusEl.textContent = text;
@@ -7710,6 +8085,7 @@
       if (ws) {
         try { ws.onopen = null; ws.onmessage = null; ws.onclose = null; ws.onerror = null; ws.close(); } catch (_) {}
       }
+      moveOwnCheckOn();
       ws = e.ws;
       cryptoKey = e.cryptoKey;
       sealState = e.sealState;
@@ -7914,6 +8290,10 @@
       // owner connect, but prime it from the pin store so a machine we already own
       // hides the enroll offer immediately instead of flashing it.
       keyByPin = false;
+      // What a check on the last connection found is not this one's; a
+      // warning about this same session is held for this connection to
+      // settle (holdOwnWarning), so its band and dot do not go and come back.
+      holdOwnWarning();
       iOwnThisMachine = false;
       isOwnedMachine(sessionId).then(v => { if (v && !iOwnThisMachine && !keyByPin) { iOwnThisMachine = true; if (typeof renderHost === 'function') renderHost(); } }).catch(() => {});
       // A new socket means a fresh session key; tear down any peer connection so
@@ -7936,6 +8316,7 @@
 
       const dialStart = Date.now();
       pakeBusyTries = 0; // each connection gets its own few retries
+      moveOwnCheckOn();
       ws = new WebSocket(relayURL(sessionId));
       {
         const rawSend = ws.send.bind(ws);
@@ -8151,14 +8532,43 @@
             ownerGaveUp('busy');
           }
           break;
-        case 'own_resp':
+        case 'own_resp': {
+          // On a session already keyed (a check after Done, or the PIN got in
+          // first) the answer is only recorded from: no key is coming from it,
+          // and its failure never touches the session (recordFromOwnerAnswer).
+          if (cryptoKey) { completeOwner(msg).catch(() => {}); break; }
+          let installed = false;
           try {
             const done = completeOwner(msg);
             keyComing = { sock: msgSock, done: done.catch(() => {}) };
-            await done;
-            if (cryptoKey && ws === msgSock) keyExID = String(msg.ex_id || '');
+            installed = (await done) === true;
+            // Only an answer that installed the key names the key's exchange.
+            if (installed && cryptoKey && ws === msgSock) keyExID = String(msg.ex_id || '');
           } catch (e) {
             if (ws !== msgSock) break; // an older connection's answer; this one is unaffected
+            // The PIN has keyed the session meanwhile, or a PIN is there to
+            // connect with: the owner answer, refused (declined, could not be
+            // checked, a different machine), is only not used. Nothing from it
+            // is installed, saved or pinned, and the session carries on with
+            // the PIN's own exchange. With no PIN it still ends the connect.
+            if (cryptoKey || pinValue) {
+              dbg('owner answer not used: ' + ((e && e.message) || e));
+              // In plain words, by why: a "no" is the person's choice, a bad
+              // answer or a different machine is not (ownerAnswerNote).
+              const note = ownerAnswerNote(e);
+              if (note) { setOwnNote(note, ownerAnswerKind(e), ownerAnswerId(e)); if (typeof renderHost === 'function') renderHost(); }
+              if (!cryptoKey) {
+                // No key is coming from this answer: the PIN's handshake may
+                // go ahead (racePinHandshake waits while one is).
+                if (keyComing && keyComing.sock === msgSock) keyComing = null;
+                // Not asked again as an owner on this connection: the PIN
+                // connects it.
+                if (ownerTimer) { clearTimeout(ownerTimer); ownerTimer = 0; }
+                ownerAttempts.clear();
+                racePinHandshake(msgSock);
+              }
+              break;
+            }
             if (kexTimer) { clearTimeout(kexTimer); kexTimer = 0; }
             if (ownerTimer) { clearTimeout(ownerTimer); ownerTimer = 0; }
             setStatus('Owner connect failed: ' + e.message, 'error'); forgetCachedScreen(sessionId);
@@ -8166,8 +8576,12 @@
             try { ws.close(); } catch (_) {}
             break;
           }
+          // Recorded only, or not this answer's to finish: the session's flow
+          // is started by whatever installed the key.
+          if (!installed) break;
           startSessionFlow();
           break;
+        }
         case 'pake_busy': {
           // The relay or the machine is pacing PIN handshakes. Wait as asked,
           // then start a fresh handshake on this socket; a few times at most.
@@ -11247,6 +11661,8 @@
       // settles on "up to date" with nothing left over from the upgrade.
       if (!e.target.open && upgradeState && upgradeState.stage === 'done' && !upgradeState.error) upgradeState = null;
       if (e.target.open) {
+        // The note is seen now: the dot goes (the note stays).
+        if (ownNoteUnread) { markOwnNoteSeen(ownNoteId); ownNoteUnread = false; paintHostMark(); }
         // Start the wait clock the first time we open with no data yet.
         if (!lastHostInfo && !hostWaitSince) hostWaitSince = Date.now();
         renderHost();
@@ -11309,14 +11725,31 @@
           .catch(() => { ownErr = "This browser can't create a device key. Use the CLI: reminal own"; renderHost(); });
         return;
       }
-      // Done: the user just ran the enroll command on the host. Record this
-      // machine as owned and refresh the panels in place — no page reload needed.
+      // Done: the person says they ran the enroll command on the host. Ask the
+      // machine, on this live session, whether it now answers this device as an
+      // owner; only its verified answer records the machine (and so lists it in
+      // Machines) and puts the enroll offer away. No page reload needed.
       if (e.target.closest('.own-done')) {
-        getPinnedMachine(sessionId).then(async (b64) => {
-          if (b64) { try { await recordOwnedMachineWeb(b64); } catch (_) {} }
-          iOwnThisMachine = true; ownReenroll = false; ownRevealed = false; ownCopied = false;
-          renderHost();
-        }).catch(() => { iOwnThisMachine = true; ownReenroll = false; renderHost(); });
+        // One check at a time, and a short wait after one the machine did not
+        // answer: each answered check opens a stream on the machine.
+        if (ownChecking || Date.now() < ownDoneQuietUntil) return;
+        const gen = ownCheckGen;
+        ownChecking = true; setOwnNote('Checking with this machine'); renderHost();
+        // r.error is always one of the page's own plain sentences
+        // (confirmOwnerHere, ownerAnswerNote), never what was thrown.
+        confirmOwnerHere(gen).then((r) => {
+          if (gen !== ownCheckGen || r.quiet) return;
+          if (r.ok) { iOwnThisMachine = true; ownReenroll = false; ownRevealed = false; ownCopied = false; setOwnNote(''); }
+          else {
+            if (r.error) setOwnNote(r.error, r.kind, r.id);
+            else setOwnNote(OWN_NOTE_UNCHECKED, 'unchecked');
+            ownDoneQuietUntil = Date.now() + OWN_DONE_COOLDOWN_MS;
+          }
+        }).catch((err) => {
+          dbg('Done check failed: ' + ((err && err.message) || err));
+          if (gen === ownCheckGen) setOwnNote(OWN_NOTE_UNCHECKED, 'unchecked');
+        })
+          .finally(() => { if (gen === ownCheckGen) { ownChecking = false; renderHost(); } });
         return;
       }
       if (e.target.closest('.host-own')) {
