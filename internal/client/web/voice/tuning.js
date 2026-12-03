@@ -66,6 +66,9 @@ export const T = {
   naturalMinSpeed: 1.5,       // a natural voice slower than this many times real time cannot keep ahead of itself
   missesBeforeSwitch: 2,      // lines in a row the device's voice fails, having said none, before it counts as having no voice
 
+  // What is stored on the device (stored.js).
+  storedAnswerMs: 15000,      // a worker that has not said whether its files were stored by then counts as no
+
   // Sounds of its own.
   targetRms: 0.075,           // every phrase at this loudness
   pulseAfterMs: 1500, pulseEveryMs: 2400, pulseMax: 2, // nothing said by then: a soft pulse, twice at most
