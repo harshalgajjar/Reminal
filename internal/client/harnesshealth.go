@@ -491,6 +491,12 @@ var harnessLoginScreens = map[string][]loginRow{
 		// its input box. 2.1.331 dropped the "Please". A row of its own,
 		// whole: a sentence that goes on after it is an agent's.
 		`(?:please)?loginwithapermittedorganization:claudeauthlogin`,
+		// 2.1.335: a cloud session that can't be attached because this
+		// machine's sign-in lapsed — the reason in parentheses, then "Sign
+		// in again on this machine, then open the session again"
+		// (session_stale_relogin, untrusted_device). Its own row; a sentence
+		// going on after it is an agent's (whole).
+		`[a-z_]{1,40}\):.{0,160}signinagainonthismachine,thenopenthesessionagain`,
 	), loginMarked("●⎿",
 		`loginexpired·run/logintosigninagain,orre-authenticateyouranthropicprofile`,
 		`notsignedintoclaude\.run/loginfirst`,

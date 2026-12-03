@@ -154,8 +154,12 @@ func TestHarnessSignInScreensAreLoggedOut(t *testing.T) {
 		"pi, turned away": " Error: No API key found for the selected      \n model.                                        \n" +
 			" Use /login to log into a provider via OAuth   \n or API key. See:                              \n" +
 			"───────────────────────────────────────────────\n\n───────────────────────────────────────────────\n/work",
-		"amp":   "No API key found. Starting login flow...\nWould you like to log in to Amp? [(y)es, (n)o]: ",
-		"codex": "  Sign in with ChatGPT to use Codex as part of your paid plan\n  › 1. Sign in with ChatGPT\n    2. Provide your own API key",
+		"amp": "No API key found. Starting login flow...\nWould you like to log in to Amp? [(y)es, (n)o]: ",
+		// Claude Code 2.1.335: a cloud session that can't be attached because
+		// this machine's sign-in lapsed.
+		"claude, stale relogin":    "(session_stale_relogin): the sign-in on this machine has expired. Sign in again on this machine, then open the session again.\n",
+		"claude, untrusted device": "(untrusted_device): the server no longer accepts this machine's device proof. Sign in again on this machine, then open the session again.\n",
+		"codex":                    "  Sign in with ChatGPT to use Codex as part of your paid plan\n  › 1. Sign in with ChatGPT\n    2. Provide your own API key",
 		"qwen": "  │ Alibaba ModelStudio · Access Method                                      │\n" +
 			"  │                                                                          │\n" +
 			"  │ › Coding Plan                                                            │\n" +
@@ -181,6 +185,16 @@ func TestHarnessSignInScreensAreLoggedOut(t *testing.T) {
 	} {
 		if harnessProblemIn(ok, "") {
 			t.Errorf("read as logged out: %q", ok)
+		}
+	}
+	// The cloud-attach sign-in line is a row of its own: an agent quoting it,
+	// or it with the agent's words carrying on, is not a logged-out state.
+	for _, ok := range []string{
+		"● The error was \"(session_stale_relogin): the sign-in on this machine has expired. Sign in again on this machine, then open the session again.\", so I re-authed and retried.",
+		"(untrusted_device): the server no longer accepts this machine's device proof. Sign in again on this machine, then open the session again, which I did, and it worked.",
+	} {
+		if harnessProblemIn(harnessTail(ok, harnessRows), "claude") {
+			t.Errorf("a sentence quoting or continuing the cloud-attach line was read as logged out: %q", ok)
 		}
 	}
 	// Claude Code's conversation naming its login words is not its menu.
