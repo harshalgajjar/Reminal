@@ -2,7 +2,7 @@
 // Moonshine's encoder costs grow with the audio's length (no 30 s window to
 // fill, unlike Whisper), so the utterance so far can be transcribed again
 // every few hundred ms while the person is still talking: that is the live text.
-import { guardFetch, describe, progressMessage, allStored } from './integrity.js';
+import { guardFetch, describe, progressMessage, storedMessage } from './integrity.js';
 import { loadTransformers } from './assets.js';
 
 guardFetch(); // every file it fetches from /voice-assets/ is checked first
@@ -33,7 +33,8 @@ async function load({ model, gpu }) {
   }
   // One short run so the first real one is not also the warm-up.
   await asr(new Float32Array(16000));
-  postMessage({ type: 'ready', device, ms: Math.round(performance.now() - t0), stored: await allStored() });
+  postMessage({ type: 'ready', device, ms: Math.round(performance.now() - t0) });
+  storedMessage().then((m) => postMessage(m));
 }
 
 onmessage = async (e) => {
