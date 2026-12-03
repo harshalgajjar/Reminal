@@ -523,7 +523,9 @@ func (a *Agent) askTermGap(from termAckPath, stream uint32, n uint64) {
 		return
 	}
 	if enc, err := a.box.Encrypt(raw); err == nil {
-		_ = a.writeMsg(from.conn, protocol.Message{Type: protocol.TypeTermAck, Data: enc})
+		// Written outside termIn.mu: a slow relay socket's write must not hold
+		// up the typing of input from every other path.
+		go func() { _ = a.writeMsg(from.conn, protocol.Message{Type: protocol.TypeTermAck, Data: enc}) }()
 	}
 }
 

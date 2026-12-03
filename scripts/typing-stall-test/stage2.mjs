@@ -453,6 +453,10 @@ async function caseO() {
   await a.page.waitForFunction(() => window.__td.log.some((x) => x.k === 'ws-in' && x.type === 'agent_online'), null, { timeout: 30000 }).catch(() => {});
   await a.page.evaluate(() => { window.__dropInner.clear(); window.__dropTerm = false; });
   await a.page.waitForTimeout(300);
+  // The old process's host_info, read late (a poll's answer opened after
+  // agent_online): its tag is no proof the process there now is the same, so
+  // the wait goes on.
+  const staleInfo = await a.page.evaluate((old) => { const before = termProcWaiting(); try { onHostInfo({ termLink: true, termAck: true, termEpoch: old.epoch }); } catch (_) {} return { before, after: termProcWaiting() }; }, old);
   // The old process's late ack, as its channel delivers it (its own handler).
   const injected = await a.page.evaluate((old) => {
     const waiting = termProcWaiting();
@@ -466,8 +470,8 @@ async function caseO() {
     return { zo3: rows.filter((x) => x.includes('zo3')).length, tail: rows.filter((x) => x).slice(-6), once: 1 };
   });
   const s = await state(a.page);
-  const ok = a.ready && old.handler && !!old.epoch && injected.ok && injected.waiting && r.zo3 === 0 && /^3 characters may not have been delivered$/.test(s.chip);
-  report('o: true restart, old tag late on the old channel', ok, r, s, ` | the late ack delivered while waiting: ${injected.ok && injected.waiting} (still waiting after it: ${injected.stillWaiting}) | zo3 typed ${r.zo3}x (want 0)`);
+  const ok = a.ready && old.handler && !!old.epoch && staleInfo.before && staleInfo.after && injected.ok && injected.waiting && r.zo3 === 0 && /^3 characters may not have been delivered$/.test(s.chip);
+  report('o: true restart, old tag late on the old channel', ok, r, s, ` | an old host_info read while waiting kept the wait: ${staleInfo.before && staleInfo.after} | the late ack delivered while waiting: ${injected.ok && injected.waiting} (still waiting after it: ${injected.stillWaiting}) | zo3 typed ${r.zo3}x (want 0)`);
   await a.ctx.close();
 }
 

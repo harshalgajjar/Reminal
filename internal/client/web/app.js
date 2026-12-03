@@ -431,7 +431,18 @@
       // its tag): said here too, on the relay, so a page with no direct
       // channel (?p2p=0) asks for acknowledgements as well, and its chip
       // offers only what the machine says it did not type.
-      if (info.termLink || info.termAck) termCapsSeen(info);
+      // But a host_info can be an old process's, read late: they come on a
+      // poll and are opened without waiting on one another. So it never says
+      // "the same process" nor that the process changed. While the page
+      // waits to learn which process is there (after agent_online), its tag
+      // may only say another is (termProcTag), as an ack's does. Otherwise it
+      // is taken only when no tag is known for this session yet, or it is
+      // the known one; another tag is for the offer, an ack or agent_online
+      // to say.
+      if (info.termLink || info.termAck) {
+        if (termProcWaiting()) termProcTag(info.termEpoch);
+        else if (termCaps.sid !== sessionId || !termCaps.epoch || info.termEpoch === termCaps.epoch) termCapsSeen(info);
+      }
       // The panel was opened before the host had told us anything; now that it
       // has, ask the one question the panel exists to answer.
       if (first && updateCheckWanted && document.getElementById('host').open) requestUpdateCheck();
