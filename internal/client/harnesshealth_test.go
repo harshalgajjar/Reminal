@@ -154,8 +154,10 @@ func TestHarnessSignInScreensAreLoggedOut(t *testing.T) {
 		"pi, turned away": " Error: No API key found for the selected      \n model.                                        \n" +
 			" Use /login to log into a provider via OAuth   \n or API key. See:                              \n" +
 			"───────────────────────────────────────────────\n\n───────────────────────────────────────────────\n/work",
-		"amp":   "No API key found. Starting login flow...\nWould you like to log in to Amp? [(y)es, (n)o]: ",
-		"codex": "  Sign in with ChatGPT to use Codex as part of your paid plan\n  › 1. Sign in with ChatGPT\n    2. Provide your own API key",
+		"amp": "No API key found. Starting login flow...\nWould you like to log in to Amp? [(y)es, (n)o]: ",
+		// Amp's Google AI Ultra (Gemini) sign-in expired.
+		"amp, google ultra": "Your Google AI Ultra plan sign-in expired\n",
+		"codex":             "  Sign in with ChatGPT to use Codex as part of your paid plan\n  › 1. Sign in with ChatGPT\n    2. Provide your own API key",
 		"qwen": "  │ Alibaba ModelStudio · Access Method                                      │\n" +
 			"  │                                                                          │\n" +
 			"  │ › Coding Plan                                                            │\n" +
@@ -441,6 +443,9 @@ func TestACursorKeyItWasGivenAndRefusedIsSaidAsSo(t *testing.T) {
 	}{
 		{"exited, the shell in front", refusedThenShell, "bash"},
 		{"still in front", inFront, "cursor-agent"},
+		// Cursor CLI 2026.12.02 with an expired trusted-issuer token as the
+		// key: its own row, then it exits to the shell.
+		{"issuer token expired", "⚠ This trusted issuer token has expired. Obtain a new token from the issuer and try again.\nuser@host:~/work$ ", "bash"},
 	} {
 		tail := harnessTail(c.screen, harnessRows)
 		if got := harnessKeyRefusedIn(tail); got != "cursor-agent" {
@@ -480,6 +485,12 @@ func TestACursorKeyItWasGivenAndRefusedIsSaidAsSo(t *testing.T) {
 	prose := "I checked the logs: the provided API key is invalid, so the deploy step failed."
 	if harnessProblemIn(prose, "claude") || harnessKeyRefusedIn(prose) != "" {
 		t.Error("a sentence naming the words was read as Cursor refusing its key")
+	}
+	// The issuer-token line with an agent's own words carrying on after it is
+	// not the notice.
+	carriesOn := "This trusted issuer token has expired. Obtain a new token from the issuer and try again, so I rotated it and reran the job."
+	if harnessKeyRefusedIn(carriesOn) != "" {
+		t.Error("the issuer-token line carried on in a sentence was read as Cursor refusing its key")
 	}
 }
 
