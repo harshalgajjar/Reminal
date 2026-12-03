@@ -1661,6 +1661,12 @@
     #windows > summary::-webkit-details-marker, #apps > summary::-webkit-details-marker, #host > summary::-webkit-details-marker { display: none; }
     #windows > summary:hover, #apps > summary:hover, #host > summary:hover { background: #21262d; }
     #windows[open] > summary, #apps[open] > summary, #host[open] > summary { background: #21262d; }
+    /* An unread warning about this machine (an owner answer that could not be
+       checked, or from a different machine): a dot on the Host button, in the
+       warning amber, still (a pulsing amber dot means "checking"), the size of
+       the viewer's other small dots, with a thin ring in the bar's colour so it
+       reads at phone size. Absolutely placed, so nothing in the bar moves. */
+    #host.has-note > summary::after { content: ""; position: absolute; top: 2px; right: 4px; width: 8px; height: 8px; border-radius: 50%; background: #d29922; box-shadow: 0 0 0 2px #161b22; pointer-events: none; }
 
     /* Header sits above the floating window panes (which live at z 31–49) but
        below the full-screen modals (#preview/#share at z 100). position:relative

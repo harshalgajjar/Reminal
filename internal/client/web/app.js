@@ -619,7 +619,51 @@
     // not be checked) or "otherMachine" (a different machine answered), shown
     // as warnings; "declined" or "" (plain). Set with setOwnNote.
     let ownNoteKind = '';
-    function setOwnNote(text, kind) { ownNote = text || ''; ownNoteKind = (text && kind) || ''; }
+    // ownNoteUnread: a warning note (could not be checked, a different
+    // machine) that has not been seen: the Host button carries a dot until the
+    // panel is opened (paintHostMark). Seen means the Host panel was open
+    // while this same warning was showing; that is remembered in this tab
+    // (sessionStorage, which a reload keeps), by the warning's identity
+    // (ownNoteId: its kind, the session, and for a different machine that
+    // machine's key), so the same warning coming back after a reload brings
+    // no dot, and a new, different one does.
+    let ownNoteUnread = false;
+    let ownNoteId = '';
+    const OWN_NOTE_SEEN_KEY = 'reminal.ownNoteSeen';
+    function ownNoteSeen(id) {
+      try { return (JSON.parse(sessionStorage.getItem(OWN_NOTE_SEEN_KEY) || '[]')).includes(id); } catch (_) { return false; }
+    }
+    function markOwnNoteSeen(id) {
+      if (!id) return;
+      try {
+        const seen = (JSON.parse(sessionStorage.getItem(OWN_NOTE_SEEN_KEY) || '[]')).filter(x => x !== id);
+        seen.push(id);
+        sessionStorage.setItem(OWN_NOTE_SEEN_KEY, JSON.stringify(seen.slice(-20)));
+      } catch (_) {}
+    }
+    function setOwnNote(text, kind, id) {
+      ownNote = text || '';
+      ownNoteKind = (text && kind) || '';
+      const warn = ownNoteKind === 'unchecked' || ownNoteKind === 'otherMachine';
+      ownNoteId = warn ? (id || ownNoteKind + ':' + sessionId) : '';
+      const host = document.getElementById('host');
+      if (warn && host && host.open) markOwnNoteSeen(ownNoteId); // seen as it arrives
+      ownNoteUnread = warn && !ownNoteSeen(ownNoteId);
+      paintHostMark();
+    }
+    // paintHostMark: the dot on the Host button, and why, in its tooltip and
+    // accessible name, while a warning note is unread.
+    function paintHostMark() {
+      const host = document.getElementById('host');
+      if (!host) return;
+      host.classList.toggle('has-note', ownNoteUnread);
+      host.title = ownNoteUnread ? 'Host: 1 thing to look at' : 'Info about the host computer';
+      const s = host.querySelector('summary');
+      if (s) {
+        if (ownNoteUnread) s.setAttribute('aria-label', 'Host: 1 thing to look at');
+        else s.removeAttribute('aria-label');
+      }
+    }
     let ownChecking = false; // Done's check is under way
     // ownCheckGen: which connection Done's check belongs to. Each new socket
     // moves it on, and resets Done: a check from an earlier one ends quietly.
@@ -1941,9 +1985,11 @@
         if (!document.body.classList.contains('connected')) msg = 'Connect to a session to see host stats.';
         else if (hostWaitSince && (Date.now() - hostWaitSince) < HOST_WAIT_MS) msg = 'Loading host stats…';
         else msg = 'This host is on an older reminal — update it (v1.9.1+) to show stats.';
-        root.innerHTML = '<div class="recents-empty">' + msg + '</div>';
+        root.innerHTML = ownWarnHTML(false) + '<div class="recents-empty">' + msg + '</div>';
         return;
       }
+      // A warning about this machine leads the panel (ownWarnHTML).
+      const doneShownNow = !(iOwnThisMachine && !ownReenroll) && !ownErr && !!ownIdShown && (ownRevealed || ownCopied);
       // Every one of these comes off the wire from the host, and a viewer
       // joins hosts it does not control — a PIN is enough to connect, so the
       // machine on the other end is not trusted to hand us markup. Escaped at
@@ -1953,6 +1999,7 @@
       const sub = [i.os, i.arch, i.cpu_model, i.cpus ? i.cpus + ' cores' : '']
         .filter(Boolean).map(escHTML).join(' · ');
       let html = '<div class="host-wrap">'
+        + ownWarnHTML(doneShownNow)
         + '<div class="host-name">' + name + '</div>'
         + '<div class="host-sub">' + sub + '</div>';
       if (i.mem_total) {
@@ -2047,16 +2094,26 @@
       html += '</div>';
       root.innerHTML = html;
     }
-    // ownNoteHTML: the owner-check note. An answer that could not be checked,
-    // or one from a different machine, is a warning (the Host panel's warning
-    // box, as under "View full desktop"); anything else is a plain line in
-    // plainCls. "Try Done again." only where a Done button is shown.
+    // ownNoteHTML: a plain owner-check note ("Not saved as yours.",
+    // "Checking with this machine", Done's own results), in plainCls where it
+    // is drawn. A warning is not drawn here: it leads the panel (ownWarnHTML).
     function ownNoteHTML(doneShown, plainCls) {
-      if (!ownNote) return '';
-      const text = ownNote + (ownNoteKind === 'unchecked' && doneShown ? ' Try Done again.' : '');
-      const warn = ownNoteKind === 'unchecked' || ownNoteKind === 'otherMachine';
-      return '<div class="' + (warn ? 'windows-hint own-note' : plainCls) + '">' + escHTML(text) + '</div>';
+      if (!ownNote || ownNoteIsWarning()) return '';
+      return '<div class="' + plainCls + '">' + escHTML(ownNote) + '</div>';
     }
+    // ownWarnHTML: a warning about this machine (an answer that could not be
+    // checked, or one from a different machine), at the top of the Host panel
+    // in its warning box (as under "View full desktop"): what happened, then
+    // what to do. For an answer that could not be checked that is "Try Done
+    // again." where a Done button is shown, else "Reload the page to try
+    // again."; a different machine's note says it itself.
+    function ownWarnHTML(doneShown) {
+      if (!ownNote || !ownNoteIsWarning()) return '';
+      let text = ownNote;
+      if (ownNoteKind === 'unchecked') text += doneShown ? ' Try Done again.' : ' Reload the page to try again.';
+      return '<div class="windows-hint own-note own-warn">' + escHTML(text) + '</div>';
+    }
+    function ownNoteIsWarning() { return ownNoteKind === 'unchecked' || ownNoteKind === 'otherMachine'; }
     function fmtAgo(ts) {
       const s = Math.floor((Date.now() - ts) / 1000);
       if (s < 60) return s + 's ago';
@@ -4082,8 +4139,7 @@
     async function checkMachineIdentity(sid, machineB64) {
       const pinned = await getPinnedMachine(sid);
       if (pinned) {
-        if (pinned !== machineB64) throw ownerAnswerErr('otherMachine', 'this machine’s identity changed since first connect, so it is refused');
-        noteSessionHome(sid, machineB64);
+        if (pinned !== machineB64) throw ownerAnswerErr('otherMachine', 'this machine’s identity changed since first connect, so it is refused', machineB64);        noteSessionHome(sid, machineB64);
         return;
       }
       const owned = await loadOwnedMachines();
@@ -4103,7 +4159,7 @@
       const home = await findSessionHome(sid, keys);
       if (home) {
         const name = (owned[home] && owned[home].name) || 'one of your machines';
-        throw ownerAnswerErr('otherMachine', 'session ' + sid + ' is on ' + name + ', but a different machine answered, so it is not connecting');
+        throw ownerAnswerErr('otherMachine', 'session ' + sid + ' is on ' + name + ', but a different machine answered, so it is not connecting', machineB64);
       }
       const id = 'mach_' + machineB64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
       // Already connected (a check after Done, or the PIN got in first), or
@@ -4124,11 +4180,19 @@
     // or its form is wrong), "otherMachine" (a different machine answered than
     // the one this browser knows for the session), or "changed" (the
     // connection changed meanwhile). The message is what a failed connect says.
-    function ownerAnswerErr(kind, message) {
+    // machine, for "otherMachine", is the key that answered (ownerAnswerId).
+    function ownerAnswerErr(kind, message, machine) {
       const e = new Error(message);
       e.kind = kind;
+      if (machine) e.machine = machine;
       if (kind === 'declined') e.declined = true;
       return e;
+    }
+    // ownerAnswerId: which warning this is, for the Host dot's "seen"
+    // (setOwnNote): its kind and session, and for a different machine the key
+    // that answered, so another different machine is a new warning.
+    function ownerAnswerId(e) {
+      return ownerAnswerKind(e) + ':' + sessionId + (e && e.machine ? ':' + e.machine : '');
     }
     // declined: the person said no to trusting a machine's key. Marked, so a
     // session that is (or is about to be) connected by its PIN carries on.
@@ -4141,7 +4205,7 @@
     function ownerAnswerNote(e) {
       switch (e && e.kind) {
         case 'declined': return OWN_NOTE_DECLINED;
-        case 'otherMachine': return 'A different machine answered than the one this browser knows for this session, so nothing was saved.';
+        case 'otherMachine': return 'A different machine answered than the one this browser knows for this session, so nothing was saved. If you did not expect this, do not type anything private here until you have checked with whoever runs this machine.';
         case 'changed': return '';
       }
       return OWN_NOTE_UNCHECKED;
@@ -4152,7 +4216,8 @@
       return k === 'declined' || k === 'otherMachine' || k === 'changed' ? k : 'unchecked';
     }
     const OWN_NOTE_DECLINED = 'Not saved as yours.';
-    // " Try Done again." is added where a Done button is shown (ownNoteHTML).
+    // What to do is added where it is shown (ownNoteHTML): " Try Done again."
+    // where a Done button is, else " Reload the page to try again."
     const OWN_NOTE_UNCHECKED = 'This machine\'s answer could not be checked, so nothing was saved.';
     async function pinnedForAnySession(machineB64) {
       try {
@@ -4361,9 +4426,9 @@
         // Said in plain words, by why: a "no" is the person's choice, a bad
         // answer is not. A Done check shows it as its own result.
         const note = ownerAnswerNote(e);
-        if (att.answered) att.answered(note ? { ok: false, error: note, kind: ownerAnswerKind(e) } : { ok: false, quiet: true });
+        if (att.answered) att.answered(note ? { ok: false, error: note, kind: ownerAnswerKind(e), id: ownerAnswerId(e) } : { ok: false, quiet: true });
         else if (note && ws === sock && sessionId === sid) {
-          setOwnNote(note, ownerAnswerKind(e));
+          setOwnNote(note, ownerAnswerKind(e), ownerAnswerId(e));
           if (typeof renderHost === 'function') renderHost();
         }
       }
@@ -8327,7 +8392,7 @@
               // In plain words, by why: a "no" is the person's choice, a bad
               // answer or a different machine is not (ownerAnswerNote).
               const note = ownerAnswerNote(e);
-              if (note) { setOwnNote(note, ownerAnswerKind(e)); if (typeof renderHost === 'function') renderHost(); }
+              if (note) { setOwnNote(note, ownerAnswerKind(e), ownerAnswerId(e)); if (typeof renderHost === 'function') renderHost(); }
               if (!cryptoKey) {
                 // No key is coming from this answer: the PIN's handshake may
                 // go ahead (racePinHandshake waits while one is).
@@ -11425,6 +11490,8 @@
       // settles on "up to date" with nothing left over from the upgrade.
       if (!e.target.open && upgradeState && upgradeState.stage === 'done' && !upgradeState.error) upgradeState = null;
       if (e.target.open) {
+        // The note is seen now: the dot goes (the note stays).
+        if (ownNoteUnread) { markOwnNoteSeen(ownNoteId); ownNoteUnread = false; paintHostMark(); }
         // Start the wait clock the first time we open with no data yet.
         if (!lastHostInfo && !hostWaitSince) hostWaitSince = Date.now();
         renderHost();
@@ -11503,7 +11570,7 @@
           if (gen !== ownCheckGen || r.quiet) return;
           if (r.ok) { iOwnThisMachine = true; ownReenroll = false; ownRevealed = false; ownCopied = false; setOwnNote(''); }
           else {
-            if (r.error) setOwnNote(r.error, r.kind);
+            if (r.error) setOwnNote(r.error, r.kind, r.id);
             else setOwnNote(OWN_NOTE_UNCHECKED, 'unchecked');
             ownDoneQuietUntil = Date.now() + OWN_DONE_COOLDOWN_MS;
           }
