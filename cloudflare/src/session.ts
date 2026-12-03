@@ -95,10 +95,15 @@ type TunnelStream = {
 
 // PendingTunnelReq is one visitor request the agent has not finished
 // answering. acks: the agent keeps a window on its response (resp_acks).
+// tunnel: the tunnel socket it went out on, the only one that can answer it.
+// An agent that reconnects answers nothing it was asked before (its own
+// windows end with the old socket), so when that socket closes its requests
+// fail at once, whatever tunnel has connected since.
 type PendingTunnelReq = {
   resolve: (resp: TunnelReply) => void;
   timeout: ReturnType<typeof setTimeout>;
   acks: boolean;
+  tunnel: WebSocket;
   stream?: TunnelStream; // set once a multi-chunk (streamed) response begins
 };
 // Viewers one session takes at once — open or kept for a quick switch back:
@@ -393,7 +398,7 @@ export class SessionRoom {
             return;
           }
           if (parsed.type === "tunnel_resp") {
-            this.handleTunnelResp(parsed.data ?? "");
+            this.handleTunnelResp(ws, parsed.data ?? "");
             return;
           }
           if (parsed.type === "tunnel_ws_opened") {
@@ -479,27 +484,18 @@ export class SessionRoom {
         }));
       }
     } else if (attachment.role === "tunnel") {
+      // The requests that went out on this socket fail at once, so visitors
+      // get a clear signal rather than hanging until the stall timer: nothing
+      // else can answer them, even when the agent has already connected again
+      // (it reconnects within a second or two, often before this close is
+      // handled). A request already streaming (stream set) can't change its
+      // status any more (its Response headers are on the wire), so its body
+      // ends with an error; one still awaiting its head resolves to a 502.
+      // Requests sent on another socket are not touched.
+      this.failTunnelReqsOf(ws);
       // A tunnel socket that never authenticated, or one replaced by another
-      // that has, leaving changes nothing for the visitors.
+      // that has, leaving changes nothing more for the visitors.
       if (!attachment.authed || this.authedTunnel(ws)) return;
-      // Fail any in-flight tunnel requests so visitors get a clear signal
-      // rather than hanging until the per-request timeout. A request already
-      // streaming (stream set) can't change its status any more — its
-      // Response headers are on the wire — so end its body with an error;
-      // one still awaiting its head resolves to a 502.
-      for (const [reqID, entry] of [...this.pendingTunnelReqs]) {
-        clearTimeout(entry.timeout);
-        if (entry.stream) {
-          this.failTunnelStream(reqID, entry, "reminal: tunnel disconnected");
-        } else {
-          entry.resolve({
-            status: 502,
-            headers: { "Content-Type": "text/plain" },
-            body: new TextEncoder().encode("reminal: tunnel disconnected\n"),
-          });
-        }
-      }
-      this.pendingTunnelReqs.clear();
       // Release any visitor handshake still held for a subprotocol answer that
       // can no longer come, so it falls back immediately instead of sitting out
       // the full timeout on a tunnel that is already gone.
@@ -776,7 +772,7 @@ export class SessionRoom {
     await this.state.storage.put("tunnelMeta", meta);
   }
 
-  private handleTunnelResp(dataJSON: string) {
+  private handleTunnelResp(ws: WebSocket, dataJSON: string) {
     let resp: any = null;
     try {
       resp = JSON.parse(dataJSON);
@@ -786,7 +782,8 @@ export class SessionRoom {
     const reqID = resp?.req_id;
     if (!reqID) return;
     const entry = this.pendingTunnelReqs.get(reqID);
-    if (!entry) return;
+    // Only the socket the request went out on answers it.
+    if (!entry || entry.tunnel !== ws) return;
 
     const chunk = typeof resp.body === "string" ? base64ToBytes(resp.body) : new Uint8Array();
     const more = resp.more === true;
@@ -844,7 +841,7 @@ export class SessionRoom {
     // is on the wire yet, so the visitor gets a plain 503 and the agent stops.
     if (this.tunnelHeld() + chunk.byteLength > TUNNEL_ROOM_HELD_MAX) {
       this.pendingTunnelReqs.delete(reqID);
-      if (entry.acks) this.sendTunnelAck(reqID, { stop: true });
+      if (entry.acks) this.sendTunnelAck(entry, reqID, { stop: true });
       entry.resolve({
         status: 503,
         headers: { "Content-Type": "text/plain", "Retry-After": "5" },
@@ -872,7 +869,7 @@ export class SessionRoom {
         clearTimeout(entry.timeout);
         s.failed = true;
         this.pendingTunnelReqs.delete(reqID);
-        if (entry.acks) this.sendTunnelAck(reqID, { stop: true });
+        if (entry.acks) this.sendTunnelAck(entry, reqID, { stop: true });
         s.wake?.();
       },
     }, { highWaterMark: 0 });
@@ -908,7 +905,7 @@ export class SessionRoom {
     try { controller.enqueue(chunk); } catch { return; /* visitor cancelled the read */ }
     s.delivered += chunk.byteLength;
     s.held -= chunk.byteLength;
-    if (entry.acks) this.sendTunnelAck(reqID, { acked: s.delivered });
+    if (entry.acks) this.sendTunnelAck(entry, reqID, { acked: s.delivered });
     if (s.ended && !s.queue.length) {
       try { controller.close(); } catch { /* already closed/cancelled */ }
       this.pendingTunnelReqs.delete(reqID);
@@ -927,8 +924,27 @@ export class SessionRoom {
     s.held = 0;
     try { s.controller?.error(new Error(why)); } catch { /* already closed */ }
     this.pendingTunnelReqs.delete(reqID);
-    if (entry.acks) this.sendTunnelAck(reqID, { stop: true });
+    if (entry.acks) this.sendTunnelAck(entry, reqID, { stop: true });
     s.wake?.();
+  }
+
+  // failTunnelReqsOf fails every request that went out on tunnel (see
+  // PendingTunnelReq.tunnel).
+  private failTunnelReqsOf(tunnel: WebSocket) {
+    for (const [reqID, entry] of [...this.pendingTunnelReqs]) {
+      if (entry.tunnel !== tunnel) continue;
+      clearTimeout(entry.timeout);
+      if (entry.stream) {
+        this.failTunnelStream(reqID, entry, "reminal: tunnel disconnected");
+      } else {
+        this.pendingTunnelReqs.delete(reqID);
+        entry.resolve({
+          status: 502,
+          headers: { "Content-Type": "text/plain" },
+          body: new TextEncoder().encode("reminal: tunnel disconnected\n"),
+        });
+      }
+    }
   }
 
   // tunnelHeld is what this room's streamed responses hold, read by nobody
@@ -942,12 +958,12 @@ export class SessionRoom {
   }
 
   // sendTunnelAck tells the agent what the visitor has taken of reqID's
-  // response ({acked}), or that it has gone ({stop}).
-  private sendTunnelAck(reqID: string, what: { acked?: number; stop?: boolean }) {
-    const tunnel = this.authedTunnel();
-    if (!tunnel) return;
+  // response ({acked}), or that it has gone ({stop}), on the tunnel socket the
+  // request went out on: an agent connected since never asked for it.
+  private sendTunnelAck(entry: PendingTunnelReq, reqID: string, what: { acked?: number; stop?: boolean }) {
+    if (entry.tunnel.readyState !== WebSocket.OPEN) return;
     try {
-      tunnel.send(JSON.stringify({ type: "tunnel_resp_ack", data: JSON.stringify({ req_id: reqID, ...what }) }));
+      entry.tunnel.send(JSON.stringify({ type: "tunnel_resp_ack", data: JSON.stringify({ req_id: reqID, ...what }) }));
     } catch { /* the tunnel closed: its close handler ends the request */ }
   }
 
@@ -1273,7 +1289,7 @@ export class SessionRoom {
           body: new TextEncoder().encode("reminal: upstream timeout\n"),
         });
       }, TUNNEL_REQ_TIMEOUT_MS);
-      this.pendingTunnelReqs.set(reqID, { resolve, timeout, acks: !!meta.respAcks });
+      this.pendingTunnelReqs.set(reqID, { resolve, timeout, acks: !!meta.respAcks, tunnel });
     });
 
     // A big upload can't ride one WS message (the DO caps a message near 1 MiB).

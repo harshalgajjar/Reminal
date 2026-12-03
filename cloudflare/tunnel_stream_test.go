@@ -39,8 +39,8 @@ const out = [];
 const CH = 700 * 1024;
 const bytes = (n, k) => { const b = new Uint8Array(n); for (let i = 0; i < n; i++) b[i] = (i * 7 + k) & 255; return b; };
 const b64 = (u) => Buffer.from(u).toString("base64");
-const pend = (id, acks) => new Promise((resolve) => room.pendingTunnelReqs.set(id, { resolve, timeout: setTimeout(() => {}, 0), acks }));
-const resp = (o) => room.handleTunnelResp(JSON.stringify(o));
+const pend = (id, acks) => new Promise((resolve) => room.pendingTunnelReqs.set(id, { resolve, timeout: setTimeout(() => {}, 0), acks, tunnel }));
+const resp = (o) => room.handleTunnelResp(tunnel, JSON.stringify(o));
 const acksFor = (id) => sent.filter((m) => m.type === "tunnel_resp_ack").map((m) => JSON.parse(m.data)).filter((a) => a.req_id === id);
 const readAll = async (body) => { const r = body.getReader(); const parts = []; let n = 0;
   for (;;) { const { done, value } = await r.read(); if (done) break; parts.push(value); n += value.byteLength; await new Promise((s) => setTimeout(s, 0)); }
