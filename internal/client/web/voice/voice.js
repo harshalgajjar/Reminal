@@ -18,7 +18,7 @@
 // uses run in the page; every file comes from /voice-assets/, checked first.
 import { ORT_PAGE_SCRIPT, VAD, VAD_SCRIPT, pageRuntime } from './assets.js';
 import { guardFetch, guardWorklets, loadScript, describe, refusal, whenRefused, fetchedBytes, allStored, dropSuperseded } from './integrity.js';
-import { keptKey, isKept, noteKept, keepForGood } from './stored.js';
+import { keptKey, isKept, noteKept, keepForGood, storedAnswer, allSaidStored, startsStored } from './stored.js';
 import { T } from './tuning.js';
 import { Speakable } from './speakable.js';
 import { Speaker } from './speaker.js';
@@ -101,17 +101,17 @@ function progress(who, p) {
 
 // A worker that answers 'ready' once loaded; its other messages go to onMsg.
 // stored: whether every file it fetched has its copy stored, which it says
-// a little later (integrity.js: storedMessage), or never if it is ended first.
+// a little later (stored.js: storedAnswer).
 function loadWorker(file, load, onMsg) {
   return new Promise((resolve, reject) => {
     const w = new Worker(file, { type: 'module' });
-    let ready = false, tellStored;
-    const stored = new Promise((r) => { tellStored = r; });
+    let ready = false;
+    const kept = storedAnswer(T.storedAnswerMs);
     w.onerror = (e) => reject(new Error(file + ' failed: ' + (e.message || 'error')));
     w.onmessage = ({ data: m }) => {
       if (m.type === 'progress') progress(file, m);
-      else if (m.type === 'ready') { ready = true; resolve({ w, m, stored }); }
-      else if (m.type === 'stored') tellStored(m.ok !== false);
+      else if (m.type === 'ready') { ready = true; kept.expect(); resolve({ w, m, stored: kept.answer }); }
+      else if (m.type === 'stored') kept.tell(m.ok);
       else if (m.type === 'error' && !ready) reject(new Error(m.message));
       else onMsg(m);
     };
@@ -124,15 +124,18 @@ function loadWorker(file, load, onMsg) {
 // (every answer starts late): Auto uses the device's voice then.
 async function loadModels(s) {
   let natural = panel.naturalVoiceChosen();
-  const stored = []; // from each worker kept: whether every file it fetched has its copy stored
+  // From each worker, whether every file it fetched has its copy stored: ran,
+  // the workers this start runs with; all, those and a natural voice dropped as too slow.
+  const stored = { ran: [], all: [] };
   const notes = [];
   const hearing = loadWorker('stt-worker.js', { model: s.stt, gpu: s.gpu }, (m) => talk.onWords(m)).then(({ w, m, stored: kept }) => {
-    stt = w; stored.push(kept); notes.push(`hearing ${m.device} (${(m.ms / 1000).toFixed(1)} s)`);
+    stt = w; stored.ran.push(kept); stored.all.push(kept); notes.push(`hearing ${m.device} (${(m.ms / 1000).toFixed(1)} s)`);
   });
   const voice = !natural ? Promise.resolve(notes.push('voice built-in')) : loadWorker('tts-worker.js', { v: s.who }, (m) => speaker.onWorker(m)).then(({ w, m, stored: kept }) => {
     let note = `Kokoro ${m.device}${m.device === 'wasm' ? (m.isolated ? ' multi-thread' : ' one thread') : ''}, ${m.speed.toFixed(1)}x real time (${(m.ms / 1000).toFixed(1)} s)`;
-    if (!naturalKept(s.voice, m.speed)) { note += ': too slow here, so the built-in voice is used'; natural = false; w.terminate(); }
-    else { tts = w; stored.push(kept); if (!keepsUp(m.speed)) note += ' (slow here: the built-in voice will feel quicker)'; }
+    // Dropped as too slow, but it fetched its files: it is ended once it has said whether they were stored.
+    if (!naturalKept(s.voice, m.speed)) { note += ': too slow here, so the built-in voice is used'; natural = false; stored.all.push(kept); kept.then(() => w.terminate()); }
+    else { tts = w; stored.ran.push(kept); stored.all.push(kept); if (!keepsUp(m.speed)) note += ' (slow here: the built-in voice will feel quicker)'; }
     notes.push(note);
     return m.speed;
   });
@@ -141,7 +144,7 @@ async function loadModels(s) {
   notes.push(`turn model ${Math.round(turnModel.ms)} ms${turnModel.slow ? ' (slow here: pauses end turns)' : ''}`);
   panel.timeModels(notes.join(', '));
   panel.loadingNote('');
-  return { natural, speed: natural ? speed : 0, turnModel, stored: Promise.all(stored).then((all) => all.every(Boolean)) };
+  return { natural, speed: natural ? speed : 0, turnModel, stored: { ran: allSaidStored(stored.ran), all: allSaidStored(stored.all) } };
 }
 
 // ---------- start / stop ----------
@@ -209,12 +212,15 @@ function refusedWhileOn() {
 
 // A start that worked, and whose every file has its checked copy stored
 // (here and in the workers), is remembered: the same start again downloads
-// nothing, and the panel says so. A device that could not store them (out
-// of space) is not told they are there. Then the browser is asked to keep
-// the storage, and copies of files that have since changed are removed.
+// nothing, and the panel says so (stored.js: startsStored says which). A
+// device that could not store them (out of space) is not told they are
+// there. Then the browser is asked to keep the storage, and copies of files
+// that have since changed are removed.
 async function remember(s, wanted, natural, stored) {
-  if (!(await stored) || !(await allStored())) { log('not all voice files could be stored on this device'); return; }
-  noteKept(localStorage, wanted); noteKept(localStorage, keptKey(s, natural));
+  const here = await allStored();
+  const keys = startsStored({ ran: keptKey(s, natural), chosen: wanted, ranStored: here && await stored.ran, allStored: here && await stored.all });
+  if (!keys.length) { log('not all voice files could be stored on this device'); return; }
+  keys.forEach((k) => noteKept(localStorage, k));
   keepForGood(localStorage);
   const dropped = await dropSuperseded();
   if (dropped) log('removed', dropped, 'older voice files');

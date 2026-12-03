@@ -5525,6 +5525,14 @@
       const list = (resp.sessions || []);
       noteAttnList(list, attnAt); // feed the store before painting, so the chips read fresh values
       renderMachineSessions(box, list, b64);
+      // The machine's own reminal service is installed but not running: a
+      // session there answers for it now, and the machine shows offline once
+      // none is open (service_down, in its end-to-end encrypted reply).
+      let svcDown = box.querySelector('.machine-svc-down');
+      if (resp.service_down) {
+        if (!svcDown) { svcDown = document.createElement('div'); svcDown.className = 'machine-sub machine-svc-down'; sessions.after(svcDown); }
+        svcDown.textContent = "This machine's reminal service isn't running";
+      } else if (svcDown) svcDown.remove();
       // Colour the (online) machine dot by what its sessions need — anything
       // awaiting you wins, else anything working, else stay green (idle / all
       // done, which also just means "online"). Offline/checking set above.
@@ -8627,15 +8635,20 @@
               // What this handshake sent and nothing came back after: perhaps
               // never typed, and the process it went to may be gone with its
               // count, so not sent again: kept as undelivered (liveLost).
-              liveLost(sealState, true);
+              // Stage 2, a machine whose process tag this page knows: agent_online
+              // may be the same process back on the relay (a laptop waking), so
+              // nothing is taken as undelivered yet: the next offer's tag says
+              // (termProcWaitStart).
+              const waitTag = msg.type === 'agent_online' && termProcWaitStart();
+              liveLost(sealState, !waitTag);
               cryptoKey = null;
               sealState = null;
               // The agent away: the resume sent with the handshake went with it.
               if (msg.type === 'agent_online') { kexAttempts.clear(); ownerAttempts.clear(); kexExID = ''; ownerCheckingSock = null; earlyResume = null; }
-              // Stage 2: agent_online is a new process (what it takes is learned
+              // Stage 2: agent_online may be a new process (what it takes is learned
               // again from its offer); this page's own reconnect to a machine that
               // links keeps the peer and its open term channel (termKeepPeer).
-              if (msg.type === 'agent_online') { termProcGone(); termCapsForget(); }
+              if (msg.type === 'agent_online') { if (!waitTag) termProcGone(); termCapsForget(); }
               if (!termKeepPeer()) retryWebRTC('agent reattach', 0); // renegotiate P2P with the (possibly new) agent
               // Only when the kex_init auth_ok already sent cannot serve.
               // "connected" is the relay stating the agent was there as we
@@ -9401,6 +9414,7 @@
     let heldInput = []; // [{ n, data }], n ascending
     let heldBytes = 0;
     let heldSince = 0;
+    let termProcWait = null; // { sid, epoch, at, timer }: termProcWaitStart (here: updateHeldChip reads it)
     let heldOverflow = false;
     let heldLateTimer = 0;
     let inputSerial = 0;
@@ -9510,7 +9524,7 @@
       const k = heldCount();
       const ns = sentNotShown();
       // Keys held while a session wakes wait as long as the wake does (wakeGate).
-      const late = k && !wakeGate && Date.now() - heldSince > INPUT_HOLD_MS;
+      const late = k && !wakeGate && !termProcWaiting() && Date.now() - heldSince > INPUT_HOLD_MS; // not while it waits for the tag (termProcWaitEnd)
       // Anything dropped is said, even with nothing else held: a paste too
       // large to hold, on an empty queue, went with no word at all.
       // Pieces a lost socket may have taken, that could not be sent again
@@ -9602,6 +9616,7 @@
         // made the page live (liveOrphansFlush queues them ahead on the socket).
         if (liveOrphans.some((g) => g.state === 'pending' && g.sid === sessionId)) liveOrphansFlush();
         if (termLinkHold(data, n)) return; // stage 2: the new stream's link unanswered: kept in order, sent once it is
+        if (termProcWaiting()) { holdInput(data, n); return; } // stage 2: same process or not, unknown yet: behind the lost socket's pieces (termProcWaitEnd)
         const bytes = new TextEncoder().encode(data);
         let binary = '';
         bytes.forEach(b => binary += String.fromCharCode(b));
@@ -13136,6 +13151,7 @@
       if (!sock || !sock.sendAs || !sealState) return;
       for (const g of liveOrphans) {
         if (g.state !== 'pending' || g.st === sealState || g.sid !== sessionId) continue;
+        if (termProcWaiting()) continue; // stage 2: which process is there is not known yet (termProcWaitEnd flushes)
         // What goes again: the pieces from a little before the last thing
         // came back on the old socket (st.inAt, less LIVE_RESEND_MARGIN_MS) on.
         // Those before are taken as arrived. Never a run that begins at the
@@ -13249,6 +13265,8 @@
       termCaps = { sid: sessionId, link: !!payload.termLink, acks: !!(payload.termAck || payload.termLink), epoch: epoch || (termCaps.sid === sessionId ? termCaps.epoch : '') };
       if (sealState && !sealState.termEpoch) sealState.termEpoch = termCaps.epoch;
       termAskAcks(sealState);
+      // Waiting since agent_online: this tag says whether it was the same process.
+      if (termProcWaiting()) termProcWaitEnd(!!epoch && epoch === termProcWait.epoch);
     }
     function termCapsForget() { termCaps = { sid: '', link: false, acks: false, epoch: '' }; termLastSt = null; termLastSid = ''; }
     // A message's e against the process this page knows: false (ignored) when
@@ -13288,6 +13306,7 @@
     function onTermAck(s, n, e) {
       s = Number(s); n = Number(n);
       if (!s || !(n >= 0)) return;
+      termProcTag(e);
       if (!termEpochOK(e)) {
         // Another process: what this page holds is the old one's (A6).
         if (termCaps.sid === sessionId && termCaps.epoch) { termProcGone(); termCapsForget(); }
@@ -13373,6 +13392,7 @@
       let o;
       try { o = JSON.parse(new TextDecoder().decode(await decrypt(cryptoKey, msg.data))); } catch (_) { return; }
       const st = sealState;
+      termProcTag(o && o.e);
       if (!o || !st || !st.linkPending || st.linkPending.draining || Number(o.stream) !== st.stream || !termEpochOK(o.e)) return;
       if (o.ok === true && Number(o.from) === st.linkPending.prev.stream) termLinkOk(st); else termLinkFail(st);
     }
@@ -13486,6 +13506,51 @@
         g.state = g.unconf.length ? 'undelivered' : 'resent';
       }
       if (termLastSt) termLastSt.termOld = true;
+      typedLedgerChanged();
+    }
+    // agent_online from a machine whose process tag this page knows: the same
+    // process back on the relay (a laptop waking, its socket lost and made
+    // again) or another one. Told by the next offer's tag (termCapsSeen), not
+    // assumed: until then a lost socket's pieces stay pending (liveOrphansFlush
+    // leaves them) and what is typed is held behind them (deliverInput), so
+    // nothing new overtakes them. The same tag: they go again, then what was
+    // held. Another tag, or no offer within TERM_PROC_WAIT_MS: a new process
+    // (termProcGone), as before. A page that never learned a tag waits for none.
+    const TERM_PROC_WAIT_MS = 15000;
+    function termProcWaiting() { return !!(termProcWait && termProcWait.sid === sessionId); }
+    function termProcWaitStart() {
+      if (termProcWaiting()) return true; // another agent_online meanwhile: still the first tag that tells
+      if (!(termCaps.sid === sessionId && termCaps.epoch)) return false;
+      if (termProcWait) clearTimeout(termProcWait.timer);
+      termProcWait = { sid: sessionId, epoch: termCaps.epoch, at: Date.now(), timer: setTimeout(() => termProcWaitEnd(false), TERM_PROC_WAIT_MS) };
+      return true;
+    }
+    // A tag on an ack or a link answer while waiting may only say that another
+    // process is there: it ends the wait as a new process before anything is
+    // matched (a restarted machine numbers its streams from 1 again, so its
+    // acks could meet the old count's numbers). The same tag says nothing:
+    // neither path can show it is fresh. The direct channel is the peer of the
+    // process that was there, and an ack it sent before going can land after
+    // agent_online; and the relay's messages are opened without waiting on one
+    // another, so an old process's ack sent before agent_online can be read
+    // after it. Only the next offer says "the same" (termCapsSeen): it answers
+    // the peer this page asked for after agent_online (retryWebRTC, a new peer
+    // id), so it comes from the process on the relay now.
+    function termProcTag(e) {
+      if (!termProcWaiting() || typeof e !== 'string' || !e || e === termProcWait.epoch) return;
+      termProcWaitEnd(false);
+    }
+    function termProcWaitEnd(same) {
+      const w = termProcWait;
+      if (!w) return;
+      clearTimeout(w.timer);
+      termProcWait = null;
+      if (w.sid !== sessionId) return;
+      // The wait does not age what is held: keys held before it (typed while
+      // the machine was away) are not made "too late to send" by it alone.
+      if (heldInput.length && heldSince) heldSince += Date.now() - Math.max(w.at, heldSince);
+      if (!same) termProcGone();
+      flushHeldInput(); // the lost socket's pieces first (liveOrphansFlush), then what was held
       typedLedgerChanged();
     }
     // A7: a machine that said it acks, and stopped acking this count. Never on
