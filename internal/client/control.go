@@ -103,22 +103,17 @@ func (a *Agent) listenControl() (cleanup func()) {
 	if err != nil {
 		return func() {}
 	}
-	if err := ensurePrivateDir(filepath.Dir(path)); err != nil {
-		return func() {}
-	}
-	// Remove any stale socket from a crashed previous agent with our PID
-	// (rare — PIDs recycle).
-	_ = os.Remove(path)
-	ln, err := net.Listen("unix", path)
+	// This user's alone (listenPrivate): a stale socket from a crashed
+	// previous agent with our pid (rare, pids recycle) is replaced. Root is
+	// taken too: `sudo reminal owners revoke` restarts sessions through this
+	// socket ("rekey").
+	ln, err := listenPrivate(path, true)
 	if err != nil {
-		return func() {}
-	}
-	if err := makeSocketPrivate(path); err != nil {
 		// Not served wider than this user: `reminal` commands can't reach
 		// this session until it restarts, and it says so.
-		_ = ln.Close()
-		_ = os.Remove(path)
-		a.notify("  reminal: this session's control socket could not be made private (%v), so commands can't reach it\n", err)
+		if errors.Is(err, errNotPrivate) {
+			a.notify("  reminal: this session's control socket could not be made private (%v), so commands can't reach it\n", err)
+		}
 		return func() {}
 	}
 
@@ -139,20 +134,13 @@ func (a *Agent) listenControl() (cleanup func()) {
 				time.Sleep(50 * time.Millisecond)
 				continue
 			}
-			// Only this user (or root, on Linux and macOS) may drive a session: the socket's file
-			// mode and folder are not relied on alone (peerIsThisUser).
-			if !peerIsThisUser(conn) {
-				_ = conn.Close()
-				continue
-			}
 			go a.handleControlConn(conn)
 		}
 	}()
 
 	return func() {
 		stopOnce.Do(func() { close(stop) })
-		_ = ln.Close()
-		_ = os.Remove(path)
+		_ = ln.Close() // and its name, if still its own
 	}
 }
 

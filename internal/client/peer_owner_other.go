@@ -7,9 +7,9 @@ package client
 
 import "net"
 
-// peerIsThisUser: the peer is not read on this platform, so nothing is
-// taken on the control and notes sockets here.
-func peerIsThisUser(net.Conn) bool { return false }
+// peerAllowed: the peer is not read on this platform, so nothing is taken on
+// a local socket here.
+func peerAllowed(net.Conn, bool) bool { return false }
 
-// peerChecked says whether peerIsThisUser asks who the peer is here.
+// peerChecked says whether peerAllowed asks who the peer is here.
 const peerChecked = true

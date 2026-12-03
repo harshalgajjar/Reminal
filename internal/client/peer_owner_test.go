@@ -33,7 +33,7 @@ func TestThePeerCheckTakesOnlyThisUser(t *testing.T) {
 			return
 		}
 		defer c.Close()
-		got <- peerIsThisUser(c)
+		got <- peerAllowed(c, false)
 	}()
 	c, err := net.Dial("unix", sock)
 	if err != nil {
@@ -49,7 +49,7 @@ func TestThePeerCheckTakesOnlyThisUser(t *testing.T) {
 	a, b := net.Pipe()
 	defer a.Close()
 	defer b.Close()
-	if peerIsThisUser(a) {
+	if peerAllowed(a, true) {
 		t.Error("a connection with no peer to name was taken")
 	}
 }

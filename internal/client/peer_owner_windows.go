@@ -5,9 +5,9 @@ package client
 
 import "net"
 
-// peerIsThisUser: not checked on Windows yet. There the sockets are guarded
+// peerAllowed: not checked on Windows yet. There the sockets are guarded
 // by the access control of the folder they are in (the user's profile).
-func peerIsThisUser(net.Conn) bool { return true }
+func peerAllowed(net.Conn, bool) bool { return true }
 
-// peerChecked says whether peerIsThisUser asks who the peer is here.
+// peerChecked says whether peerAllowed asks who the peer is here.
 const peerChecked = false

@@ -10,11 +10,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// peerIsThisUser reports whether the process at the other end of a local
-// socket runs as this process's user, or as root (LOCAL_PEERCRED, what
-// getpeereid reads). The control and notes sockets take nothing from anyone
-// else, whatever their file modes.
-func peerIsThisUser(c net.Conn) bool {
+// peerAllowed reports whether the process at the other end of a local socket
+// runs as this process's user, or as root where allowRoot (LOCAL_PEERCRED,
+// what getpeereid reads). Every local socket (listenPrivate) takes nothing
+// from anyone else, whatever its file mode.
+func peerAllowed(c net.Conn, allowRoot bool) bool {
 	uc, ok := c.(*net.UnixConn)
 	if !ok {
 		return false
@@ -28,8 +28,8 @@ func peerIsThisUser(c net.Conn) bool {
 	if err := raw.Control(func(fd uintptr) { cred, serr = unix.GetsockoptXucred(int(fd), unix.SOL_LOCAL, unix.LOCAL_PEERCRED) }); err != nil || serr != nil || cred == nil {
 		return false
 	}
-	return cred.Uid == uint32(os.Geteuid()) || cred.Uid == 0
+	return cred.Uid == uint32(os.Geteuid()) || (allowRoot && cred.Uid == 0)
 }
 
-// peerChecked says whether peerIsThisUser asks who the peer is here.
+// peerChecked says whether peerAllowed asks who the peer is here.
 const peerChecked = true

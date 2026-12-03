@@ -31,6 +31,7 @@ package client
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -354,25 +355,20 @@ func serveNotesOn(d *notesDaemon, stop <-chan struct{}) {
 	if err != nil {
 		return
 	}
-	if err := ensurePrivateDir(filepath.Dir(sock)); err != nil {
-		return
-	}
-	_ = os.Remove(sock) // clear a stale socket left by a crash
-	ln, err := net.Listen("unix", sock)
+	// This user's alone (listenPrivate), replacing a stale socket left by a
+	// crash. Not root: every client of the notes is the person's own
+	// (sessions, `reminal mcp`, the CLI).
+	ln, err := listenPrivate(sock, false)
 	if err != nil {
-		return
-	}
-	if err := makeSocketPrivate(sock); err != nil {
-		// Not served wider than this user. Said in the daemon's log.
-		_ = ln.Close()
-		_ = os.Remove(sock)
-		fmt.Fprintf(os.Stderr, "reminal daemon: the notes socket could not be made private (%v), so it is not served\n", err)
+		if errors.Is(err, errNotPrivate) {
+			// Not served wider than this user. Said in the daemon's log.
+			fmt.Fprintf(os.Stderr, "reminal daemon: the notes socket could not be made private (%v), so it is not served\n", err)
+		}
 		return
 	}
 	go func() {
 		<-stop
-		_ = ln.Close()
-		_ = os.Remove(sock)
+		_ = ln.Close() // and its name, if still its own
 		d.shutdown()
 	}()
 	for {
@@ -387,12 +383,6 @@ func serveNotesOn(d *notesDaemon, stop <-chan struct{}) {
 			// the service — notes would then fail for every agent until the daemon
 			// restarts. Back off briefly and keep accepting, as serveMirror does.
 			time.Sleep(50 * time.Millisecond)
-			continue
-		}
-		// Only this user (or root, on Linux and macOS) is answered: the socket's file mode and
-		// folder are not relied on alone (peerIsThisUser).
-		if !peerIsThisUser(conn) {
-			_ = conn.Close()
 			continue
 		}
 		go d.handleConn(conn)
