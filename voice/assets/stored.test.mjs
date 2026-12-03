@@ -85,3 +85,34 @@ test('starts remembered under an earlier release\'s files are dropped when one i
   stored.noteKept(store, stored.keptKey(s, true, after));
   assert.deepEqual(JSON.parse(store.getItem('reminal.voice.stored')), [stored.keptKey(s, false, after), stored.keptKey(s, true, after)]);
 });
+
+test('a worker\'s answer about its files: yes or no as it says, and no when it never says', async () => {
+  const yes = stored.storedAnswer(1000); yes.expect(); yes.tell(true);
+  const no = stored.storedAnswer(1000); no.expect(); no.tell(false);
+  const silent = stored.storedAnswer(20); silent.expect(); // ended before it answered
+  assert.equal(await yes.answer, true);
+  assert.equal(await no.answer, false);
+  assert.equal(await silent.answer, false);
+  // An answer that came is not changed by the wait running out afterwards.
+  const early = stored.storedAnswer(10); early.expect(); early.tell(true);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(await early.answer, true);
+});
+
+test('a start counts as stored only when every worker that fetched files said so', async () => {
+  const t = Promise.resolve(true), f = Promise.resolve(false);
+  assert.equal(await stored.allSaidStored([t, t]), true);
+  assert.equal(await stored.allSaidStored([t, f]), false, 'a natural voice dropped as too slow still counts');
+  assert.equal(await stored.allSaidStored([]), true);
+});
+
+test('which starts are remembered: the one that ran on its own files, the one chosen only when a dropped natural voice was stored too', () => {
+  const own = 'd|tiny|cpu|own', natural = 'd|tiny|cpu|natural';
+  // Auto on a computer whose natural voice was dropped as too slow.
+  assert.deepEqual(stored.startsStored({ ran: own, chosen: natural, ranStored: true, allStored: true }), [own, natural]);
+  assert.deepEqual(stored.startsStored({ ran: own, chosen: natural, ranStored: true, allStored: false }), [own], 'hearing yes, natural no or silent: the start that works is kept');
+  assert.deepEqual(stored.startsStored({ ran: own, chosen: natural, ranStored: false, allStored: false }), []);
+  // The start ran as chosen.
+  assert.deepEqual(stored.startsStored({ ran: natural, chosen: natural, ranStored: true, allStored: true }), [natural]);
+  assert.deepEqual(stored.startsStored({ ran: own, chosen: own, ranStored: false, allStored: false }), []);
+});

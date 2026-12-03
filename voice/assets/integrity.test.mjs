@@ -287,10 +287,12 @@ test('a file whose copy could not be stored is not counted as stored, and is onc
   await quiet();
   assert.equal(stored.size, 0);
   assert.equal(await integrity.allStored(), false);
+  assert.deepEqual(await integrity.storedMessage(), { type: 'stored', ok: false }, 'what a worker tells the page');
   full = false;
   await (await fetch(`${base}/voice-assets/${FILE}`)).arrayBuffer();
   await quiet();
   assert.equal(await integrity.allStored(), true);
+  assert.deepEqual(await integrity.storedMessage(), { type: 'stored', ok: true });
 });
 
 test('copies under a hash no longer expected, and of files no longer used, are removed; the current copy stays', async () => {
