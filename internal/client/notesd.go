@@ -354,7 +354,7 @@ func serveNotesOn(d *notesDaemon, stop <-chan struct{}) {
 	if err != nil {
 		return
 	}
-	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
+	if err := ensurePrivateDir(filepath.Dir(sock)); err != nil {
 		return
 	}
 	_ = os.Remove(sock) // clear a stale socket left by a crash

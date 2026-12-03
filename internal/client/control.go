@@ -103,7 +103,7 @@ func (a *Agent) listenControl() (cleanup func()) {
 	if err != nil {
 		return func() {}
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if err := ensurePrivateDir(filepath.Dir(path)); err != nil {
 		return func() {}
 	}
 	// Remove any stale socket from a crashed previous agent with our PID
