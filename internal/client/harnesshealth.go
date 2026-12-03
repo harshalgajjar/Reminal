@@ -262,9 +262,6 @@ var harnessLoginScreens = map[string][]loginRow{
 		`sessionexpiredandcouldnotberefreshed\.run.?amplogin.?toauthenticate`,
 		`accesstokenexpired\.run.?amplogin.?torefresh`,
 		`invalidormissingapikey\.run.?amplogin.?toauthenticate`,
-		// Amp signs in to Google (AI Ultra) to run Gemini on that plan; when
-		// that sign-in expires it says so, with a sign-in flow behind it.
-		`yourgoogleaiultraplansign-?inexpired`,
 	), loginBottom(
 		`yoursessionhasexpired\.youneedtologinagain`,
 	),

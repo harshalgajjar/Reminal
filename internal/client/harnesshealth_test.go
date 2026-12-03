@@ -154,10 +154,8 @@ func TestHarnessSignInScreensAreLoggedOut(t *testing.T) {
 		"pi, turned away": " Error: No API key found for the selected      \n model.                                        \n" +
 			" Use /login to log into a provider via OAuth   \n or API key. See:                              \n" +
 			"───────────────────────────────────────────────\n\n───────────────────────────────────────────────\n/work",
-		"amp": "No API key found. Starting login flow...\nWould you like to log in to Amp? [(y)es, (n)o]: ",
-		// Amp's Google AI Ultra (Gemini) sign-in expired.
-		"amp, google ultra": "Your Google AI Ultra plan sign-in expired\n",
-		"codex":             "  Sign in with ChatGPT to use Codex as part of your paid plan\n  › 1. Sign in with ChatGPT\n    2. Provide your own API key",
+		"amp":   "No API key found. Starting login flow...\nWould you like to log in to Amp? [(y)es, (n)o]: ",
+		"codex": "  Sign in with ChatGPT to use Codex as part of your paid plan\n  › 1. Sign in with ChatGPT\n    2. Provide your own API key",
 		"qwen": "  │ Alibaba ModelStudio · Access Method                                      │\n" +
 			"  │                                                                          │\n" +
 			"  │ › Coding Plan                                                            │\n" +
