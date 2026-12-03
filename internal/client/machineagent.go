@@ -424,6 +424,7 @@ func (a *Agent) handleDirQuery(conn *websocket.Conn, data string) {
 	}
 	resp := LocalDirectory()
 	resp.Caps = machineCaps()
+	resp.ServiceDown = !a.daemonHost && ServiceNotRunning()
 	if resp.Stats != nil {
 		resp.Stats.Version, resp.Stats.Update = a.version, updater.Available(a.version)
 		resp.Stats.UpdatedBy = updater.UpdatedBy()

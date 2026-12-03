@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"reminal/internal/proc"
@@ -59,35 +60,45 @@ func runDirectoryHost(stop <-chan struct{}, isDaemon bool, version string) {
 		if stopped(stop) {
 			return
 		}
-		if !isDaemon && DaemonServiceInstalled() {
+		// A daemon runs here: it serves the machine, or is about to
+		// (re-exec'd in place, the same pid). A session never takes the
+		// channel from under it.
+		if !isDaemon && daemonRunning() {
+			if sleepOrNudge(stop, dirHostLockPoll) {
+				return
+			}
+			continue
+		}
+		// The service is installed but its daemon is not running. Windows
+		// starts it again from here (no service manager restarts it there).
+		// Then, if it is still down a moment later (not just restarting), this
+		// session serves the machine meanwhile, so its owners don't see it
+		// offline while a session is open here; it hands the channel back as
+		// soon as the daemon runs (serveDirectoryLocked).
+		if !isDaemon && serviceInstalledHere() {
 			if !daemonAlive() {
 				if exe, err := os.Executable(); err == nil {
 					respawnDaemonAfterUpgrade(exe)
 				}
 			}
-			if sleepOrStop(stop, dirHostOwnerRecheck) {
+			if sleepOrNudge(stop, dirHostLockPoll) {
 				return
 			}
-			continue
-		}
-		// A daemon runs here, no service manager behind it: it serves the
-		// machine, or is about to (re-exec'd in place, the same pid). A
-		// session never takes the channel from under it.
-		if !isDaemon && daemonRunning() {
-			if sleepOrStop(stop, dirHostLockPoll) {
-				return
+			if daemonRunning() {
+				continue
 			}
-			continue
 		}
 		if of, err := loadOwners(); noOwners(of, err) {
-			if sleepOrStop(stop, dirHostOwnerRecheck) {
+			// Woken at once by `reminal add owner` (TellDirectoryHosts); the
+			// timed recheck is only the fallback.
+			if sleepOrNudge(stop, dirHostOwnerRecheck) {
 				return
 			}
 			continue
 		}
 		lock, ok := tryLockDirHost()
 		if !ok {
-			if sleepOrStop(stop, dirHostLockPoll) {
+			if sleepOrNudge(stop, dirHostLockPoll) {
 				return
 			}
 			continue
@@ -130,12 +141,16 @@ func serveDirectoryLocked(stop <-chan struct{}, isDaemon bool, version string) {
 	}()
 	defer func() { close(inner); <-done }()
 	for {
-		if sleepOrStop(stop, dirHostOwnerRecheck) {
+		// Woken at once when the daemon starts (it nudges every session) or
+		// owners are added; the timed recheck is only the fallback.
+		if sleepOrNudge(stop, dirHostOwnerRecheck) {
 			return
 		}
-		// A daemon here now (installed, or started by hand since): it serves
-		// the machine, this session no longer.
-		if !isDaemon && (DaemonServiceInstalled() || daemonRunning()) {
+		// A daemon runs here now (started, or back after being down): it
+		// serves the machine, this session no longer. An installed service
+		// whose daemon is down does not count: this session keeps the machine
+		// listed meanwhile.
+		if !isDaemon && daemonRunning() {
 			return
 		}
 		of, err := loadOwners()
@@ -547,5 +562,113 @@ func sleepOrStop(stop <-chan struct{}, d time.Duration) bool {
 		return true
 	case <-t.C:
 		return false
+	}
+}
+
+// serviceInstalledHere is DaemonServiceInstalled, unless a test has said what
+// it is (serviceInstalledFor: atomic, as a host a test stopped may still be
+// answering a query).
+func serviceInstalledHere() bool {
+	if f := serviceInstalledFor.Load(); f != nil {
+		return (*f)()
+	}
+	return DaemonServiceInstalled()
+}
+
+var serviceInstalledFor atomic.Pointer[func() bool]
+
+// dirHostNudge wakes this process's directory host at once, from any of its
+// waits: owners were added on this machine (`reminal add owner` says so), or
+// the daemon has started and takes the channel over. The timed rechecks stay
+// as they are, as the fallback for a change nobody announced.
+var dirHostNudge = make(chan struct{}, 1)
+
+// NudgeDirectoryHost wakes this process's directory host (control verb
+// "dirhost" in a session, {"cmd":"dirhost"} on the daemon's notes socket).
+func NudgeDirectoryHost() {
+	select {
+	case dirHostNudge <- struct{}{}:
+	default: // one is pending already: it covers this one too
+	}
+}
+
+// sleepOrNudge waits d, or less if this process's directory host is nudged;
+// true when stop closed.
+func sleepOrNudge(stop <-chan struct{}, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-stop:
+		return true
+	case <-dirHostNudge:
+		return false
+	case <-t.C:
+		return false
+	}
+}
+
+// TellDirectoryHosts tells this machine's directory hosts to look again now:
+// every running session of the user, and the daemon. Run by `reminal add
+// owner` once the owner is written, so a machine's first owner sees it listed,
+// named and online at once rather than at the next minute's recheck. Under
+// sudo, it is the person's sessions and daemon (SUDO_USER's), not root's.
+// Best-effort and short: a process that does not answer is left to its own
+// recheck.
+func TellDirectoryHosts() {
+	useTargetUserHome()
+	tellSessionsDirHost()
+	_, _ = notesRoundTrip(notesReq{Cmd: "dirhost"})
+}
+
+// tellSessionsDirHost nudges every running session's directory host.
+func tellSessionsDirHost() {
+	recs, err := session.ReadAllActive()
+	if err != nil {
+		return
+	}
+	for _, r := range recs {
+		if r.PID > 0 && r.PID != os.Getpid() {
+			_, _ = sendControlToDeadline(r.PID, "dirhost", time.Second)
+		}
+	}
+}
+
+// ServiceNotRunning reports whether this machine's reminal service (the
+// always-on daemon) is installed but its daemon is not running: the machine
+// then shows offline to its owners whenever no session is open here.
+func ServiceNotRunning() bool {
+	return serviceInstalledHere() && !daemonRunning()
+}
+
+// ServiceDownNote is what this machine says, on the command line, when its
+// reminal service is installed but not running.
+const ServiceDownNote = "this machine's reminal service isn't running, so its owners see it offline whenever no reminal session is open here"
+
+// ServiceStillDown reports whether this machine's reminal service is
+// installed but its daemon is not running, once the daemon has had up to d to
+// start (`reminal add owner` has just installed or started it). Under sudo it
+// looks at the person's daemon, not root's.
+func ServiceStillDown(d time.Duration) bool {
+	useTargetUserHome()
+	deadline := time.Now().Add(d)
+	for ServiceNotRunning() {
+		if !time.Now().Before(deadline) {
+			return true
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	return false
+}
+
+// useTargetUserHome points this process's HOME at the person's home when it
+// runs as root under sudo, so the session records, the daemon's pid file and
+// its sockets it looks for are theirs (sudo may set HOME to root's). Only the
+// end of a sudo-run `reminal add owner` calls it, after the owner is written.
+func useTargetUserHome() {
+	if os.Geteuid() != 0 {
+		return
+	}
+	if u, err := targetUser(); err == nil && u.HomeDir != "" {
+		_ = os.Setenv("HOME", u.HomeDir)
 	}
 }

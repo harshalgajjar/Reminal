@@ -87,6 +87,10 @@ func RunDaemon(version string) error {
 	// Sessions a restart ended come back as they were — the daemon starts at
 	// login, so this is the moment after a reboot. See restore.go.
 	go restoreAtStart()
+	// A session serving the machine's directory while no daemon ran (its
+	// service down, or not yet started) hands it over now, not at its next
+	// minute's recheck: the daemon's pid is recorded above, so it sees one.
+	go tellSessionsDirHost()
 	runDirectoryHost(stop, true, version)
 	return nil
 }

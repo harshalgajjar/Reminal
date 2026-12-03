@@ -97,7 +97,23 @@ func runAddOwner(args []string) error {
 	// phone. Runs here (the context that actually wrote the store, under sudo), so
 	// it installs exactly once; the auto-escalating parent doesn't re-run it.
 	enableBackgroundHost()
+	// And tell this machine's sessions and daemon now, so a first owner
+	// sees it listed at once rather than at their next minute's recheck.
+	client.TellDirectoryHosts()
+	warnServiceDown(3 * time.Second)
 	return nil
+}
+
+// warnServiceDown says so when this machine's reminal service is installed
+// but its daemon isn't running (given up to d to start): its owners then see
+// it offline whenever no reminal session is open here.
+func warnServiceDown(d time.Duration) {
+	if !client.ServiceStillDown(d) {
+		return
+	}
+	fmt.Println()
+	fmt.Printf("  %s %s.\n", cRed("!"), upperFirst(client.ServiceDownNote))
+	fmt.Println("    Start it with:  " + cBold("reminal daemon --install"))
 }
 
 // confirmAddOwner shows what enrollment actually grants and requires a typed
@@ -413,6 +429,7 @@ func listOwners() error {
 		fmt.Println("\n  " + cRed("A self-revoked device has no PIN-free access until you run:"))
 		fmt.Println("    " + cBold("reminal owners restore <id|label>"))
 	}
+	warnServiceDown(0)
 	return nil
 }
 
@@ -452,4 +469,12 @@ func runOwnReset(yes bool) error {
 	fmt.Println("  On each machine you own, paste:  " + cBold("sudo reminal add owner "+id))
 	fmt.Println()
 	return nil
+}
+
+// upperFirst capitalises s's first letter, for a note that starts a line.
+func upperFirst(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
 }
