@@ -32,10 +32,12 @@
     }
     // Every control is named by its label for screen readers, and while the
     // label is hidden by its title too (a tooltip on hover or long-press).
-    // A title the control already has is its own and stays.
+    // A title the control already has is its own and stays. A control the
+    // page marks (a dot on Host: data-fit-name, "Host: 1 thing to look at")
+    // is named by that instead, in every mode, as long as the mark is there.
     function nameControls(iconsOnly) {
       for (const c of controls()) {
-        const l = labelOf(c);
+        const l = c.getAttribute('data-fit-name') || labelOf(c);
         if (!l) continue;
         if (c.getAttribute('aria-label') !== l) c.setAttribute('aria-label', l);
         if (c.hasAttribute('title') && !c.hasAttribute('data-fit-title')) continue;
@@ -66,8 +68,8 @@
     // inside it must not force a layout every frame. Its class is watched too,
     // so closing a menu (menu-open going away) re-fits the row.
     new MutationObserver(ms => {
-      if (ms.some(m => m.target === form || m.target.parentElement === form)) queue();
-    }).observe(form, { subtree: true, childList: true, attributes: true, attributeFilter: ['hidden', 'style', 'class'] });
+      if (ms.some(m => m.target === form || m.target.parentElement === form || m.attributeName === 'data-fit-name')) queue();
+    }).observe(form, { subtree: true, childList: true, attributes: true, attributeFilter: ['hidden', 'style', 'class', 'data-fit-name'] });
     // A label changing (Connect → Disconnect) changes the control's width.
     for (const c of controls()) new MutationObserver(queue).observe(c, { childList: true, characterData: true, subtree: true });
     if (status) new MutationObserver(queue).observe(status, { childList: true, characterData: true, subtree: true });
