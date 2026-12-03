@@ -1049,17 +1049,6 @@ func attnDialogOnScreen(prog, render string) bool {
 	return re != nil && re.MatchString(stripANSI(render))
 }
 
-// attnPausedAnchors mark Claude Code's own "paused" screen: it stopped on its
-// safeguards, or sits between automatic retries, above a chooser only the
-// person can resolve (switch model, edit the prompt and retry, continue on
-// usage credits). Flattened — lowercased, spaces removed — like the cues, so
-// styling and redrawn spaces don't matter.
-var attnPausedAnchors = []string{
-	"sessionpaused",
-	"safeguardsflaggedthismessage",
-	"safeguardsstoppedtheresponse",
-}
-
 // attnPausedChooser reports whether the screen shows a chooser the model put up
 // while paused: one of attnPausedAnchors, with a chooser (a marked numbered
 // option and at least one more numbered option) in the rows a prompt can be in.
@@ -1080,7 +1069,7 @@ func attnPausedChooser(tail string) bool {
 		return false
 	}
 	flat := attnFlat(region)
-	for _, a := range attnPausedAnchors {
+	for _, a := range retryPausedAnchors {
 		if strings.Contains(flat, a) {
 			return true
 		}
