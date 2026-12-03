@@ -387,7 +387,7 @@
     .share-row-value {
       color: #e6edf3; font-size: 13px; font-variant-numeric: tabular-nums;
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-      user-select: all;
+      -webkit-user-select: all; user-select: all; /* body sets -webkit-user-select: none; Safari reads the prefixed one */
     }
     .share-row-value.share-pin { letter-spacing: 0.16em; font-weight: 600; }
     .share-row-value.muted { color: #8b949e; letter-spacing: 0; font-weight: 400; font-size: 12px; }
@@ -1563,7 +1563,7 @@
     .machine-btn:hover { background: #21262d; color: #e6edf3; border-color: #30363d; }
     .machine-sessions { padding: 4px 0; }
     .machine-sub { font-size: 11px; color: #8b949e; padding: 8px 12px 8px 30px; font-style: italic; }
-    .machine-svc-down code { font-style: normal; user-select: all; background: #010409; border: 1px solid #21262d; border-radius: 4px; padding: 1px 6px; color: #c9d1d9; white-space: nowrap; }
+    .machine-svc-down code { font-style: normal; -webkit-user-select: all; user-select: all;background: #010409; border: 1px solid #21262d; border-radius: 4px; padding: 1px 6px; color: #c9d1d9; white-space: nowrap; }
     .machine-session {
       display: flex; align-items: center; gap: 6px; padding: 8px 10px 8px 28px;
       cursor: pointer; border-radius: 6px; margin: 1px 4px;
