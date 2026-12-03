@@ -411,7 +411,7 @@ async function caseN() {
   await a.page.evaluate(() => { window.__dropInner.add('data'); window.__dropTerm = true; });
   await typeKeys(a.page, 'zn6');
   await a.page.waitForTimeout(500);
-  await a.page.evaluate(() => { window.__dropInSet = new Set(['webrtc_offer']); window.__dropInUntil = Date.now() + 40000; });
+  await a.page.evaluate(() => { window.__dropInSet = new Set(['webrtc_offer', 'host_info']); window.__dropInUntil = Date.now() + 40000; });
   try { execSync(`${BIN} restart ${SID}`, { stdio: 'ignore', timeout: 20000 }); } catch (_) {}
   await a.page.waitForFunction(() => window.__td.log.some((x) => x.k === 'ws-in' && x.type === 'agent_online'), null, { timeout: 30000 }).catch(() => {});
   const onlineAt = Date.now();
@@ -433,7 +433,8 @@ async function caseN() {
   await a.ctx.close();
 }
 
-// o: a true restart, the tab's new offer held back, and an ack of the old
+// o: a true restart, the tab's new offer and host_info held back (each says
+// the new process's tag), and an ack of the old
 // process landing late on the old direct channel after agent_online (with
 // the old tag): the direct channel is the old process's peer, so its tag is
 // no proof the process there now is the same. The tab's three lost keys must
@@ -447,7 +448,7 @@ async function caseO() {
   await a.page.evaluate(() => { window.__dropInner.add('data'); window.__dropTerm = true; });
   await typeKeys('zo3');
   await a.page.waitForTimeout(500);
-  await a.page.evaluate(() => { window.__dropInSet = new Set(['webrtc_offer']); window.__dropInUntil = Date.now() + 40000; });
+  await a.page.evaluate(() => { window.__dropInSet = new Set(['webrtc_offer', 'host_info']); window.__dropInUntil = Date.now() + 40000; });
   try { execSync(`${BIN} restart ${SID}`, { stdio: 'ignore', timeout: 20000 }); } catch (_) {}
   await a.page.waitForFunction(() => window.__td.log.some((x) => x.k === 'ws-in' && x.type === 'agent_online'), null, { timeout: 30000 }).catch(() => {});
   await a.page.evaluate(() => { window.__dropInner.clear(); window.__dropTerm = false; });
@@ -493,7 +494,7 @@ async function caseP() {
   await a.page.evaluate(() => { window.__dropInner.add('data'); });
   await typeKeys('zp4'); // never delivered
   await a.page.waitForTimeout(300);
-  await a.page.evaluate(() => { window.__dropInSet = new Set(['webrtc_offer']); window.__dropInUntil = Date.now() + 25000; });
+  await a.page.evaluate(() => { window.__dropInSet = new Set(['webrtc_offer', 'host_info']); window.__dropInUntil = Date.now() + 25000; });
   const idx = await a.page.evaluate(() => window.__td.log.length);
   try { execSync(`${BIN} restart ${SID}`, { stdio: 'ignore', timeout: 20000 }); } catch (_) {}
   await a.page.waitForTimeout(3000); // the restart said on the relay, held

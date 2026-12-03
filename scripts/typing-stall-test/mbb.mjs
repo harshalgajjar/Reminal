@@ -3,8 +3,10 @@
 //
 // Typing while the relay's socket freezes (and, in the second case, the
 // direct channel closes now and then too). The bars: no key over 1 s while
-// a path works, every key on screen once and in order, and no socket the
-// page closes itself.
+// a path works, every key received by the shell once and in order (a cat
+// into a file, read after: the screen's own count is said beside it, for a
+// drawing fault), nothing the shell got offered again by the chip, and no
+// socket the page closes itself.
 import { chromium, devices } from 'playwright';
 const url = process.env.URL, label = process.env.LABEL;
 const browser = await chromium.launch({ args: ['--disable-background-timer-throttling', '--disable-renderer-backgrounding'] });
@@ -35,6 +37,17 @@ async function run(name, query, flap, replace) {
     await page.evaluate(() => { const t = window.__term; t.input('\x15', true); });
     await page.waitForTimeout(300);
   }
+  // What the shell receives is what is judged, not what the screen shows: the
+  // keys go to a cat into a file (the session runs here, in this container),
+  // and the file is read after a Return and an end of input. A screen can draw
+  // a received key wrongly (a key typed ahead while a command runs is echoed
+  // where the shell then draws its prompt after it, and the line's wrap paints
+  // over one), which is no key lost. The command is typed at a person's pace:
+  // the page drops an exact repeat inside 5 ms (only a script types one), and
+  // a name with a doubled letter would lose one.
+  const got = '/tmp/typed-' + Math.random().toString(36).slice(2, 10);
+  await page.evaluate(async (cmd) => { const t = window.__term; for (const c of cmd) { t.input(c, true); await new Promise((res) => setTimeout(res, 30)); } }, 'cat > ' + got + '\r');
+  await page.waitForTimeout(1500);
   const wsBefore = await page.evaluate(() => window.__td.log.filter((x) => x.k === 'ws-new').length);
   const r = await page.evaluate(async ({ TEXT, flap }) => {
     const t = window.__term, sent = [], seen = [];
@@ -54,11 +67,32 @@ async function run(name, query, flap, replace) {
     const rows = []; { const b = t.buffer.active; for (let y = 0; y < b.length; y++) { const l = b.getLine(y); if (l) rows.push(l.translateToString(true)); } }
     return { lat: sent.map((x, i) => (seen[i] == null ? null : seen[i] - x)), flaps, once: s.split(TEXT).length - 1, screen: s, tail: rows.filter((x) => x.trim()).slice(-8) };
   }, { TEXT, flap });
+  // The line ended and the input closed: the cat writes what the shell got.
+  await page.evaluate(async () => { const t = window.__term; t.input('\r', true); await new Promise((res) => setTimeout(res, 30)); t.input('\x04', true); });
+  // Up to 30 s: a key held past a gap on the machine waits for the piece
+  // before it, which a freezing socket can hold for seconds.
+  const fs = await import('node:fs');
+  let received = '';
+  for (let i = 0; i < 120 && !received; i++) {
+    await page.waitForTimeout(250);
+    try { received = fs.readFileSync(got, 'utf8'); } catch (_) {}
+  }
+  if (!received) {
+    let there = '';
+    try { there = fs.readdirSync('/tmp').filter((f) => f.startsWith('typed-')).join(', '); } catch (_) {}
+    console.log(`     nothing came to ${got} (typed files here: ${there || 'none'})`);
+  }
+  received = received.replace(/\r?\n$/, '');
+  // once: what the shell received is exactly the keys, once and in order; the
+  // screen's own count is said beside it, for a drawing fault.
+  r.screenOnce = r.once;
+  r.once = received === TEXT ? 1 : received.split(TEXT).length - 1;
+  r.received = received;
   const td = await page.evaluate((n) => { const L = window.__td.log; const closes = L.filter((x) => x.k === 'ws-close'); return { wsNew: L.filter((x) => x.k === 'ws-new').length - n, closes: closes.map((x) => x.code).join(','), termOpens: L.filter((x) => x.k === 'dc-open' && x.label === 'term').length }; }, wsBefore);
   const ok = r.lat.filter((x) => x != null).sort((a, b) => a - b);
   const q = (p) => (ok.length ? Math.round(ok[Math.min(ok.length - 1, Math.floor(p * ok.length))]) : -1);
-  console.log(`${label} | ${name.padEnd(38)} | on screen once in order: ${r.once === 1 ? 'yes' : 'NO (' + r.once + ')'} | p50 ${q(0.5)} p90 ${q(0.9)} max ${q(1)} ms | keys >1s ${r.lat.filter((x) => x == null || x > 1000).length}/${TEXT.length} | sockets opened ${td.wsNew} (closes ${td.closes || '-'}) | term opens ${td.termOpens}${flap ? ' | channel closed ' + r.flaps + 'x' : ''}`);
-  if (r.once !== 1) console.log('     the screen ended: ' + JSON.stringify(r.tail));
+  console.log(`${label} | ${name.padEnd(38)} | shell got them once in order: ${r.once === 1 ? 'yes' : 'NO (' + r.once + ')'}${r.screenOnce === 1 ? '' : ' (screen: ' + r.screenOnce + ')'} | p50 ${q(0.5)} p90 ${q(0.9)} max ${q(1)} ms | keys >1s ${r.lat.filter((x) => x == null || x > 1000).length}/${TEXT.length} | sockets opened ${td.wsNew} (closes ${td.closes || '-'}) | term opens ${td.termOpens}${flap ? ' | channel closed ' + r.flaps + 'x' : ''}`);
+  if (r.once !== 1 || r.screenOnce !== 1) console.log('     the shell got: ' + JSON.stringify(r.received) + ' | the screen ended: ' + JSON.stringify(r.tail));
   // The bars: every key once and in order, always; with the direct channel
   // healthy, no key over 1 s and no socket opened anew.
   const over = r.lat.filter((x) => x == null || x > 1000).length;
@@ -68,18 +102,25 @@ async function run(name, query, flap, replace) {
   let kept = '';
   if (replace && r.once !== 1) {
     const u = await page.evaluate(() => { try { return { text: typedLedger().undelivered.map((p) => p.text).join(''), chip: !document.getElementById('held-chip').hidden }; } catch (_) { return { text: '', chip: false }; } });
-    // The keys missing from the screen are one run of what was typed, the
+    // The keys the shell did not get are one run of what was typed, the
     // rest once and in order around it, and that run is among what the chip
     // holds (which may hold more: keys it cannot tell were typed).
     let gap = null;
     for (let i = 0; i < TEXT.length && !gap; i++) for (let j = TEXT.length; j > i && !gap; j--) {
       const seen = TEXT.slice(0, i) + TEXT.slice(j);
-      if (r.screen.split(seen).length - 1 === 1 && u.text.includes(TEXT.slice(i, j))) gap = TEXT.slice(i, j);
+      if (r.received === seen && u.text.includes(TEXT.slice(i, j))) gap = TEXT.slice(i, j);
     }
     if (gap && u.chip) { r.once = 1; kept = ` | ${gap.length} keys not delivered, held in the chip (the rest once, in order)`; }
   }
   if (kept) console.log('     ' + kept.slice(3));
   if (r.once !== 1 || (!query && !flap && !replace && (over || td.wsNew))) missed++;
+  // And nothing the shell got is offered again: with every key received,
+  // the chip holds none as "may not have been delivered" (Send would type
+  // them twice). The page knows what was typed from the machine's acks.
+  if (r.once === 1 && r.received === TEXT) {
+    const offered = await page.evaluate(() => { try { return undeliveredChars(); } catch (_) { return -1; } });
+    if (offered !== 0) { missed++; console.log(`     the shell got every key, yet the chip offers ${offered} characters to send again`); }
+  }
   if (r.once !== 1 && replace) console.log('     orphans: ' + JSON.stringify(await page.evaluate(() => { try { return { ledger: typedLedger().undelivered.map((p) => p.text).join(''), chip: document.getElementById('held-chip').hidden ? '' : document.getElementById('held-chip-text').textContent, groups: liveOrphans.map((g) => ({ state: g.state, unconf: g.unconf.length, n: g.pieces.map((p) => p.n).join(','), inAt: g.st.inAt, at: g.pieces.map((p) => p.at - (g.st.inAt || 0)).join(',') })) }; } catch (e) { return String(e); } })));
   await ctx.close();
 }
