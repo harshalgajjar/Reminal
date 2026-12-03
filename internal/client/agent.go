@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"log"
 	"maps"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
@@ -74,6 +75,9 @@ const (
 
 type Agent struct {
 	sessionID string
+	// controlPeerUID says who is at the other end of a control connection;
+	// nil is peerUID. A test sets it on its own Agent.
+	controlPeerUID func(net.Conn) (uint32, bool)
 	// speech is voice: who listens, and whether they talked over it (speech.go).
 	speech speechState
 	pin    string

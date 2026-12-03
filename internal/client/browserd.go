@@ -274,19 +274,20 @@ func serveBrowserOn(h *browserHub, stop <-chan struct{}) {
 	if err != nil {
 		return
 	}
-	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
-		return
-	}
-	_ = os.Remove(sock)
-	ln, err := net.Listen("unix", sock)
+	// This user's alone (listenPrivate): only this user's processes reach
+	// it at all, and then each message is checked as well (a request from
+	// its session's own process, a bridge from reminal's browser-host). Not
+	// root: no client of the hub runs as root.
+	ln, err := listenPrivate(sock, false)
 	if err != nil {
+		if errors.Is(err, errNotPrivate) {
+			log.Printf("browser: the hub's socket could not be made private (%v), so it is not served", err)
+		}
 		return
 	}
-	_ = os.Chmod(sock, 0o600)
 	go func() {
 		<-stop
-		_ = ln.Close()
-		_ = os.Remove(sock)
+		_ = ln.Close() // and its name, if still its own
 		h.snapClose()
 	}()
 	go h.watchEnded(stop)
