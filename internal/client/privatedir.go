@@ -19,7 +19,9 @@ import (
 // path, a link included, makes it fail and is not taken as made). On Linux
 // and macOS it sets to exactly 0700 only reminal's own folder (~/.reminal: a
 // folder made wider before kept its mode) or the folder it has just made,
-// through the folder itself, never through a link (tightenDir). Any other
+// through the folder itself, never through a link (tightenDir: a ~/.reminal
+// that is a link is used only if where it leads is already private, see
+// socketDir, and is never changed). Any other
 // folder (where a REMINAL_*_SOCK setting puts a socket: a home, a project,
 // /tmp) is never changed. 0700 exactly, not the mode less the others' bits:
 // a folder at 0555 would become 0500, which its owner cannot make a socket

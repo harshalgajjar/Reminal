@@ -17,6 +17,9 @@ func LocalSocketsProblem() string { return "" }
 // mode; ensurePrivateDir does not call it here.
 func tightenDir(string) {}
 
+// socketDir: on Windows a socket is made in its folder as set.
+func socketDir(dir string) (string, error) { return dir, nil }
+
 // listenPrivate on Windows serves a local socket at path as before: its
 // folder made if missing (access to it is the user profile's access
 // control, which a socket's mode does not change), a stale socket removed,
