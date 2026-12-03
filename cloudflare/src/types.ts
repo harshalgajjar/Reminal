@@ -9,6 +9,13 @@ export type Attachment = {
   // through `reminal expose`. It correlates the visitor's socket with the
   // backend connection the agent dialed, so frames route to the right peer.
   streamId?: string;
+  // tunnelId: on a tunnel socket, its own id, made when it authenticates; on
+  // a visitor socket, the id of the tunnel socket it rides. Only that tunnel
+  // carries its frames, and when that tunnel closes the visitor closes, even
+  // if the agent has connected again since. Kept in the attachment, so it
+  // outlasts the room sleeping. A visitor from before ids has none, and goes
+  // with whichever tunnel is authenticated, as it did then.
+  tunnelId?: string;
   // src, on a viewer socket, is a hash of the address it connected from,
   // for counting its PIN handshakes (SessionRoom.allowHandshake).
   src?: string;
