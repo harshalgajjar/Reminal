@@ -4062,7 +4062,7 @@
     async function checkMachineIdentity(sid, machineB64) {
       const pinned = await getPinnedMachine(sid);
       if (pinned) {
-        if (pinned !== machineB64) throw new Error('this machine’s identity changed since first connect — refusing');
+        if (pinned !== machineB64) throw ownerAnswerErr('otherMachine', 'this machine’s identity changed since first connect, so it is refused');
         noteSessionHome(sid, machineB64);
         return;
       }
@@ -4083,12 +4083,14 @@
       const home = await findSessionHome(sid, keys);
       if (home) {
         const name = (owned[home] && owned[home].name) || 'one of your machines';
-        throw new Error('session ' + sid + ' is on ' + name + ', but a different machine answered — not connecting');
+        throw ownerAnswerErr('otherMachine', 'session ' + sid + ' is on ' + name + ', but a different machine answered, so it is not connecting');
       }
       const id = 'mach_' + machineB64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-      // Already connected (a check after Done, or the PIN got in first): the
-      // answer would only be recorded, so the question says that.
-      if (cryptoKey) {
+      // Already connected (a check after Done, or the PIN got in first), or
+      // a PIN is there to connect with: saying no does not stop the
+      // connection, it only leaves the machine unrecorded, so the question
+      // asks only that. "Connect" is asked only when no means not connecting.
+      if (cryptoKey || pinValue) {
         if (!confirm('This browser has not been listed for this machine before.\n\nMachine: ' + id + '\n\nRemember it as yours?')) {
           throw declined('not remembered: this browser has not been listed for that machine before, and it was not confirmed');
         }
@@ -4097,12 +4099,30 @@
       }
       await pinMachine(sid, machineB64);
     }
+    // ownerAnswerErr: an owner answer not used, and why (kind): "declined"
+    // (the person said no to the machine's key), "unverified" (its signature
+    // or its form is wrong), "otherMachine" (a different machine answered than
+    // the one this browser knows for the session), or "changed" (the
+    // connection changed meanwhile). The message is what a failed connect says.
+    function ownerAnswerErr(kind, message) {
+      const e = new Error(message);
+      e.kind = kind;
+      if (kind === 'declined') e.declined = true;
+      return e;
+    }
     // declined: the person said no to trusting a machine's key. Marked, so a
     // session that is (or is about to be) connected by its PIN carries on.
-    function declined(message) {
-      const e = new Error(message);
-      e.declined = true;
-      return e;
+    function declined(message) { return ownerAnswerErr('declined', message); }
+    // ownerAnswerNote: what the page says, under the enroll command, when an
+    // owner answer was not used on a session that carries on. Empty when
+    // there is nothing to say (the connection changed).
+    function ownerAnswerNote(e) {
+      switch (e && e.kind) {
+        case 'declined': return 'This machine was not remembered as yours.';
+        case 'otherMachine': return 'A different machine answered than the one this browser knows for this session, so it was not remembered.';
+        case 'changed': return '';
+      }
+      return 'This machine\'s answer could not be verified, so it was not remembered.';
     }
     async function pinnedForAnySession(machineB64) {
       try {
@@ -4218,13 +4238,13 @@
       const agentEph = base64ToU8(msg.data || '');
       const machinePub = base64ToU8(msg.machine_pub || '');
       const machineSig = base64ToU8(msg.machine_sig || '');
-      if (agentEph.length !== 32 || machinePub.length !== 32) throw new Error('bad key length');
+      if (agentEph.length !== 32 || machinePub.length !== 32) throw ownerAnswerErr('unverified', 'bad key length');
       // 1. Verify the machine's signature over both ephemerals + both identities.
       //    Signed with the answer to the sealed-frames offer (bound), or over
       //    the transcript as before by an agent that predates it.
       const bound = await ownerAnswerBound(sessionId, att.viewerEph, agentEph, att.devicePubRaw, machinePub, machineSig, msg.seal);
       if (bound === null) {
-        throw new Error('machine signature invalid — refusing (possible relay tampering)');
+        throw ownerAnswerErr('unverified', 'machine signature invalid, so it is refused (possible relay tampering)');
       }
       // 2. The machine must be one this browser trusts: the one it met on this
       //    session before, or any machine it has connected to as an owner.
@@ -4298,17 +4318,24 @@
         const agentEph = base64ToU8(msg.data || '');
         const machinePub = base64ToU8(msg.machine_pub || '');
         const machineSig = base64ToU8(msg.machine_sig || '');
-        if (agentEph.length !== 32 || machinePub.length !== 32) throw new Error('bad key length');
+        if (agentEph.length !== 32 || machinePub.length !== 32) throw ownerAnswerErr('unverified', 'bad key length');
         const bound = await ownerAnswerBound(sid, att.viewerEph, agentEph, att.devicePubRaw, machinePub, machineSig, msg.seal);
-        if (bound === null) throw new Error('machine signature invalid');
+        if (bound === null) throw ownerAnswerErr('unverified', 'machine signature invalid');
         const machineB64 = u8ToBase64(machinePub);
         await checkMachineIdentity(sid, machineB64);
-        if (ws !== sock || sessionId !== sid) throw new Error('the connection changed');
+        if (ws !== sock || sessionId !== sid) throw ownerAnswerErr('changed', 'the connection changed');
         await noteOwnedHere(machineB64);
         if (att.answered) att.answered({ ok: true });
       } catch (e) {
         dbg('owner answer on a keyed session not recorded: ' + ((e && e.message) || e));
-        if (att.answered) att.answered({ ok: false, error: (e && e.message) || String(e) });
+        // Said in plain words, by why: a "no" is the person's choice, a bad
+        // answer is not. A Done check shows it as its own result.
+        const note = ownerAnswerNote(e);
+        if (att.answered) att.answered(note ? { ok: false, error: note } : { ok: false, quiet: true });
+        else if (note && ws === sock && sessionId === sid) {
+          ownNote = note;
+          if (typeof renderHost === 'function') renderHost();
+        }
       }
     }
 
@@ -8265,8 +8292,10 @@
             // only not used (not recorded), and the session carries on.
             if (cryptoKey || (e && e.declined && pinValue)) {
               dbg('owner answer not used: ' + ((e && e.message) || e));
-              ownNote = 'This machine was not remembered as yours.';
-              if (typeof renderHost === 'function') renderHost();
+              // In plain words, by why: a "no" is the person's choice, a bad
+              // answer or a different machine is not (ownerAnswerNote).
+              const note = ownerAnswerNote(e);
+              if (note) { ownNote = note; if (typeof renderHost === 'function') renderHost(); }
               if (!cryptoKey) {
                 // No key is coming from this answer: the PIN's handshake may
                 // go ahead (racePinHandshake waits while one is).
