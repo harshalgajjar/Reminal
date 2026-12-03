@@ -20,18 +20,18 @@ import (
 )
 
 // startHub serves a hub on a socket of the test's own, with allow deciding
-// who may ask.
+// who may ask. Its folder is made by MkdirTemp, so it is this user's alone
+// (0700): a socket set elsewhere is served only in such a folder, which
+// reminal never changes. Not t.TempDir(): its folder is 0755, and its path
+// carries the test's name, which can pass a unix socket's short limit.
 func startHub(t *testing.T, allow func(peer int, session string) bool) *browserHub {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "b.sock")
-	if len(sock) > 100 { // a unix socket's path is short
-		dir, err := os.MkdirTemp("/tmp", "rb")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { os.RemoveAll(dir) })
-		sock = filepath.Join(dir, "b.sock")
+	dir, err := os.MkdirTemp("/tmp", "rb")
+	if err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "b.sock")
 	t.Setenv("REMINAL_BROWSER_SOCK", sock)
 	h := newBrowserHub()
 	h.allow = allow
