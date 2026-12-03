@@ -5531,7 +5531,41 @@
       let svcDown = box.querySelector('.machine-svc-down');
       if (resp.service_down) {
         if (!svcDown) { svcDown = document.createElement('div'); svcDown.className = 'machine-sub machine-svc-down'; sessions.after(svcDown); }
-        svcDown.textContent = "This machine's reminal service isn't running";
+        // What it is, then how to put it right: the command is run on that
+        // machine (a session open there will do), and is the one its own
+        // `reminal doctor` and `reminal owners` give.
+        if (!svcDown.firstChild) {
+          const START = 'reminal daemon --install';
+          const what = document.createElement('div');
+          what.textContent = "This machine's reminal service isn't running.";
+          const how = document.createElement('div');
+          const cmd = document.createElement('code');
+          cmd.textContent = START;
+          // A button, since a tap does not always select text on a phone.
+          const copy = document.createElement('button');
+          copy.type = 'button';
+          copy.className = 'svc-copy';
+          copy.textContent = 'Copy';
+          let back = 0;
+          copy.addEventListener('click', async (e) => {
+            e.stopPropagation(); // the row behind it opens a session
+            clearTimeout(back);
+            try {
+              await navigator.clipboard.writeText(START);
+              copy.textContent = 'Copied';
+              back = setTimeout(() => { copy.textContent = 'Copy'; }, 2000);
+            } catch (_) {
+              // Stays until the next tap: time to find and select the text.
+              copy.textContent = 'Select it to copy';
+            }
+          });
+          how.textContent = 'To start it, run this on that machine:';
+          // The command and its button on a line of their own, kept together.
+          const line = document.createElement('div');
+          line.className = 'svc-line';
+          line.append(cmd, copy);
+          svcDown.append(what, how, line);
+        }
       } else if (svcDown) svcDown.remove();
       // Colour the (online) machine dot by what its sessions need — anything
       // awaiting you wins, else anything working, else stay green (idle / all
