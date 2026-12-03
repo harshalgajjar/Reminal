@@ -417,7 +417,9 @@ func TestALinkInTheSocketsPlaceIsNotFollowed(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.Close()
-	closeSockToOthers(d, "browser.sock")
+	if err := closeSockToOthers(d, "browser.sock"); err == nil {
+		t.Error("a link in the socket's place was taken for the socket")
+	}
 	if st, _ := os.Stat(target); st.Mode().Perm() != 0o644 {
 		t.Errorf("the file the link leads to was changed to %v", st.Mode().Perm())
 	}

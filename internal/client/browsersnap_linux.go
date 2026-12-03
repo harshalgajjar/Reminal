@@ -27,7 +27,9 @@ package client
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -340,33 +342,65 @@ func snapBrowserListen(home string) (net.Listener, *os.File, error) {
 			log.Printf("browser: the copy for the snap browser was not brought up to date: %v", err)
 		}
 	}
-	_ = unix.Unlinkat(int(dir.Fd()), snapSockName, 0)
-	// Bound by name inside the folder that was opened, not by a path from
-	// the home folder down.
-	ln, err := net.Listen("unix", fmt.Sprintf("/proc/self/fd/%d/%s", dir.Fd(), snapSockName))
+	// The same steps as every local socket (listenPrivate), done through the
+	// folder that was opened (openOwnDir: each part this user's, no link
+	// followed, the last 0700) rather than by a path from the home folder
+	// down: bound at a short random name in it, set to 0600 and checked, and
+	// only then renamed to its own name, so that name never stands for a
+	// socket of another mode; a socket that could not be set is not served;
+	// every connection is checked (this user only: no client of the hub runs
+	// as root).
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		dir.Close()
+		return nil, nil, err
+	}
+	tmp := ".s" + hex.EncodeToString(b[:])
+	ln, err := net.Listen("unix", fmt.Sprintf("/proc/self/fd/%d/%s", dir.Fd(), tmp))
 	if err != nil {
 		dir.Close()
 		return nil, nil, err
 	}
-	closeSockToOthers(dir, snapSockName)
-	return ln, dir, nil
+	if ul, ok := ln.(*net.UnixListener); ok {
+		ul.SetUnlinkOnClose(false) // its name is removed by snapBrowserUnlisten
+	}
+	fail := func(err error) (net.Listener, *os.File, error) {
+		_ = ln.Close()
+		_ = unix.Unlinkat(int(dir.Fd()), tmp, 0)
+		dir.Close()
+		return nil, nil, err
+	}
+	if err := closeSockToOthers(dir, tmp); err != nil {
+		return fail(fmt.Errorf("the snap's socket %w: %v", errNotPrivate, err))
+	}
+	if err := unix.Renameat(int(dir.Fd()), tmp, int(dir.Fd()), snapSockName); err != nil {
+		return fail(err)
+	}
+	return &peerListener{Listener: ln, allowRoot: false}, dir, nil
 }
 
 // closeSockToOthers puts the socket name in the folder dir at 0600 (its
 // folder is already the person's alone): through a handle on the thing of
 // that name itself, and only when it is a socket, so a link put in its
-// place is never followed.
-func closeSockToOthers(dir *os.File, name string) {
+// place is never followed. An error says it was not set.
+func closeSockToOthers(dir *os.File, name string) error {
 	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return
+		return err
 	}
 	defer unix.Close(fd)
 	var st unix.Stat_t
-	if unix.Fstat(fd, &st) == nil && st.Mode&unix.S_IFMT == unix.S_IFSOCK {
-		_ = unix.Chmod(fmt.Sprintf("/proc/self/fd/%d", fd), 0o600)
+	if err := unix.Fstat(fd, &st); err != nil {
+		return err
 	}
+	if st.Mode&unix.S_IFMT != unix.S_IFSOCK {
+		return errors.New("not a socket")
+	}
+	return snapChmod(fmt.Sprintf("/proc/self/fd/%d", fd), 0o600)
 }
+
+// snapChmod is unix.Chmod for the snap's socket; a test makes it fail.
+var snapChmod = unix.Chmod
 
 // snapBrowserGone reports whether the setup served was taken away since
 // (its note is no longer there).
