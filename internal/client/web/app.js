@@ -615,6 +615,11 @@
     let ownRevealed = false; // the raw id string is hidden by default (it's ugly)
     let ownErr = '';
     let ownNote = '';        // what Done's check found (or that it is checking), under the enroll command
+    // ownNoteKind: what ownNote is about: "unchecked" (an answer that could
+    // not be checked) or "otherMachine" (a different machine answered), shown
+    // as warnings; "declined" or "" (plain). Set with setOwnNote.
+    let ownNoteKind = '';
+    function setOwnNote(text, kind) { ownNote = text || ''; ownNoteKind = (text && kind) || ''; }
     let ownChecking = false; // Done's check is under way
     // ownCheckGen: which connection Done's check belongs to. Each new socket
     // moves it on, and resets Done: a check from an earlier one ends quietly.
@@ -629,7 +634,7 @@
     function moveOwnCheckOn() {
       ownCheckGen++;
       ownDoneQuietUntil = 0;
-      if (ownChecking) { ownChecking = false; ownNote = ''; if (typeof renderHost === 'function') renderHost(); }
+      if (ownChecking) { ownChecking = false; setOwnNote(''); if (typeof renderHost === 'function') renderHost(); }
     }
     let iOwnThisMachine = false; // true once we've owner-connected to the current machine → hide the enroll offer
     // keyByPin: this socket's session key came by the PIN handshake, so the
@@ -2023,19 +2028,34 @@
           + (ownRevealed ? 'hide command' : 'show command') + '</span>';
         // Once they've seen or copied the command, a Done button re-checks and
         // re-renders so they don't have to reload the page after running it.
-        if (ownRevealed || ownCopied) {
+        const doneShown = ownRevealed || ownCopied;
+        if (doneShown) {
           html += ' <button class="own-done"' + (ownChecking ? ' disabled' : '') + '>Done, I ran it</button>';
         }
         html += '</div>';
-        if (ownNote) html += '<div class="own-label own-note">' + escHTML(ownNote) + '</div>';
+        html += ownNoteHTML(doneShown, 'own-label own-note');
         html += '</div>';
       } else {
         html += '<button class="host-desktop host-own">Own this machine</button>';
       }
+      // What an owner check found, shown wherever the person is: under the
+      // "Own this machine" button or the owned line too, not only inside the
+      // enroll box (a session opened in a fresh tab has no box open).
+      if (!ownIdShown || ownErr || (iOwnThisMachine && !ownReenroll)) html += ownNoteHTML(false, 'own-fp own-note');
       // Last: which reminal this machine runs, and the controls for changing it.
       html += hostVersionBlockHTML(i);
       html += '</div>';
       root.innerHTML = html;
+    }
+    // ownNoteHTML: the owner-check note. An answer that could not be checked,
+    // or one from a different machine, is a warning (the Host panel's warning
+    // box, as under "View full desktop"); anything else is a plain line in
+    // plainCls. "Try Done again." only where a Done button is shown.
+    function ownNoteHTML(doneShown, plainCls) {
+      if (!ownNote) return '';
+      const text = ownNote + (ownNoteKind === 'unchecked' && doneShown ? ' Try Done again.' : '');
+      const warn = ownNoteKind === 'unchecked' || ownNoteKind === 'otherMachine';
+      return '<div class="' + (warn ? 'windows-hint own-note' : plainCls) + '">' + escHTML(text) + '</div>';
     }
     function fmtAgo(ts) {
       const s = Math.floor((Date.now() - ts) / 1000);
@@ -4126,8 +4146,14 @@
       }
       return OWN_NOTE_UNCHECKED;
     }
+    // ownerAnswerKind: the note's kind for setOwnNote (ownNoteKind).
+    function ownerAnswerKind(e) {
+      const k = e && e.kind;
+      return k === 'declined' || k === 'otherMachine' || k === 'changed' ? k : 'unchecked';
+    }
     const OWN_NOTE_DECLINED = 'Not saved as yours.';
-    const OWN_NOTE_UNCHECKED = 'This machine\'s answer could not be checked, so nothing was saved. Try Done again.';
+    // " Try Done again." is added where a Done button is shown (ownNoteHTML).
+    const OWN_NOTE_UNCHECKED = 'This machine\'s answer could not be checked, so nothing was saved.';
     async function pinnedForAnySession(machineB64) {
       try {
         const db = await openOwnDB();
@@ -4335,9 +4361,9 @@
         // Said in plain words, by why: a "no" is the person's choice, a bad
         // answer is not. A Done check shows it as its own result.
         const note = ownerAnswerNote(e);
-        if (att.answered) att.answered(note ? { ok: false, error: note } : { ok: false, quiet: true });
+        if (att.answered) att.answered(note ? { ok: false, error: note, kind: ownerAnswerKind(e) } : { ok: false, quiet: true });
         else if (note && ws === sock && sessionId === sid) {
-          ownNote = note;
+          setOwnNote(note, ownerAnswerKind(e));
           if (typeof renderHost === 'function') renderHost();
         }
       }
@@ -8038,7 +8064,7 @@
       // owner connect, but prime it from the pin store so a machine we already own
       // hides the enroll offer immediately instead of flashing it.
       keyByPin = false;
-      ownNote = ''; // what a check on the last connection found is not this one's
+      setOwnNote(''); // what a check on the last connection found is not this one's
       iOwnThisMachine = false;
       isOwnedMachine(sessionId).then(v => { if (v && !iOwnThisMachine && !keyByPin) { iOwnThisMachine = true; if (typeof renderHost === 'function') renderHost(); } }).catch(() => {});
       // A new socket means a fresh session key; tear down any peer connection so
@@ -8301,7 +8327,7 @@
               // In plain words, by why: a "no" is the person's choice, a bad
               // answer or a different machine is not (ownerAnswerNote).
               const note = ownerAnswerNote(e);
-              if (note) { ownNote = note; if (typeof renderHost === 'function') renderHost(); }
+              if (note) { setOwnNote(note, ownerAnswerKind(e)); if (typeof renderHost === 'function') renderHost(); }
               if (!cryptoKey) {
                 // No key is coming from this answer: the PIN's handshake may
                 // go ahead (racePinHandshake waits while one is).
@@ -11470,19 +11496,20 @@
         // answer: each answered check opens a stream on the machine.
         if (ownChecking || Date.now() < ownDoneQuietUntil) return;
         const gen = ownCheckGen;
-        ownChecking = true; ownNote = 'Checking with this machine'; renderHost();
+        ownChecking = true; setOwnNote('Checking with this machine'); renderHost();
         // r.error is always one of the page's own plain sentences
         // (confirmOwnerHere, ownerAnswerNote), never what was thrown.
         confirmOwnerHere(gen).then((r) => {
           if (gen !== ownCheckGen || r.quiet) return;
-          if (r.ok) { iOwnThisMachine = true; ownReenroll = false; ownRevealed = false; ownCopied = false; ownNote = ''; }
+          if (r.ok) { iOwnThisMachine = true; ownReenroll = false; ownRevealed = false; ownCopied = false; setOwnNote(''); }
           else {
-            ownNote = r.error || OWN_NOTE_UNCHECKED;
+            if (r.error) setOwnNote(r.error, r.kind);
+            else setOwnNote(OWN_NOTE_UNCHECKED, 'unchecked');
             ownDoneQuietUntil = Date.now() + OWN_DONE_COOLDOWN_MS;
           }
         }).catch((err) => {
           dbg('Done check failed: ' + ((err && err.message) || err));
-          if (gen === ownCheckGen) ownNote = OWN_NOTE_UNCHECKED;
+          if (gen === ownCheckGen) setOwnNote(OWN_NOTE_UNCHECKED, 'unchecked');
         })
           .finally(() => { if (gen === ownCheckGen) { ownChecking = false; renderHost(); } });
         return;
