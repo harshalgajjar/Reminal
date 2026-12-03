@@ -427,6 +427,22 @@
       info = cleanHostInfo(info);
       const first = !lastHostInfo;
       lastHostInfo = info;
+      // What this machine does with typed input, as its offer says it (and
+      // its tag): said here too, on the relay, so a page with no direct
+      // channel (?p2p=0) asks for acknowledgements as well, and its chip
+      // offers only what the machine says it did not type.
+      // But a host_info can be an old process's, read late: they come on a
+      // poll and are opened without waiting on one another. So it never says
+      // "the same process" nor that the process changed. While the page
+      // waits to learn which process is there (after agent_online), its tag
+      // may only say another is (termProcTag), as an ack's does. Otherwise it
+      // is taken only when no tag is known for this session yet, or it is
+      // the known one; another tag is for the offer, an ack or agent_online
+      // to say.
+      if (info.termLink || info.termAck) {
+        if (termProcWaiting()) termProcTag(info.termEpoch);
+        else if (termCaps.sid !== sessionId || !termCaps.epoch || info.termEpoch === termCaps.epoch) termCapsSeen(info);
+      }
       // The panel was opened before the host had told us anything; now that it
       // has, ask the one question the panel exists to answer.
       if (first && updateCheckWanted && document.getElementById('host').open) requestUpdateCheck();
@@ -13360,7 +13376,7 @@
     // An ack {s, n, e}: input of stream s is typed up to n (its count's). The
     // current handshake's own stream acked (the machine answers the request at
     // once) proves this relay carries what is new to it: term_link included.
-    function onTermAck(s, n, e) {
+    function onTermAck(s, n, e, w) {
       s = Number(s); n = Number(n);
       if (!s || !(n >= 0)) return;
       termProcTag(e);
@@ -13396,12 +13412,31 @@
         if (g.pieces.length && g.pieces.every((p) => p.acked)) { g.state = 'resent'; changed = true; }
       }
       if (cur && cur.linkPending && cur.linkPending.draining) termLinkRelease(cur);
+      // The machine holds pieces past a gap and asks for what is missing
+      // (w, the piece wanted after n): this count's unacked pieces from there
+      // go again on the relay (it drops what it has typed).
+      if (Number(w) > n) termSendWanted(counts, Number(w));
       if (changed) typedLedgerChanged();
+    }
+    // termSendWanted sends again, on the relay, the unacked pieces of these
+    // counts from number w on: each on the stream it is numbered on (this
+    // socket's own, or an older stream's with ws.sendAs).
+    function termSendWanted(counts, w) {
+      if (!ws || ws.readyState !== WebSocket.OPEN || !sealState) return;
+      for (const st of counts) {
+        const again = (st.termSent || []).filter((p) => !p.acked && p.n >= w);
+        if (!again.length) continue;
+        const own = st === sealState || !!(st.countStreams && st.countStreams.has(sealState.stream));
+        for (const p of again) {
+          const m = JSON.stringify({ type: 'data', data: p.data, seq: p.n });
+          try { if (own) ws.send(m); else if (ws.sendAs) ws.sendAs(m, st); } catch (_) { return; }
+        }
+      }
     }
     async function onTermAckRelay(msg) {
       let o;
       try { o = JSON.parse(new TextDecoder().decode(await decrypt(cryptoKey, msg.data))); } catch (_) { return; }
-      if (o) onTermAck(o.s, o.n, o.e);
+      if (o) onTermAck(o.s, o.n, o.e, o.w);
     }
     function termOnHandshake(st) {
       if (!st || !st.stream) return;
@@ -13804,7 +13839,7 @@
             termInAt = Date.now();
             try {
               const o = JSON.parse(typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data));
-              if (o && o.ack) onTermAck(o.ack.s, o.ack.n, o.ack.e); // stage 2: an ack, not output
+              if (o && o.ack) onTermAck(o.ack.s, o.ack.n, o.ack.e, o.ack.w); // stage 2: an ack, not output
               else onTermData(o, ch);
             } catch (_) {}
           };
