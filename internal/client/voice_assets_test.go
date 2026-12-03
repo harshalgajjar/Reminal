@@ -21,6 +21,13 @@ func TestVoiceAssetsPassOnOnlyMirroredFiles(t *testing.T) {
 		w.Header().Set("Content-Type", "application/wasm")
 		w.Header().Set("Set-Cookie", "x=1")
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		// The rest of a file, asked for as the rest of the one named "v1".
+		if r.Header.Get("Range") == "bytes=4-" && r.Header.Get("If-Range") == `"v1"` {
+			w.Header().Set("Content-Range", "bytes 4-9/10")
+			w.WriteHeader(http.StatusPartialContent)
+			io.WriteString(w, "456789")
+			return
+		}
 		if r.Header.Get("Range") == "bytes=0-3" {
 			w.Header().Set("Content-Range", "bytes 0-3/10")
 			w.WriteHeader(http.StatusPartialContent)
@@ -57,6 +64,21 @@ func TestVoiceAssetsPassOnOnlyMirroredFiles(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != 206 || string(body) != "0123" || resp.Header.Get("Content-Range") != "bytes 0-3/10" {
 		t.Fatalf("range: %d %q %q", resp.StatusCode, body, resp.Header.Get("Content-Range"))
+	}
+
+	// A download picked up where it stopped names the file it is the rest
+	// of: If-Range reaches the upstream with Range.
+	req, _ = http.NewRequest("GET", srv.URL+"/voice-assets/"+file, nil)
+	req.Header.Set("Range", "bytes=4-")
+	req.Header.Set("If-Range", `"v1"`)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 206 || string(body) != "456789" || resp.Header.Get("Content-Range") != "bytes 4-9/10" {
+		t.Fatalf("the rest, with If-Range: %d %q %q", resp.StatusCode, body, resp.Header.Get("Content-Range"))
 	}
 
 	for _, bad := range []string{
