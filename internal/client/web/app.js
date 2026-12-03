@@ -4088,14 +4088,14 @@
       const id = 'mach_' + machineB64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
       // Already connected (a check after Done, or the PIN got in first), or
       // a PIN is there to connect with: saying no does not stop the
-      // connection, it only leaves the machine unrecorded, so the question
-      // asks only that. "Connect" is asked only when no means not connecting.
+      // connection, it only leaves the machine unsaved, so the question asks
+      // only that. "Connect" is asked only when no means not connecting.
       if (cryptoKey || pinValue) {
-        if (!confirm('This browser has not been listed for this machine before.\n\nMachine: ' + id + '\n\nRemember it as yours?')) {
-          throw declined('not remembered: this browser has not been listed for that machine before, and it was not confirmed');
+        if (!confirm('This browser isn\'t saved as an owner of this machine yet.\n\nMachine: ' + id + '\n\nSave it as yours?')) {
+          throw declined('not saved: the person did not save this machine as theirs');
         }
-      } else if (!confirm('This browser has not connected to this machine before.\n\nMachine: ' + id + '\n\nConnect, and remember it?')) {
-        throw declined('not connected: this browser has not connected to that machine before, and it was not confirmed');
+      } else if (!confirm('This browser isn\'t saved as an owner of this machine yet.\n\nMachine: ' + id + '\n\nConnect, and save it as yours?')) {
+        throw declined('not connected: this machine was not saved as yours');
       }
       await pinMachine(sid, machineB64);
     }
@@ -4113,17 +4113,21 @@
     // declined: the person said no to trusting a machine's key. Marked, so a
     // session that is (or is about to be) connected by its PIN carries on.
     function declined(message) { return ownerAnswerErr('declined', message); }
-    // ownerAnswerNote: what the page says, under the enroll command, when an
-    // owner answer was not used on a session that carries on. Empty when
-    // there is nothing to say (the connection changed).
+    // ownerAnswerNote: what the page says, under the enroll command or as
+    // Done's result, when an owner answer was not used on a session that
+    // carries on. Plain words for each cause; what was thrown stays in dbg and
+    // never reaches the page. Empty when there is nothing to say (the
+    // connection changed).
     function ownerAnswerNote(e) {
       switch (e && e.kind) {
-        case 'declined': return 'This machine was not remembered as yours.';
-        case 'otherMachine': return 'A different machine answered than the one this browser knows for this session, so it was not remembered.';
+        case 'declined': return OWN_NOTE_DECLINED;
+        case 'otherMachine': return 'A different machine answered than the one this browser knows for this session, so nothing was saved.';
         case 'changed': return '';
       }
-      return 'This machine\'s answer could not be verified, so it was not remembered.';
+      return OWN_NOTE_UNCHECKED;
     }
+    const OWN_NOTE_DECLINED = 'Not saved as yours.';
+    const OWN_NOTE_UNCHECKED = 'This machine\'s answer could not be checked, so nothing was saved. Try Done again.';
     async function pinnedForAnySession(machineB64) {
       try {
         const db = await openOwnDB();
@@ -8287,10 +8291,12 @@
             if (installed && cryptoKey && ws === msgSock) keyExID = String(msg.ex_id || '');
           } catch (e) {
             if (ws !== msgSock) break; // an older connection's answer; this one is unaffected
-            // The PIN has keyed the session meanwhile, or is on its way and
-            // the person said no to the machine's key: the owner answer is
-            // only not used (not recorded), and the session carries on.
-            if (cryptoKey || (e && e.declined && pinValue)) {
+            // The PIN has keyed the session meanwhile, or a PIN is there to
+            // connect with: the owner answer, refused (declined, could not be
+            // checked, a different machine), is only not used. Nothing from it
+            // is installed, saved or pinned, and the session carries on with
+            // the PIN's own exchange. With no PIN it still ends the connect.
+            if (cryptoKey || pinValue) {
               dbg('owner answer not used: ' + ((e && e.message) || e));
               // In plain words, by why: a "no" is the person's choice, a bad
               // answer or a different machine is not (ownerAnswerNote).
@@ -8300,6 +8306,10 @@
                 // No key is coming from this answer: the PIN's handshake may
                 // go ahead (racePinHandshake waits while one is).
                 if (keyComing && keyComing.sock === msgSock) keyComing = null;
+                // Not asked again as an owner on this connection: the PIN
+                // connects it.
+                if (ownerTimer) { clearTimeout(ownerTimer); ownerTimer = 0; }
+                ownerAttempts.clear();
                 racePinHandshake(msgSock);
               }
               break;
@@ -11460,15 +11470,20 @@
         // answer: each answered check opens a stream on the machine.
         if (ownChecking || Date.now() < ownDoneQuietUntil) return;
         const gen = ownCheckGen;
-        ownChecking = true; ownNote = 'Checking with this machine...'; renderHost();
+        ownChecking = true; ownNote = 'Checking with this machine'; renderHost();
+        // r.error is always one of the page's own plain sentences
+        // (confirmOwnerHere, ownerAnswerNote), never what was thrown.
         confirmOwnerHere(gen).then((r) => {
           if (gen !== ownCheckGen || r.quiet) return;
           if (r.ok) { iOwnThisMachine = true; ownReenroll = false; ownRevealed = false; ownCopied = false; ownNote = ''; }
           else {
-            ownNote = r.error || 'This machine did not confirm this device as an owner.';
+            ownNote = r.error || OWN_NOTE_UNCHECKED;
             ownDoneQuietUntil = Date.now() + OWN_DONE_COOLDOWN_MS;
           }
-        }).catch((err) => { if (gen === ownCheckGen) ownNote = (err && err.message) || 'This machine did not confirm this device as an owner.'; })
+        }).catch((err) => {
+          dbg('Done check failed: ' + ((err && err.message) || err));
+          if (gen === ownCheckGen) ownNote = OWN_NOTE_UNCHECKED;
+        })
           .finally(() => { if (gen === ownCheckGen) { ownChecking = false; renderHost(); } });
         return;
       }
