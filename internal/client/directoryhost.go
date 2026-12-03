@@ -237,50 +237,59 @@ func effectiveOwnersFingerprint(of *ownersFile) string {
 	return ownersFingerprint(kept)
 }
 
-// ownersChangedSince reports whether either owner store — owners.json or
-// the self-revoke tombstones — was written after t, or in the same whole
-// second: a filesystem that keeps whole-second times (HFS+) gives a write
-// just after t the second t is in, and a write missed is a revoked device
-// kept, where a write counted twice is one restart more.
-func ownersChangedSince(t time.Time) bool {
-	from := t.Truncate(time.Second)
-	for _, path := range []func() (string, error){ownersPath, revokedPath} {
-		p, err := path()
-		if err != nil {
-			continue
-		}
-		if fi, err := os.Stat(p); err == nil && !fi.ModTime().Before(from) {
-			return true
-		}
-	}
-	return false
+// RekeyResult is what RekeySessions did with each open session of this user.
+// Each session is in it as it was before (its old PIN, to tell the new one
+// from).
+type RekeyResult struct {
+	// Restarted: signed out now, restarting in place under a new session
+	// key and a new PIN.
+	Restarted []session.Active
+	// Current: signed out already, by a revoke a moment before this one
+	// (its revisions are the current ones).
+	Current []session.Active
+	// Unreached: did not answer, or did not confirm. Still under its key
+	// and PIN; `reminal restart` finishes it.
+	Unreached []session.Active
 }
 
-// RekeySessions tells every session of this user that the owner set may
-// have changed (`reminal owners revoke`, a self-revoke). A session whose
-// owner stores were written since it started restarts in place — same PTY,
-// same programs — under a new session key and a new PIN, so a revoked
-// device's open viewer is cut off and it can come back in neither as an
-// owner nor with a PIN it learned; one begun after (a burst of revokes
-// already covered by its restart) does nothing.
-// Best-effort, a short cap per session; returns the sessions that restart,
-// each with a new PIN, as they were before (their old PIN, to tell the new
-// one from).
-func RekeySessions() []session.Active {
+// RekeySessions signs every open session of this user out after a revoke
+// (`reminal owners revoke`, a self-revoke): each is sent "rekey", and
+// restarts in place under a new session key and a new PIN when a revoke
+// revision is higher than when it began (revision.go). Run as the person
+// whose sessions they are: their home holds the session records and the
+// sockets (under sudo, `reminal owners revoke` runs it in a child as that
+// person, never as root).
+//
+// A session from a reminal before the revisions decides by file times and
+// may answer "ok unchanged": it is then sent "repin", which restarts it the
+// same way, so it is signed out either way. Best-effort, a short cap per
+// session.
+func RekeySessions() RekeyResult {
+	var res RekeyResult
 	recs, err := session.ReadAllActive()
 	if err != nil {
-		return nil
+		return res
 	}
-	var out []session.Active
 	for _, r := range recs {
 		if r.PID <= 0 {
 			continue
 		}
-		if reply, err := sendControlToDeadline(r.PID, "rekey", 2*time.Second); err == nil && reply == "" {
-			out = append(out, r) // a plain "ok": restarting with a new PIN
+		reply, err := sendControlToDeadline(r.PID, "rekey", 2*time.Second)
+		if err == nil && reply == "unchanged" {
+			reply, err = sendControlToDeadline(r.PID, "repin", 2*time.Second)
+		}
+		switch {
+		case err != nil:
+			res.Unreached = append(res.Unreached, r)
+		case reply == "" || reply == "restarting":
+			res.Restarted = append(res.Restarted, r)
+		case reply == "current":
+			res.Current = append(res.Current, r)
+		default:
+			res.Unreached = append(res.Unreached, r)
 		}
 	}
-	return out
+	return res
 }
 
 // tokenBucket is a leaky-bucket limiter: burst up to max, refilling perSec.

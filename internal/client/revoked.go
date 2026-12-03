@@ -103,6 +103,15 @@ func RevokeSelf(pub ed25519.PublicKey) error {
 	if err != nil {
 		return err
 	}
+	// The person's revision first: their open sessions re-key when it is
+	// higher than when they began (revision.go).
+	p, err := userRevisionPath()
+	if err != nil {
+		return err
+	}
+	if err := raiseRevision(p, 0o600); err != nil {
+		return err
+	}
 	m[ownerID(pub)] = true
 	return saveRevoked(m)
 }

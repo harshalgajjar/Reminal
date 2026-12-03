@@ -459,6 +459,13 @@ func RemoveOwner(target string) (Owner, int, error) {
 	idx := m[0]
 	o := of.Owners[idx]
 	of.Owners = append(of.Owners[:idx], of.Owners[idx+1:]...)
+	// The revision first: every open session re-keys when it is higher
+	// than when the session began (revision.go). Raised and the list then
+	// not written is one restart more; the other way round would be a
+	// revoke a session never hears of.
+	if err := raiseRevision(machineRevisionPath(), 0o644); err != nil {
+		return Owner{}, 0, sudoHint(err, ownersDir())
+	}
 	if err := saveOwners(of); err != nil {
 		return Owner{}, 0, err
 	}

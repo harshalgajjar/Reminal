@@ -4,6 +4,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 
 	"reminal/internal/client"
@@ -27,6 +28,15 @@ func runDaemon(args []string) error {
 			if client.TellDirectoryHostsHere(sayServiceWait) {
 				os.Exit(client.NudgeServiceDownExit)
 			}
+			return nil
+		case "--sign-out":
+			// `reminal owners revoke` under sudo runs this as the person:
+			// sign their open sessions out, and say what was done. Never as
+			// root, whose home is not theirs.
+			if client.ActingForAPerson() {
+				return errors.New("signing sessions out is done as the person whose sessions they are, not as root")
+			}
+			saySignedOut(client.RekeySessions())
 			return nil
 		}
 	}
