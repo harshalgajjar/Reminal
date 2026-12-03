@@ -5220,9 +5220,25 @@
         // machine (a session open there will do), and is the one its own
         // `reminal doctor` and `reminal owners` give.
         if (!svcDown.firstChild) {
+          const START = 'reminal daemon --install';
+          const what = document.createElement('div');
+          what.textContent = "This machine's reminal service isn't running.";
+          const how = document.createElement('div');
           const cmd = document.createElement('code');
-          cmd.textContent = 'reminal daemon --install';
-          svcDown.append("This machine's reminal service isn't running. To start it, run this on that machine: ", cmd);
+          cmd.textContent = START;
+          // A button, since a tap does not always select text on a phone.
+          const copy = document.createElement('button');
+          copy.type = 'button';
+          copy.className = 'own-copy svc-copy';
+          copy.textContent = 'Copy';
+          copy.addEventListener('click', async (e) => {
+            e.stopPropagation(); // the row behind it opens a session
+            try { await navigator.clipboard.writeText(START); copy.textContent = 'Copied'; }
+            catch (_) { copy.textContent = 'Select it to copy'; }
+            setTimeout(() => { copy.textContent = 'Copy'; }, 2000);
+          });
+          how.append('To start it, run this on that machine: ', cmd, ' ', copy);
+          svcDown.append(what, how);
         }
       } else if (svcDown) svcDown.remove();
       // Colour the (online) machine dot by what its sessions need — anything
