@@ -485,15 +485,6 @@ var harnessLoginScreens = map[string][]loginRow{
 		`pastecodehereifprompted>?`,
 		`openingbrowsertosignin(?:withyourclaudeaccount)?`,
 		`browserdidn.?topen\?usetheurl(?:belowtosignin)?(?:\(c(?:to)?(?:copy)?\)?)?`,
-		// 2.1.335: its sign-in that takes the address of a page that would
-		// not load (takesPastedAddress). The label above the box it waits
-		// at, the help under it, and the error when the address is for
-		// another sign-in — each the CLI's own row, whole, so an agent's
-		// sentence about pasting an address is not it.
-		`(?:ifyouendonapagethatwon.?tload,comebackandpasteitsaddress\.)?first,signinattheurlbelow`,
-		`ifapagewon.?tloadaftersign-in,pasteitsaddresshereandnowhereelse\.copyitonlyfromyourownbrowser`,
-		`don.?tpasteanythinghere\.ifyourbrowsercan.?treachthiscomputer,pressctrl\+c,startclaudecode,andrun/login\.signinagainthere,thenpastetheaddressofthepagethatwon.?tload`,
-		`thataddressdoesn.?tmatchthissign-in\.signinattheurlonthisscreen,thenpastethewholeaddressofthepagethatwon.?tload`,
 		// A sign-in from an organization this machine does not take: the
 		// last row of what it says ("Your authentication token belongs to
 		// organization …, but this machine requires …"), which stays above
@@ -542,7 +533,7 @@ var harnessLoginScreens = map[string][]loginRow{
 		// Remote Control's sign-in on this machine, expired or no longer
 		// trusted, by its code (after the session's name when it has one).
 		`(?:[^·:()"]{1,64}\()?(?:session_stale_relogin\)?:thesign-inonthismachinehasexpired|untrusted_device\)?:theservernolongeracceptsthismachine.?sdeviceproof)\.signinagainonthismachine,thenopenthesessionagain`,
-	), claudeNothingSent, claudeResumeSignIn, claudeGatewaySignIn),
+	), claudeNothingSent, claudeResumeSignIn, claudeGatewaySignIn, claudePasteAddressSignIn),
 }
 
 // opencodeGitLabKeyMissing is the same from OpenCode's GitLab provider, which
