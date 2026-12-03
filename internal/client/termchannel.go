@@ -284,6 +284,7 @@ func (o *termOrder) forgetOldest() {
 	}
 	delete(o.last, oldest)
 	delete(o.held, oldest)
+	delete(o.holdGen, oldest)
 	delete(o.used, oldest)
 	for s, r := range o.root {
 		if r == oldest {
@@ -386,17 +387,12 @@ func (a *Agent) typeTermInput(stream uint32, n uint64, enc string, from termAckP
 		// termHoldMax all the same (releaseTermHeld).
 		fresh, held := a.termIn.keep(count, heldIn{n: n, stream: stream, enc: enc, from: from})
 		if held > termHeldMax {
-			a.typeTermPieces(a.termIn.releaseHeld(count))
+			a.typeTermPieces(count, a.termIn.releaseHeld(count))
 			return nil
 		}
 		if fresh && held == 1 {
-			if a.termIn.holdGen == nil {
-				a.termIn.holdGen = map[uint32]uint64{}
-			}
-			a.termIn.holdGen[count]++
-			gen := a.termIn.holdGen[count]
 			a.askTermGap(from, stream, before)
-			time.AfterFunc(termHoldMax, func() { a.releaseTermHeld(count, gen) })
+			a.armTermRelease(count)
 		}
 		return nil
 	}
@@ -428,12 +424,25 @@ func (a *Agent) typeHeldNext(count uint32) {
 		}
 		if !a.typeTermPiece(p) {
 			// Not in the terminal: back in the hold, uncounted, for the
-			// viewer's copy again or the release.
+			// viewer's copy again or a release armed anew.
 			a.termIn.last[count] = p.n - 1
 			a.termIn.keep(count, p)
+			a.armTermRelease(count)
 			return
 		}
 	}
+}
+
+// armTermRelease starts a new hold on count, with its own release after
+// termHoldMax (holdGen: one armed for an earlier hold leaves it alone).
+// termIn.mu held.
+func (a *Agent) armTermRelease(count uint32) {
+	if a.termIn.holdGen == nil {
+		a.termIn.holdGen = map[uint32]uint64{}
+	}
+	a.termIn.holdGen[count]++
+	gen := a.termIn.holdGen[count]
+	time.AfterFunc(termHoldMax, func() { a.releaseTermHeld(count, gen) })
 }
 
 // releaseTermHeld types what count holds past a gap that did not fill in
@@ -447,14 +456,26 @@ func (a *Agent) releaseTermHeld(count uint32, gen uint64) {
 	}
 	if ps := a.termIn.releaseHeld(count); len(ps) > 0 {
 		log.Printf("typed %d piece(s) of input past a gap that did not fill (from %d)", len(ps), ps[0].n)
-		a.typeTermPieces(ps)
+		a.typeTermPieces(count, ps)
 	}
 }
 
-// typeTermPieces types pieces already counted, in order. termIn.mu held.
-func (a *Agent) typeTermPieces(ps []heldIn) {
-	for _, p := range ps {
-		a.typeTermPiece(p)
+// typeTermPieces types pieces already counted, in order. At the first that
+// cannot be typed (the session asleep, or the terminal refusing a write),
+// it and the rest go back in the hold, uncounted from it, with a release
+// armed anew: counted but never typed, the next ack would confirm them to
+// the viewer, and they would leave its chip unsaid. termIn.mu held.
+func (a *Agent) typeTermPieces(count uint32, ps []heldIn) {
+	for i, p := range ps {
+		if a.typeTermPiece(p) {
+			continue
+		}
+		a.termIn.last[count] = p.n - 1
+		for _, q := range ps[i:] {
+			a.termIn.keep(count, q)
+		}
+		a.armTermRelease(count)
+		return
 	}
 }
 

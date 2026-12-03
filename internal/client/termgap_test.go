@@ -3,7 +3,10 @@
 
 package client
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 // Two relay sockets feed one count (a new stream linked to the old): the new
 // socket's next piece can reach the machine before the old socket's last
@@ -70,5 +73,34 @@ func TestPiecesHeldPastAGapAreTypedWhenItNeverFills(t *testing.T) {
 	}
 	if o.take(1, 2, relay) || !o.take(2, 5, relay) {
 		t.Fatal("after the release, the count did not go on from the last released piece")
+	}
+}
+
+// Held pieces that cannot be typed when their gap is gone over (the session
+// asleep, or the terminal refusing a write) stay held, uncounted, with a
+// release armed anew: counted but never typed, the next ack would confirm
+// them to the viewer and they would leave its chip unsaid. The same for a
+// piece the filled gap would type next.
+func TestHeldPiecesThatCannotBeTypedStayHeld(t *testing.T) {
+	saved := termHoldMax
+	termHoldMax = time.Hour // armed, never fired here
+	defer func() { termHoldMax = saved }()
+	const relay = false
+	a := &Agent{}
+	a.sleeping.Store(true)
+	a.termIn.mu.Lock()
+	defer a.termIn.mu.Unlock()
+	o := &a.termIn
+	o.take(1, 1, relay)
+	o.link(2, 1)
+	o.take(2, 3, relay)
+	o.take(2, 4, relay)
+	a.typeTermPieces(1, o.releaseHeld(1))
+	if o.last[1] != 2 || len(o.held[1]) != 2 || o.holdGen[1] != 1 {
+		t.Fatalf("after a release that typed nothing: last %d, %d held, release armed %d times; want 2, 2, 1", o.last[1], len(o.held[1]), o.holdGen[1])
+	}
+	a.typeHeldNext(1)
+	if o.last[1] != 2 || len(o.held[1]) != 2 || o.holdGen[1] != 2 {
+		t.Fatalf("after a next piece that could not be typed: last %d, %d held, release armed %d times; want 2, 2, 2", o.last[1], len(o.held[1]), o.holdGen[1])
 	}
 }
