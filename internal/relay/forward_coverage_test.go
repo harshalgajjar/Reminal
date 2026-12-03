@@ -48,6 +48,7 @@ var exemptFromSessionForwarding = map[protocol.MessageType]string{
 	protocol.TypeTunnelReq:      "tunnels unsupported on this relay",
 	protocol.TypeTunnelReqBody:  "tunnels unsupported on this relay",
 	protocol.TypeTunnelResp:     "tunnels unsupported on this relay",
+	protocol.TypeTunnelRespAck:  "tunnels unsupported on this relay",
 	protocol.TypeTunnelWSOpen:   "tunnels unsupported on this relay",
 	protocol.TypeTunnelWSOpened: "tunnels unsupported on this relay",
 	protocol.TypeTunnelWSData:   "tunnels unsupported on this relay",

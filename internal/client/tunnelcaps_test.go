@@ -23,7 +23,7 @@ func TestTunnelTellsTheRelayItsPINIsLong(t *testing.T) {
 	if slices.Contains(tunnelCaps("123456"), "long_pin") {
 		t.Fatal("a six-digit PIN claimed long_pin")
 	}
-	for _, c := range []string{"req_chunk", "ws_subproto"} {
+	for _, c := range []string{"req_chunk", "ws_subproto", "resp_acks"} {
 		if !slices.Contains(tunnelCaps("123456"), c) {
 			t.Fatalf("lost %s", c)
 		}
