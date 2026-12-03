@@ -186,6 +186,7 @@ export class SessionRoom {
   private pendingWSOpens: Map<string, {
     resolve: (subprotocol: string | null) => void;
     timeout: ReturnType<typeof setTimeout>;
+    tunnelId?: string; // the tunnel socket that was asked (Attachment.tunnelId)
   }> = new Map();
 
   // Overridable for tests only (wrangler dev --var); production uses the
@@ -312,7 +313,7 @@ export class SessionRoom {
     // A proxied WebSocket visitor: forward the frame verbatim to the agent,
     // before any control-message parsing (these are opaque app frames).
     if (attachment.role === "visitor") {
-      const tunnel = this.authedTunnel();
+      const tunnel = this.tunnelFor(attachment); // the tunnel it rides, and only that one
       if (!tunnel || tunnel.readyState !== WebSocket.OPEN) {
         try { ws.close(1011, "reminal: tunnel offline"); } catch { /* already closing */ }
         return;
@@ -402,15 +403,15 @@ export class SessionRoom {
             return;
           }
           if (parsed.type === "tunnel_ws_opened") {
-            this.handleTunnelWSOpened(parsed.data ?? "");
+            this.handleTunnelWSOpened(ws, parsed.data ?? "");
             return;
           }
           if (parsed.type === "tunnel_ws_data") {
-            this.handleTunnelWSDataFromAgent(parsed.data ?? "");
+            this.handleTunnelWSDataFromAgent(ws, parsed.data ?? "");
             return;
           }
           if (parsed.type === "tunnel_ws_close") {
-            this.handleTunnelWSCloseFromAgent(parsed.data ?? "");
+            this.handleTunnelWSCloseFromAgent(ws, parsed.data ?? "");
             return;
           }
           // tunnel sockets don't broadcast to viewers; ignore anything else.
@@ -493,6 +494,9 @@ export class SessionRoom {
       // ends with an error; one still awaiting its head resolves to a 502.
       // Requests sent on another socket are not touched.
       this.failTunnelReqsOf(ws);
+      // And the visitor WebSockets riding it close, its waiting handshakes
+      // settled, for the same reason.
+      this.endVisitorsOf(attachment.tunnelId);
       // A tunnel socket that never authenticated, or one replaced by another
       // that has, leaving changes nothing more for the visitors.
       if (!attachment.authed || this.authedTunnel(ws)) return;
@@ -510,7 +514,7 @@ export class SessionRoom {
       await armAlarm(this.state, "SessionRoom", Date.now() + this.orphanTTL);
     } else if (attachment.role === "visitor") {
       // Visitor hung up: tell the agent to close the backend connection.
-      const tunnel = this.authedTunnel();
+      const tunnel = this.tunnelFor(attachment);
       if (tunnel?.readyState === WebSocket.OPEN && attachment.streamId) {
         // Carry the browser's close code + reason so the backend learns why the
         // visitor left, instead of just seeing the socket vanish.
@@ -677,7 +681,8 @@ export class SessionRoom {
         (await this.state.storage.get<string>("pinHash")) ?? "",
       );
       await this.state.storage.put({ ownerHash: owner[0], ownerUntil: Date.now() + this.ownerKeep });
-      ws.serializeAttachment({ role: attachment.role, authed: true } satisfies Attachment);
+      ws.serializeAttachment({ role: attachment.role, authed: true,
+        ...(attachment.role === "tunnel" ? { tunnelId: crypto.randomUUID() } : {}) } satisfies Attachment);
       // The agent is told where the session is served (place.ts).
       const relay = attachment.role === "agent" ? await this.relayPlace(attachment.edge) : null;
       ws.send(JSON.stringify(relay ? { type: "auth_ok", relay } : { type: "auth_ok" }));
@@ -1012,7 +1017,9 @@ export class SessionRoom {
     const streamId = crypto.randomUUID();
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
-    server.serializeAttachment({ role: "visitor", authed: true, streamId } satisfies Attachment);
+    // It rides this tunnel socket, and only this one (Attachment.tunnelId).
+    const tunnelId = (tunnel.deserializeAttachment() as Attachment)?.tunnelId;
+    server.serializeAttachment({ role: "visitor", authed: true, streamId, ...(tunnelId ? { tunnelId } : {}) } satisfies Attachment);
     this.state.acceptWebSocket(server);
 
     const headers: Record<string, string> = {};
@@ -1047,7 +1054,7 @@ export class SessionRoom {
           this.pendingWSOpens.delete(streamId);
           resolve(null);
         }, WS_OPEN_TIMEOUT_MS);
-        this.pendingWSOpens.set(streamId, { resolve, timeout });
+        this.pendingWSOpens.set(streamId, { resolve, timeout, tunnelId });
       });
     }
     try {
@@ -1080,13 +1087,13 @@ export class SessionRoom {
 
   // handleTunnelWSDataFromAgent delivers a backend→visitor frame to the right
   // visitor socket.
-  private handleTunnelWSDataFromAgent(dataJSON: string) {
+  private handleTunnelWSDataFromAgent(from: WebSocket, dataJSON: string) {
     let m: any = null;
     try { m = JSON.parse(dataJSON); } catch { return; }
     const streamId = m?.stream_id;
     if (!streamId) return;
     const sock = this.getVisitorSocket(streamId);
-    if (!sock || sock.readyState !== WebSocket.OPEN) return;
+    if (!sock || sock.readyState !== WebSocket.OPEN || !this.ridesOn(sock.deserializeAttachment() as Attachment, from)) return;
     const bytes = typeof m.data === "string" ? base64ToBytes(m.data) : new Uint8Array();
     try {
       if (m.binary) sock.send(bytes);
@@ -1096,7 +1103,7 @@ export class SessionRoom {
 
   // handleTunnelWSCloseFromAgent closes the visitor socket because the backend
   // side ended.
-  private handleTunnelWSCloseFromAgent(dataJSON: string) {
+  private handleTunnelWSCloseFromAgent(from: WebSocket, dataJSON: string) {
     let m: any = null;
     try { m = JSON.parse(dataJSON); } catch { return; }
     const streamId = m?.stream_id;
@@ -1104,8 +1111,9 @@ export class SessionRoom {
     // A close can arrive because the backend DIAL failed, i.e. before any
     // tunnel_ws_opened. Settle the waiting handshake now instead of letting it
     // sit out the full timeout.
-    this.settleWSOpen(streamId, null);
+    this.settleWSOpenFrom(from, streamId, null);
     const sock = this.getVisitorSocket(streamId);
+    if (sock && !this.ridesOn(sock.deserializeAttachment() as Attachment, from)) return; // not its tunnel
     if (sock) {
       // Pass the backend's close code + reason through so the browser learns
       // WHY the socket closed. Some codes can't be sent from this side; fall
@@ -1122,11 +1130,19 @@ export class SessionRoom {
 
   // handleTunnelWSOpened carries the subprotocol the backend picked, releasing
   // the visitor's held 101 (see handleTunnelWS).
-  private handleTunnelWSOpened(dataJSON: string) {
+  private handleTunnelWSOpened(from: WebSocket, dataJSON: string) {
     let m: any = null;
     try { m = JSON.parse(dataJSON); } catch { return; }
     if (!m?.stream_id) return;
-    this.settleWSOpen(m.stream_id, typeof m.subprotocol === "string" ? m.subprotocol : "");
+    this.settleWSOpenFrom(from, m.stream_id, typeof m.subprotocol === "string" ? m.subprotocol : "");
+  }
+
+  // settleWSOpenFrom is settleWSOpen for an answer from tunnel socket from:
+  // only the tunnel that was asked settles a handshake.
+  private settleWSOpenFrom(from: WebSocket, streamId: string, subprotocol: string | null) {
+    const pending = this.pendingWSOpens.get(streamId);
+    if (pending?.tunnelId && (from.deserializeAttachment() as Attachment)?.tunnelId !== pending.tunnelId) return;
+    this.settleWSOpen(streamId, subprotocol);
   }
 
   // settleWSOpen resolves a pending handshake exactly once and clears its timer.
@@ -1136,6 +1152,39 @@ export class SessionRoom {
     this.pendingWSOpens.delete(streamId);
     clearTimeout(pending.timeout);
     pending.resolve(subprotocol);
+  }
+
+  // tunnelFor is the tunnel socket a visitor rides (Attachment.tunnelId),
+  // open and authenticated, or null when it has gone. A visitor from before
+  // ids rides whichever tunnel is authenticated.
+  private tunnelFor(visitor: Attachment): WebSocket | null {
+    if (!visitor.tunnelId) return this.authedTunnel();
+    for (const t of this.getSockets("tunnel")) {
+      const a = t.deserializeAttachment() as Attachment;
+      if (a?.authed && a.tunnelId === visitor.tunnelId && t.readyState === WebSocket.OPEN) return t;
+    }
+    return null;
+  }
+
+  // ridesOn says whether a frame about a visitor, from tunnel socket from,
+  // comes from the tunnel the visitor rides.
+  private ridesOn(visitor: Attachment, from: WebSocket): boolean {
+    if (!visitor.tunnelId) return true;
+    return (from.deserializeAttachment() as Attachment)?.tunnelId === visitor.tunnelId;
+  }
+
+  // endVisitorsOf closes the visitor sockets that ride the tunnel with id
+  // tunnelId, and settles the handshakes that waited on it: nothing else can
+  // carry their frames, even when the agent has connected again since.
+  private endVisitorsOf(tunnelId: string | undefined) {
+    if (!tunnelId) return;
+    for (const [streamId, p] of [...this.pendingWSOpens]) {
+      if (p.tunnelId === tunnelId) this.settleWSOpen(streamId, null);
+    }
+    for (const v of this.getSockets("visitor")) {
+      if ((v.deserializeAttachment() as Attachment)?.tunnelId !== tunnelId) continue;
+      try { v.close(1011, "reminal: tunnel disconnected"); } catch { /* already closing */ }
+    }
   }
 
   private getVisitorSocket(streamId: string): WebSocket | null {

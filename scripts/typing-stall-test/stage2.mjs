@@ -558,6 +558,73 @@ async function chipCount(freeze) {
   await ctx.close();
 }
 
+// q: what was typed for one session stays that session's, when the tab
+// switches between two sessions of the machine. (1) Keys left undelivered in
+// A (its machine restarted, as d) are not B's: B's chip says nothing of them
+// and Send there types none of them; back in A they are there, to send or
+// discard. (2) Keys held for B while its socket is down, when the person
+// switches to A, are not dropped unsaid: kept as undelivered for B, and said
+// there on coming back.
+async function caseQ() {
+  let B = '', BP = '';
+  try {
+    const out = execSync(`${BIN} new "second rig" 2>&1`, { encoding: 'utf8', timeout: 20000 });
+    const join = (out.match(/Join:\s*(\S+)/) || [])[1] || '';
+    B = (join.match(/[?&]s=([A-Za-z0-9]+)/) || [])[1] || '';
+    BP = (join.match(/#p=(\d+)/) || [])[1] || '';
+  } catch (_) {}
+  const A = SID, AP = (url.match(/#p=(\d+)/) || [])[1] || '';
+  const { ctx, page, ready } = await open();
+  const typeKeys = (s) => page.evaluate(async (s) => { for (const c of s) { window.__term.input(c, true); await new Promise((r) => setTimeout(r, 120)); } }, s);
+  // As the page switches when a session is picked (connectToSession: the
+  // session left first, then the new one dialled).
+  const switchTo = async (s, p) => {
+    await page.evaluate(({ s, p }) => { connectToSession(s, p); }, { s, p });
+    return page.waitForFunction((s) => { try { return sessionId === s && inputLive(); } catch (_) { return false; } }, s, { timeout: 30000 }).then(() => true, () => false);
+  };
+  const typed = async (k) => page.evaluate((k) => { const b = window.__term.buffer.active; let n = 0; for (let i = 0; i < b.length; i++) if (b.getLine(i).translateToString(true).includes(k)) n++; return n; }, k);
+  const three = /^3 characters may not have been delivered$/;
+  // (1) Undelivered in A.
+  await typeKeys('echo QQ1\r');
+  await page.waitForTimeout(2000);
+  await page.evaluate(() => { window.__dropInner.add('data'); window.__dropTerm = true; });
+  await typeKeys('zq7');
+  await page.waitForTimeout(500);
+  try { execSync(`${BIN} restart ${A}`, { stdio: 'ignore', timeout: 20000 }); } catch (_) {}
+  await page.waitForFunction(() => window.__td.log.some((x) => x.k === 'ws-in' && x.type === 'agent_online'), null, { timeout: 30000 }).catch(() => {});
+  await page.evaluate(() => { window.__dropInner.clear(); window.__dropTerm = false; });
+  await page.waitForTimeout(17000); // the wait for its offer, then the note
+  const inA = await state(page);
+  const toB = await switchTo(B, BP);
+  await page.waitForTimeout(2000);
+  const onB = await state(page);
+  // Send, if B shows it: it must type nothing of A's.
+  await page.evaluate(() => { const b = document.getElementById('held-send'); if (b && !b.hidden && !document.getElementById('held-chip').hidden) b.click(); });
+  await page.waitForTimeout(3000);
+  const zq7OnB = await typed('zq7');
+  // (2) Held for B, its socket down, when the person switches to A.
+  await page.evaluate(() => { window.__wsBlockUntil = Date.now() + 60000; try { ws.close(); } catch (_) {} });
+  await page.waitForTimeout(1500);
+  await typeKeys('zr5');
+  await page.waitForTimeout(500);
+  const heldOnB = await state(page);
+  await page.evaluate(() => { window.__wsBlockUntil = 0; });
+  const toA = await switchTo(A, AP);
+  await page.waitForTimeout(2000);
+  const backA = await state(page);
+  const zr5OnA = await typed('zr5');
+  const toB2 = await switchTo(B, BP);
+  await page.waitForTimeout(2000);
+  const backB = await state(page);
+  const r = { once: 1, tail: [] };
+  const ok = ready && !!B && toB && toA && toB2 && three.test(inA.chip) &&
+    onB.undelivered === 0 && !/delivered/.test(onB.chip) && zq7OnB === 0 &&
+    /typed, waiting for it to connect/.test(heldOnB.chip) && three.test(backA.chip) && zr5OnA === 0 && three.test(backB.chip);
+  report('q: a switch keeps what was typed for each session', ok, r, backB,
+    ` | in A "${inA.chip}" | on B "${onB.chip}", Send typed A's keys ${zq7OnB}x (want 0) | held on B "${heldOnB.chip}" | back in A "${backA.chip}", B's keys typed there ${zr5OnA}x (want 0) | back in B "${backB.chip}" | switched ${toB}/${toA}/${toB2}`);
+  await ctx.close();
+}
+
 const only = process.env.CASES || 'a,b,c,d,e,f,g,h,i,k';
 if (only.includes('a')) await caseA();
 if (only.includes('b')) await caseB();
@@ -575,5 +642,6 @@ if (only.includes('m')) await caseM();
 if (only.includes('n')) await caseN();
 if (only.includes('o')) await caseO();
 if (only.includes('p')) await caseP();
+if (only.includes('q')) await caseQ();
 await browser.close();
 process.exit(missed ? 1 : 0);
