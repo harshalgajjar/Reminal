@@ -98,6 +98,14 @@ then asked for from the byte reached (at most 40 times for a file, each after a 
 nothing), and all of it is checked as the one file. The rest is asked for
 as the rest of the file the first answer named (`If-Range`), so a file
 that changed at the server meanwhile is not pieced together from both.
+live.reminal.app's paths carry a version or a commit, so a file there never
+changes in place; this matters for a mirror named in
+`REMINAL_VOICE_ASSETS` whose files can.
+
+Copies under a hash no longer expected are removed by the first start that
+stores the new ones. Two tabs on different reminal versions, open at the
+same address across a release that changed a file, each remove the
+other's copy and download again until the older tab is reloaded.
 
 ### Integrity
 
