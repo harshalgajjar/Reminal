@@ -74,6 +74,10 @@ var loginRowCases = []loginRowCase{
 	{prog: "codex", row: "■ enterprise IdP identity changed; sign in again and reconnect"},
 	// Codex 0.169.0: a Codex account it cannot refresh.
 	{prog: "codex", row: "■ Codex account has no refresh token; sign in again"},
+	// Codex 0.174.0: a turn stopped for the provider's gateway sign-in, or
+	// for a sign-in of its credential still in progress.
+	{prog: "codex", row: "■ Gateway sign-in required. Choose Sign in or Reconnect, then retry your request"},
+	{prog: "codex", row: "■ Another sign-in for this credential is in progress. Finish or cancel it, then retry."},
 	// Qwen Code 0.26.9: a message turned away for want of a login, its /auth
 	// flow, its signed-out state, no provider, signing in through the
 	// browser, and a plan without Qwen Code (the plan's name is a hole:
@@ -611,6 +615,8 @@ func TestAnAgentsOwnTextIsNotALoginAfterAll(t *testing.T) {
 		{"Crush's plain words in an answer", "crush", "  You are not logged in to any platform"},
 		{"Qwen's words with no mark of its own", "qwen", "  Refresh token expired or invalid. Please use /auth to re-authenticate."},
 		{"Codex's words with no mark of its own", "codex", "  Your session has expired. Please reauthenticate."},
+		{"Codex's gateway words with no mark of its own", "codex", "  Gateway sign-in required. Choose Sign in or Reconnect, then retry your request"},
+		{"Codex's gateway words quoted in an answer", "codex", "• It said: Gateway sign-in required. Choose Sign in or Reconnect, then retry your request"},
 		{"pi's words with no Error: of its own", "pi", "  Your session has expired. Please reauthenticate."},
 		{"pi naming no provider of its own", "pi", " Error: No API key found for staging-server"},
 		// opencode 1.19.6's GitLab words carried on, and Cline's menu and
