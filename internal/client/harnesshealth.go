@@ -690,6 +690,14 @@ func harnessLoginRowIn(l loginLines, i int, rs []loginRow) bool {
 	}
 	bottom := i >= l.bottomFrom
 	lead, core, ok := l.core(i)
+	// A notice led by a CLI's own mark ("■ Your access token could not be
+	// refreshed …") on a conversation row is history once a later turn — an
+	// agent's reply — follows it: the session signed in again and went on.
+	// A sign-in screen's rows are led by no such mark (a menu's cursor, or
+	// nothing), so a screen still showing is read as before.
+	if ok && !bottom && strings.ContainsAny(lead, harnessNoticeMarks) && l.turnAfter(i) {
+		return false
+	}
 	for _, r := range rs {
 		if r.bottom && !bottom {
 			continue
@@ -780,6 +788,11 @@ func (l loginLines) inAnswer(i int) bool {
 	}
 	return false
 }
+
+// harnessNoticeMarks are the marks CLIs lead a notice's row with: Codex's
+// "■", the "✕" of others, Claude Code's "●", "⏺" and "⎿" (each loginMarked's
+// marks, and "⏺" for Claude Code's other reply mark).
+const harnessNoticeMarks = "■✕●⏺⎿"
 
 // turnAfter reports whether a later turn follows row i, marked by an agent's
 // reply below it — a row the model leads a reply with: "⏺" or "●" (Claude

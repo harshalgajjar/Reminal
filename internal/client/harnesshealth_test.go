@@ -330,6 +330,35 @@ func TestAKeyRefusalWorkedPastIsNotRefused(t *testing.T) {
 	}
 }
 
+// The same history guard holds for any CLI's login notice led by its own mark
+// (Codex's "■", Qwen Code's "✕"): one with a later reply under it is
+// history, while one that is the last turn still counts — an empty input box
+// with its placeholder text and the status rows are not a turn.
+func TestAMarkedLoginNoticeWorkedPastIsNotTheAgents(t *testing.T) {
+	codexIdle := "\n› Ask Codex to do anything\n\n  gpt-5.5 high · ~/project\n  ? for shortcuts"
+	qwenIdle := "\n╭──────────────────────────────────────────╮\n│ >   Type your message                     │\n╰──────────────────────────────────────────╯\n  ~/project        no sandbox        qwen3-coder"
+	for _, c := range []struct{ name, prog, notice, reply, idle string }{
+		{"Codex's expired session", "codex",
+			"■ Your session has expired. Please reauthenticate.",
+			"• Hi! Signed in again; what should I work on?", codexIdle},
+		{"Codex's refresh token", "codex",
+			"■ Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.",
+			"• Signed in again. Picking the task back up.", codexIdle},
+		{"Qwen Code's lapsed sign-in", "qwen",
+			"✕ Refresh token expired or invalid. Please use /auth to re-authenticate.",
+			"✦ Done: the tests pass.", qwenIdle},
+	} {
+		last := c.notice + "\n" + c.idle
+		if !harnessProblemIn(attentionProbeTail(last, harnessRows), c.prog) {
+			t.Errorf("%s: the notice as the last turn was missed:\n%s", c.name, last)
+		}
+		worked := c.notice + "\n\n› hi\n\n" + c.reply + "\n" + c.idle
+		if harnessProblemIn(attentionProbeTail(worked, harnessRows), c.prog) {
+			t.Errorf("%s: a notice worked past by a later reply was read as logged out:\n%s", c.name, worked)
+		}
+	}
+}
+
 // Another program's login, printed by one of the agent's tools, is not the
 // agent's. Such a line sits in the conversation above the prompt; a CLI's own
 // notice sits on its bottom rows.
