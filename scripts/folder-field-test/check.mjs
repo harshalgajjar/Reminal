@@ -227,6 +227,35 @@ const DESK = { viewport: { width: 1280, height: 860 } };
   await p.context().close();
 }
 
+// A field narrower than the list's least width, near the screen's edge in a
+// dialog: the list right-aligned to the field, growing left, inside the
+// dialog and 16 px clear of the screen's edges. With room, it is its least
+// width, the field's right edge its own.
+{
+  const p = await open({ ...devices['iPhone 13'], viewport: { width: 390, height: 844 } });
+  await p.evaluate(() => {
+    const box = document.getElementById('ffbox');
+    box.setAttribute('role', 'dialog');
+    Object.assign(box.style, { left: 'auto', right: '8px', width: '260px', padding: '8px' });
+    document.getElementById('ff').style.width = '180px';
+    document.querySelector('.ff-wrap').style.textAlign = 'right';
+  });
+  await p.tap('#ff');
+  await listed(p, 'Desktop');
+  const at = await p.evaluate(() => { const l = document.querySelector('.of-list').getBoundingClientRect(), f = document.getElementById('ff').getBoundingClientRect(), d = document.getElementById('ffbox').getBoundingClientRect(); return { l: [Math.round(l.left), Math.round(l.right), Math.round(l.width)], f: [Math.round(f.left), Math.round(f.right)], d: [Math.round(d.left), Math.round(d.right)], vw: innerWidth }; });
+  ok(at.l[1] <= at.vw - 16 && at.l[0] >= 16 && at.l[0] >= at.d[0] && at.l[1] <= at.d[1] && at.l[1] === Math.min(at.f[1], at.d[1], at.vw - 16) && at.l[2] >= at.f[1] - at.f[0],
+    'a narrow field near the edge: its list right-aligned to it, inside the dialog and 16 px clear of the screen', 'inside ' + JSON.stringify(at));
+  await shot(p, 'inside-390');
+  await p.context().close();
+  const q = await open(DESK, 'width:200px;box-sizing:border-box;font-size:14px;padding:8px 10px');
+  await q.evaluate(() => { document.getElementById('ffbox').style.left = '400px'; });
+  await q.focus('#ff');
+  await listed(q, 'Desktop');
+  const room = await q.evaluate(() => { const l = document.querySelector('.of-list').getBoundingClientRect(), f = document.getElementById('ff').getBoundingClientRect(); return { lw: Math.round(l.width), lr: Math.round(l.right), fr: Math.round(f.right) }; });
+  ok(room.lw === 280 && room.lr === room.fr, 'with room: the list its least width (280 px), right-aligned to its field', 'room ' + JSON.stringify(room));
+  await q.context().close();
+}
+
 // The list's text follows its field (13 px on a board, 14 in a dialog).
 {
   const p = await open(DESK, 'width:100%;box-sizing:border-box;font-size:13px;padding:6px 8px');

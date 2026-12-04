@@ -4907,6 +4907,8 @@
     // opts.machine()'s). Recent folders: folderRecents / folderStarted.
     const FOLDERS_KEPT = 'reminal-recent-folders', FOLDERS_RECENT = 5, FOLDERS_RECENT_TYPING = 3;
     const FOLDER_ASK_WAIT_MS = 5000, FOLDER_DEBOUNCE_MS = 120, FOLDER_SPIN_AFTER_MS = 300;
+    // How narrow a folder field's list may be, where it has room (place).
+    const FOLDER_LIST_MIN = 280;
     // Names in the order a person reads them, as Finder and Explorer show them.
     // Punctuation is passed over ("JobSearch" before "Jobs-old"); names that differ
     // only in it keep one order.
@@ -5017,6 +5019,16 @@
         const up = below < 220 && above > below;
         list.classList.toggle('of-up', up);
         list.style.maxHeight = Math.max(120, Math.min(list.dataset.cap ? +list.dataset.cap : 320, (up ? above : below) - 16)) + 'px';
+        // Across: as wide as its field, and at least FOLDER_LIST_MIN; wider
+        // than the field, its right edge at the field's, growing left; never
+        // past the screen's edges (16 px clear) nor the dialog it is in.
+        const left = (vv ? vv.offsetLeft : 0) + 16, right = (vv ? vv.offsetLeft + vv.width : window.innerWidth) - 16;
+        const box = input.closest('[role="dialog"], dialog, .od-card'), b = box ? box.getBoundingClientRect() : null;
+        const lo = b ? Math.max(left, b.left) : left, hi = b ? Math.min(right, b.right) : right;
+        const w = Math.max(r.width, Math.min(FOLDER_LIST_MIN, hi - lo));
+        const x = Math.max(lo, Math.min(w > r.width ? r.right - w : r.left, hi - w));
+        const p = (list.offsetParent || input.parentElement).getBoundingClientRect();
+        Object.assign(list.style, { left: (x - p.left) + 'px', right: 'auto', width: w + 'px', minWidth: '0' });
       };
       // A path for a row, cut from its middle if it does not fit: its head
       // shrinks under a fade, its tail (dimmed parent kept apart) never does;
