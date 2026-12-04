@@ -1,0 +1,86 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>voice probe</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { background:#161b22; color:#e6edf3; margin:0;
+    font:14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  h1 { font-size:15px; margin:0; padding:12px; border-bottom:1px solid #30363d; }
+  #out { padding:8px 12px 40px; }
+  .row { padding:4px 0; border-bottom:1px solid #21262d; white-space:pre-wrap;
+    font:12px/1.4 Menlo, Monaco, "Courier New", monospace; }
+  .ok { color:#7ee787; } .bad { color:#f85149; } .dim { color:#8b949e; }
+  b { color:#e6edf3; }
+</style>
+<h1>reminal voice probe — take a photo of the whole list</h1>
+<div id="out"></div>
+<script>
+// A standalone page that finds, on this exact device, why the voice stack's
+// WebAssembly runtime cannot start. It never loads a model: it asks the
+// browser the few questions the failure turns on, printing each answer before
+// the next (riskiest last), so even a line that crashes the tab leaves the
+// earlier answers on screen to photograph.
+const out = document.getElementById('out');
+const paint = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+function line(label, state, detail) {
+  const d = document.createElement('div');
+  d.className = 'row';
+  const cls = state === true ? 'ok' : state === false ? 'bad' : 'dim';
+  const mark = state === true ? 'PASS' : state === false ? 'FAIL' : '····';
+  d.innerHTML = `<span class="${cls}">${mark}</span>  <b>${label}</b>${detail ? '  ' + detail : ''}`;
+  out.appendChild(d);
+}
+// Try to make a WebAssembly.Memory of a given maximum (in 64 KB pages), shared
+// or not. Returns '' on success or the error's words. This is the exact call
+// onnxruntime-web makes (initial 256, maximum 65536, shared) and the smaller
+// ones tell us the ceiling this browser allows.
+function tryMem(initial, maximum, shared) {
+  try { new WebAssembly.Memory(shared ? { initial, maximum, shared: true } : { initial, maximum }); return ''; }
+  catch (e) { return String((e && e.name ? e.name + ': ' : '') + ((e && e.message) || e)); }
+}
+const mb = (pages) => (pages * 64 / 1024) + ' MB';
+
+async function run() {
+  // What the browser is, and whether it is cross-origin isolated (which is
+  // what decides if a shared memory is even allowed).
+  line('userAgent', null, navigator.userAgent);
+  line('hardwareConcurrency', null, String(navigator.hardwareConcurrency || '?') + ' cores');
+  line('deviceMemory', null, (navigator.deviceMemory || '?') + ' GB (Safari reports ?)');
+  line('crossOriginIsolated', self.crossOriginIsolated === true, String(self.crossOriginIsolated));
+  line('SharedArrayBuffer defined', typeof SharedArrayBuffer !== 'undefined', typeof SharedArrayBuffer);
+  line('WebAssembly present', typeof WebAssembly === 'object', typeof WebAssembly);
+  await paint();
+
+  // A plain (non-shared) memory at rising maximums: what this browser will
+  // reserve at all.
+  for (const pages of [256, 1024, 4096, 16384, 32768, 65536]) {
+    const err = tryMem(1, pages, false);
+    line(`memory non-shared max ${mb(pages)}`, err === '', err || 'created');
+    await paint();
+  }
+
+  // A SHARED memory at rising maximums: this is the one onnxruntime-web needs,
+  // and the one we expect iOS Safari to refuse when not isolated.
+  for (const pages of [256, 1024, 4096, 16384, 65536]) {
+    const err = tryMem(16, pages, true);
+    line(`memory SHARED max ${mb(pages)}`, err === '', err || 'created');
+    await paint();
+  }
+
+  // The exact onnxruntime-web call.
+  const ortErr = tryMem(256, 65536, true);
+  line('ORT exact: shared initial 16MB max 4096MB', ortErr === '', ortErr || 'created');
+  await paint();
+
+  // The device's own speech recognition, the fallback if wasm hearing cannot run.
+  const SR = self.SpeechRecognition || self.webkitSpeechRecognition;
+  line('webkitSpeechRecognition available', !!SR, SR ? 'yes' : 'no');
+  // The device's own voice, already the Auto fallback.
+  line('speechSynthesis available', typeof speechSynthesis !== 'undefined', typeof speechSynthesis);
+  await paint();
+
+  line('done', null, 'photograph the whole list above');
+}
+run().catch((e) => line('probe crashed', false, String((e && e.message) || e)));
+</script>
