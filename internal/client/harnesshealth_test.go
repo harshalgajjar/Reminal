@@ -1007,3 +1007,54 @@ func TestABriefLogoutFrameDoesNotFlipButAHeldOneDoes(t *testing.T) {
 		t.Error("a logout notice under a moving spinner was not read as logged out")
 	}
 }
+
+// The logged-out window is keyed so a notice whose own row animates keeps one
+// key: a spinner glyph cycling, or a clock ticking. Two different notices of
+// the same rule still differ.
+func TestHarnessRowKeyHoldsThroughAnAnimatedRow(t *testing.T) {
+	if a, b := harnessRowKey("sign-in screen", "✢ Opening browser to sign in…"), harnessRowKey("sign-in screen", "✶ Opening browser to sign in…"); a != b {
+		t.Errorf("a cycling spinner glyph changed the key:\n%q\n%q", a, b)
+	}
+	if a, b := harnessRowKey("login notice", "● Login expired · retry in 3:05"), harnessRowKey("login notice", "● Login expired · retry in 2:58"); a != b {
+		t.Errorf("a ticking clock changed the key:\n%q\n%q", a, b)
+	}
+	if a, b := harnessRowKey("login notice", "● Login expired"), harnessRowKey("login notice", "● Not signed in to gateway"); a == b {
+		t.Errorf("two different notices shared a key: %q", a)
+	}
+}
+
+// A sign-in screen whose spinner glyph cycles on its own row — the row the
+// matcher returns — still goes down within the window (it did not, when the
+// window was keyed on the whole row).
+func TestAnAnimatedLogoutRowStillGoesDown(t *testing.T) {
+	restore := harnessNow
+	defer func() { harnessNow = restore }()
+	t0 := time.Unix(1_800_000_000, 0)
+	spin := []rune{'✢', '✶', '✻', '✽'}
+	a := &Agent{}
+	for i := 0; i < 20; i++ {
+		harnessNow = func() time.Time { return t0.Add(time.Duration(i) * attnInterval) }
+		a.noteHarnessHealth("Welcome to Claude Code v2.1.296\n\n "+string(spin[i%4])+" Opening browser to sign in…", "claude", false)
+	}
+	if !a.harnessDown() {
+		t.Error("a sign-in screen whose spinner cycles on its own row was not read as logged out")
+	}
+}
+
+// The row logged when the health state flips must not carry a credential: a
+// refused key's token, or a device code.
+func TestHarnessRedactMasksCredentials(t *testing.T) {
+	for _, c := range []struct{ in, mustNot string }{
+		{"Incorrect API key provided: sk-proj-6f3a9b2c1d8e4f7a0b", "sk-proj-6f3a9b2c1d8e4f7a0b"},
+		{"■ unexpected status 401: Incorrect API key provided: sk-ant-api03-AbCdEf123456", "AbCdEf123456"},
+		{"Enter code WXYZ-1234 at https://app.factory.ai/device?user_code=ABCD-5678", "WXYZ-1234"},
+		{"Enter code WXYZ-1234 at https://app.factory.ai/device?user_code=ABCD-5678", "ABCD-5678"},
+	} {
+		if got := harnessRedact(c.in); strings.Contains(got, c.mustNot) {
+			t.Errorf("redact left %q in:\n%q", c.mustNot, got)
+		}
+	}
+	if got := harnessRedact("Incorrect API key provided: sk-proj-abcdef123456"); !strings.Contains(got, "Incorrect API key provided") {
+		t.Errorf("redact dropped the frame's words: %q", got)
+	}
+}
