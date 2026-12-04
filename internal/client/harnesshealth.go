@@ -781,6 +781,30 @@ func (l loginLines) inAnswer(i int) bool {
 	return false
 }
 
+// turnAfter reports whether a later turn follows row i, marked by an agent's
+// reply below it — a row the model leads a reply with: "⏺" or "●" (Claude
+// Code), "•" (Codex), "✦" (Gemini CLI). A notice on a row of its own with a
+// reply under it is the conversation's history, not the agent's current state:
+// the session answered and went on. A reply is the reliable mark of a completed
+// turn; a bare prompt is not (an empty input box can draw its own placeholder
+// text), and when a person's input really was sent, the reply to it sits below.
+//
+// Only a reply mark counts: Claude Code leads every sub-row with "⎿" — local
+// command and bash output, "Interrupted" notes, attachment rows under a prompt
+// — none of which needs a login, so "⎿" is not read as a reply. And the scan
+// stops at bottomFrom: the status line and the prompt box are never a later
+// turn, and a person's own status line can start with "●".
+func (l loginLines) turnAfter(i int) bool {
+	for j := i + 1; j < l.bottomFrom; j++ {
+		flat := l.rows[j]
+		at := strings.IndexFunc(flat, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
+		if at > 0 && strings.ContainsAny(flat[:at], "⏺●•✦") {
+			return true
+		}
+	}
+	return false
+}
+
 // followedBy reports whether one of the few rows with anything on them
 // below row i is then, whole.
 func (l loginLines) followedBy(i int, then *regexp.Regexp) bool {
@@ -805,6 +829,9 @@ func harnessKeyRefusedBy(tail, prog string) bool {
 	}
 	l := harnessFlatRows(tail)
 	for i := range l.rows {
+		if i < l.bottomFrom && l.turnAfter(i) {
+			continue // history: a later turn follows (see harnessProblemIn)
+		}
 		if harnessLoginRowIn(l, i, rs) {
 			return true
 		}
@@ -998,7 +1025,15 @@ func harnessProblemIn(tail, prog string) bool {
 			continue
 		}
 		bottom := i >= l.bottomFrom
-		if harnessLoginScreenIn(l, i, prog) || ((prog == "" || prog == "claude") && harnessNoticeRow(flat, bottom)) {
+		if harnessLoginScreenIn(l, i, prog) {
+			return true
+		}
+		// Claude Code's notice on a row of its own counts only as the current
+		// state: the status line (a bottom row) always, but a conversation row
+		// only when no later turn — an agent's reply — follows it. A notice
+		// worked past that way is history: the session logged in again and went
+		// on.
+		if (prog == "" || prog == "claude") && harnessNoticeRow(flat, bottom) && (bottom || !l.turnAfter(i)) {
 			return true
 		}
 		if harnessLoginRowIn(l, i, harnessLoginLines) {
