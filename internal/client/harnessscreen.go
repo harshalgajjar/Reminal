@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Harshal Gajjar
+
+package client
+
+import (
+	"strings"
+	"unicode"
+)
+
+// How the bottom of an agent CLI's screen is read for its health: signed
+// out, or its key refused (harnesshealth.go reads it through this model).
+//
+// Rows. The tail (harnessHealthTail) is read as rows (loginLines), each in
+// lower case with its whitespace gone, the blank ones kept: a blank row ends
+// a paragraph, and a wrapped row is never joined across one.
+//
+// Regions. The last harnessLineRows rows with anything on them are the
+// bottom: the CLI's status line and its prompt box, its state now. Every row
+// above is the conversation: the agent's answers, its tools' output, the
+// person's messages, and the CLI's notices as they were drawn, some of them
+// long ago.
+//
+// Marks. A row is told apart by what leads it, before its first letter or
+// digit (its lead). Each CLI declares its marks in harnessCLIMarks: the
+// person's message (prompt), the first row of the model's answer (reply), a
+// row under another (sub), the CLI's own local rows (info), and its notices
+// (notice).
+//
+// Person turns. A row led by a prompt mark is the person's: a message they
+// sent, echoed ("› fix the tests"), unless it is a slash or a shell command
+// ("› /permissions", "! ls"), which the CLI answers by itself.
+//
+// The one rule (noticeCurrent): a notice on the bottom rows is current; on a
+// conversation row it is current until a later turn follows it, a person's
+// message and then a reply under it (turnAfter). A reply alone is not one:
+// CLIs draw their local info rows with a reply's mark (Codex's "•", Qwen
+// Code's "●"), and those need no sign-in. Every notice kind reads through it:
+// Claude Code's notice row, a refused key (noticeAt), and a sign-in table's
+// row led by a notice mark (signInAt). A sign-in screen's rows carry no such
+// mark (a menu's cursor, or nothing), so a screen still drawn is current.
+//
+// The rules read the marks of every CLI together (screenMarks), not only the
+// one in front: that one is not always known (a shell after the CLI exited,
+// an agent run from a path the probe does not know).
+//
+// Adding a CLI: its marks go in harnessCLIMarks; its sign-in screens and
+// login notices in harnessLoginScreens, its refused key in harnessKeyRefusals
+// (harnesshealth.go); each row with a case in harnesshealth_rows_test.go,
+// and a notice it draws in the conversation with one in
+// TestAMarkedLoginNoticeWorkedPastIsNotTheAgents (worked past, and current).
+
+// cliMarks are what a CLI leads its rows with (see the model above).
+type cliMarks struct {
+	prompt string // a person's message, echoed, or the prompt it is typed at
+	reply  string // the first row of the model's answer
+	sub    string // a row under another: tool output, a local command's
+	info   string // the CLI's own local rows: no turn, no sign-in
+	notice string // a notice's row: an error, a sign-in lapsed
+}
+
+// harnessCLIMarks are each CLI's marks, as drawn (from its source or a
+// recorded screen). A CLI with none of its own is read by the others'.
+var harnessCLIMarks = map[string]cliMarks{
+	"claude": {prompt: "❯", reply: "⏺●", sub: "⎿", notice: "●⏺⎿"},
+	// Codex: its info rows (new_info_event) share its reply's "•".
+	"codex":  {prompt: "›", reply: "•", info: "•", notice: "■"},
+	"gemini": {prompt: ">", reply: "✦", info: "ℹ", notice: "✕"},
+	// Qwen Code: its info rows are "●" (Claude Code's reply mark). Its
+	// answers now lead with "◆", not yet read as a reply: a notice it drew
+	// stays current after one.
+	"qwen": {prompt: ">", info: "●", notice: "✕"},
+}
+
+// screenMarks are every CLI's marks together: what the rules read.
+var screenMarks = func() (all struct{ prompt, reply, answer, notice string }) {
+	for _, m := range harnessCLIMarks {
+		all.prompt = addMarks(all.prompt, m.prompt)
+		all.reply = addMarks(all.reply, m.reply)
+		all.answer = addMarks(all.answer, m.reply+m.sub)
+		all.notice = addMarks(all.notice, m.notice)
+	}
+	return all
+}()
+
+// addMarks is set with marks' glyphs it lacks added.
+func addMarks(set, marks string) string {
+	for _, r := range marks {
+		if !strings.ContainsRune(set, r) {
+			set += string(r)
+		}
+	}
+	return set
+}
+
+// personCommandLeads mark a person's row as a command the CLI answers by
+// itself (a slash command, a shell one), not a message to the model.
+const personCommandLeads = "/!"
+
+// harnessLineRows is how many rows with anything on them the bottom is: a
+// CLI's own status line and what sits right above its prompt. Higher up is
+// the conversation, where an agent's tools print what other programs said:
+// a `netlify status` answering "Not logged in. Please log in to see site
+// status." is the site's login, not the agent's, and it once held the
+// agent's mail and told its supervisor it could not work.
+const harnessLineRows = 3
+
+// harnessFrameGlyphs are the sides a dialog draws its rows between: not the
+// row's words, so a row that wraps inside one is read as one.
+const harnessFrameGlyphs = "│┃║"
+
+// loginLines is a tail's rows, as the model above reads them.
+type loginLines struct {
+	rows []string
+	// bottomFrom is where the bottom starts: rows before it are the
+	// conversation.
+	bottomFrom int
+}
+
+func harnessFlatRows(tail string) loginLines {
+	var l loginLines
+	for _, row := range strings.Split(tail, "\n") {
+		l.rows = append(l.rows, strings.ToLower(strings.Join(strings.Fields(row), "")))
+	}
+	l.bottomFrom = len(l.rows)
+	for n := 0; l.bottomFrom > 0 && n < harnessLineRows; {
+		if l.bottomFrom--; l.rows[l.bottomFrom] != "" {
+			n++
+		}
+	}
+	return l
+}
+
+// wordAt is where s's first letter or digit is, -1 if it has none.
+func wordAt(s string) int {
+	return strings.IndexFunc(s, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
+}
+
+// lead is what leads row j, before its first letter or digit; ok false for
+// a row with no words (blank, a rule, an empty prompt).
+func (l loginLines) lead(j int) (lead string, ok bool) {
+	at := wordAt(l.rows[j])
+	if at < 0 {
+		return "", false
+	}
+	return l.rows[j][:at], true
+}
+
+// core is row i from its first letter or digit, its dialog's side gone, and
+// what leads it; ok false if it is no row of a CLI's (no words, or opened by
+// a quote, a list item or a heading: an agent's own text).
+func (l loginLines) core(i int) (lead, core string, ok bool) {
+	lead, ok = l.lead(i)
+	if !ok || strings.ContainsAny(lead, limitQuoteGlyphs+limitProseGlyphs) {
+		return "", "", false
+	}
+	return lead, strings.TrimRight(l.rows[i][len(lead):], harnessFrameGlyphs), true
+}
+
+// noticeCurrent reports whether a notice read at row i is still the agent's
+// state: on the bottom rows, always; on a conversation row, while no later
+// turn follows it. The one rule every notice kind reads through.
+func (l loginLines) noticeCurrent(i int) bool {
+	return i >= l.bottomFrom || !l.turnAfter(i)
+}
+
+// turnAfter reports whether a later turn follows row i: a person's message
+// below it (not a slash or a shell command), then a reply below that. Only
+// conversation rows are read: the bottom's status line and prompt box are
+// never a turn (an empty prompt draws its own placeholder text, and a
+// person's status line can start with "●"). A sub-row ("⎿": a local
+// command's output, a backed-out /login) is no reply, and neither is a row
+// with a reply's mark that no message of the person's came before (a CLI's
+// info row).
+func (l loginLines) turnAfter(i int) bool {
+	asked := false
+	for j := i + 1; j < l.bottomFrom; j++ {
+		lead, ok := l.lead(j)
+		if !ok || lead == "" {
+			continue
+		}
+		if strings.ContainsAny(lead, screenMarks.prompt) {
+			asked = asked || !strings.ContainsAny(lead, personCommandLeads)
+			continue
+		}
+		if asked && strings.ContainsAny(lead, screenMarks.reply) {
+			return true
+		}
+	}
+	return false
+}
+
+// noticeAt reports whether row i is one of rs, a table whose rows are all
+// notices (a refused key), and still current.
+func (l loginLines) noticeAt(i int, rs []loginRow) bool {
+	return l.noticeCurrent(i) && harnessLoginRowIn(l, i, rs)
+}
+
+// signInAt reports whether row i is one of rs, a table of sign-in screens and
+// notices, and still current: a row led by a notice mark is a notice, read
+// through noticeCurrent; any other is a screen's, drawn now.
+func (l loginLines) signInAt(i int, rs []loginRow) bool {
+	if lead, _, ok := l.core(i); ok && strings.ContainsAny(lead, screenMarks.notice) && !l.noticeCurrent(i) {
+		return false
+	}
+	return harnessLoginRowIn(l, i, rs)
+}
+
+// inAnswer reports whether row i is a person's text at the prompt ("❯ …"),
+// or in the same paragraph as one or as an answer's first row: the rows
+// above it, up to one with no words (a blank row, an input box's rule, an
+// empty prompt). "● The staging API returned 401:" then "Authentication
+// required." is an agent's answer, not a CLI's status line. The row itself
+// may be a CLI's notice led by an answer's mark ("● …"); only a prompt's
+// makes it the person's.
+func (l loginLines) inAnswer(i int) bool {
+	for j := i; j >= 0; j-- {
+		lead, ok := l.lead(j)
+		if !ok {
+			return false
+		}
+		marks := screenMarks.answer + screenMarks.prompt
+		if j == i {
+			marks = screenMarks.prompt
+		}
+		if strings.ContainsAny(lead, marks) {
+			return true
+		}
+	}
+	return false
+}

@@ -3,10 +3,7 @@
 
 package client
 
-import (
-	"strings"
-	"unicode"
-)
+import "strings"
 
 // Claude Code's sign-in notices of several sentences, each read as a whole
 // paragraph (loginParagraphs): its words to the last, and nothing after.
@@ -123,12 +120,11 @@ func (l loginLines) exitNoticeAt(i int, rs []loginRow) bool {
 		return false
 	}
 	for j := i - 1; j >= 0; j-- {
-		flat := l.rows[j]
-		at := strings.IndexFunc(flat, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
-		if at < 0 || strings.ContainsAny(flat[:at], limitPromptGlyphs) {
+		lead, ok := l.lead(j)
+		if !ok || strings.ContainsAny(lead, screenMarks.prompt) {
 			break
 		}
-		if strings.ContainsAny(flat[:at], limitAnswerGlyphs+"⏺•✦") {
+		if strings.ContainsAny(lead, screenMarks.answer) {
 			return false
 		}
 	}
@@ -143,7 +139,7 @@ func (l loginLines) exitNoticeAt(i int, rs []loginRow) bool {
 			break
 		}
 		next := l.rows[j]
-		if strings.IndexFunc(next, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) < 0 {
+		if wordAt(next) < 0 {
 			break
 		}
 		para += next
