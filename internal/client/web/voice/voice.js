@@ -25,7 +25,7 @@ import { Speaker } from './speaker.js';
 import { loadTurnModel } from './turn-model.js';
 import { startLevels, stopLevels, recentLevels } from './level.js';
 import { send, onMessage } from './bridge.js';
-import { afterMiss, naturalKept, keepsUp } from './engine.js';
+import { afterMiss, naturalKept, keepsUp, naturalFailFallsBack } from './engine.js';
 import * as panel from './panel.js';
 import * as talk from './conversation.js';
 
@@ -140,12 +140,10 @@ async function loadModels(s) {
     notes.push(note);
     return m.speed;
   }).catch((e) => {
-    // The natural voice could not start here at all (for example, not enough
-    // memory for its model on this device: an iPad asked for the desktop site
-    // looks like a computer, so Auto tries it). Under Auto the device's own
-    // voice is used instead, exactly as when the natural voice is too slow;
-    // picked by name, it stays an error the person should see.
-    if (s.voice === 'kokoro') throw e;
+    // The natural voice could not start at all (for example, not enough memory
+    // for its model). engine.js decides: under Auto the device's own voice is
+    // used instead, as it is for one too slow; picked by name, it is an error.
+    if (!naturalFailFallsBack(s.voice)) throw e;
     natural = false;
     notes.push('the natural voice could not start here, so the built-in voice is used');
     log('natural voice could not start, using built-in', String((e && e.message) || e));

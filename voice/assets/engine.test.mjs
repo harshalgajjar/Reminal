@@ -58,6 +58,11 @@ test('Auto keeps the natural voice only when it keeps up; picked by name it is k
   assert.equal(engine.naturalKept('kokoro', 0.3), true);
 });
 
+test('a natural voice that cannot start at all falls back under Auto, but stays an error picked by name', () => {
+  assert.equal(engine.naturalFailFallsBack('auto'), true);
+  assert.equal(engine.naturalFailFallsBack('kokoro'), false);
+});
+
 test('one failed line keeps the device\'s voice, and so does any failure once it has spoken', () => {
   for (const choice of ['auto', 'builtin']) {
     for (let misses = 1; misses < T.missesBeforeSwitch; misses++) assert.equal(engine.afterMiss({ choice, spoke: false, misses }), 'stay');
