@@ -105,12 +105,12 @@ func loginBottom(res ...string) []loginRow {
 	return out
 }
 
-// loginMarked are loginRows read only on a row led by one of marks, or on
-// the bottom rows.
-func loginMarked(marks string, res ...string) []loginRow {
+// loginMarked are loginRows of prog's read only on a row led by one of its
+// notice marks (noticeMarksOf), or on the bottom rows.
+func loginMarked(prog string, res ...string) []loginRow {
 	out := loginRows(res...)
 	for i := range out {
-		out[i].marks = marks
+		out[i].marks = noticeMarksOf(prog)
 	}
 	return out
 }
@@ -313,7 +313,7 @@ var harnessLoginScreens = map[string][]loginRow{
 		loginThen(`signinanotherway`, `1\.use(?:anopenaiapikey|amazonbedrock|googlecloudvertexai)`),
 		// Its page asking for an API key (that page's "1. Use an OpenAI API
 		// key"): its heading with its ask below it.
-		loginThen(`useyourownopenaiapikeyforusage-basedbilling`, `pasteortypeyourapikeybelow`), loginMarked("■",
+		loginThen(`useyourownopenaiapikeyforusage-basedbilling`, `pasteortypeyourapikeybelow`), loginMarked("codex",
 			`yoursessionhasexpired\.pleasereauthenticate`,
 			// Codex 0.174.0: a turn stopped because the provider's gateway
 			// needs signing in, or because a sign-in for its credential is
@@ -378,7 +378,7 @@ var harnessLoginScreens = map[string][]loginRow{
 		`use/authtosigninorconfigureamodelfirst\.?`,
 		`openingchat\.qwen\.aiinyourbrowser.{0,3}signintheretoconnectqwencode\.?`,
 		`you.?resignedinwitha[a-z]{0,12}account,whichdoesn.?tincludeqwencode\.chooseplusorproinyourbrowser;thisterminalcontinuesautomaticallyafteryousubscribe\.?`,
-	), loginMarked("✕",
+	), loginMarked("qwen",
 		`refreshtokenexpiredorinvalid\.pleaseuse.?/auth.?tore-authenticate`,
 	)),
 	// goose 1.55 with no provider: "error: No provider configured. Run
@@ -497,7 +497,7 @@ var harnessLoginScreens = map[string][]loginRow{
 		// its input box. 2.1.331 dropped the "Please". A row of its own,
 		// whole: a sentence that goes on after it is an agent's.
 		`(?:please)?loginwithapermittedorganization:claudeauthlogin`,
-	), loginMarked("●⎿",
+	), loginMarked("claude",
 		`loginexpired·run/logintosigninagain,orre-authenticateyouranthropicprofile`,
 		`notsignedintoclaude\.run/loginfirst`,
 		// 2.1.332 goes on to say how to sign in again.
@@ -602,7 +602,7 @@ var harnessKeyRefusals = map[string][]loginRow{
 	// ("Invalid API key · Fix external API key"). 2.1.318–322: a cloud
 	// provider's credential it ran on, refused (claudeProviderRefused), on a
 	// row of its own led by its glyph.
-	"claude": loginAll(loginOpen(`^[^a-z0-9]*(please)?run/login[·:.,\-]*apierror:40[13]([^0-9]|$)`), loginOpen(`^[●⎿]?`+claudeProviderRefused+`·apierror:40[13]([^0-9]|$)`), loginMarked("●⎿",
+	"claude": loginAll(loginOpen(`^[^a-z0-9]*(please)?run/login[·:.,\-]*apierror:40[13]([^0-9]|$)`), loginOpen(`^[`+noticeMarksOf("claude")+`]?`+claudeProviderRefused+`·apierror:40[13]([^0-9]|$)`), loginMarked("claude",
 		`invalidapikey·fixexternalapikey`,
 	)),
 	// pi with a login its provider refuses (a token gone stale, a wrong key):
@@ -634,7 +634,7 @@ var harnessKeyRefusals = map[string][]loginRow{
 	// ("API Error: … (Status: 401)").
 	"qwen": loginAll(loginRows(
 		`(?:apierror:)?invalidapikey\.(?:codingplanapikeysstartwith"sk-sp-"\.pleasecheck|pay-as-you-gokeysstartwith"sk-"or"sk-ws-"\.tokenplankeys\("sk-sp-"\)needthetokenplanentryinstead|tokenplanapikeysstartwith"sk-sp-"\.generateonefromthetokenplanconsole,orusethestandardapikeyentryforapay-as-you-gokey)\.?(?:\(status:40[13]\))?\]?`,
-	), loginMarked("✕",
+	), loginMarked("qwen",
 		`(?:apierror:)?modelapiauthenticationfailed\(http401\)\.checktheconfiguredprovidercredentials\.?(?:\(status:40[13]\))?\]?`,
 	)),
 }

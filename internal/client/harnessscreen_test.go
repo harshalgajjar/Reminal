@@ -28,3 +28,24 @@ func TestTheScreenModelReadsEveryCLIsMarks(t *testing.T) {
 		}
 	}
 }
+
+// A CLI's marked sign-in rows are read by its notice marks in the table:
+// Claude Code's, drawn "⏺" by some fonts where others draw "●", read alike.
+func TestAMarkedRowIsReadByItsCLIsNoticeMarks(t *testing.T) {
+	for _, mark := range []string{"●", "⏺", "⎿"} {
+		signedOut := "❯ hello\n" + mark + " Not signed in to Claude. Run /login first.\n\n❯  \n  ⏵⏵ accept edits on\n  ? for shortcuts"
+		if !harnessProblemIn(harnessTail(signedOut, harnessRows), "claude") {
+			t.Errorf("led by %q: not read as signed out:\n%s", mark, signedOut)
+		}
+		refused := "❯ hello\n" + mark + " AWS credentials expired or invalid · run `aws sso login --profile dev` and retry · API Error: 401 ExpiredTokenException\n❯  "
+		if !harnessKeyRefusedBy(harnessTail(refused, harnessRows), "claude") {
+			t.Errorf("led by %q: not read as a credential refused:\n%s", mark, refused)
+		}
+	}
+	// A mark that is no notice mark of Claude Code's, in its conversation, is
+	// not its row.
+	other := "❯ hello\n■ Not signed in to Claude. Run /login first.\n❯ hi\n⏺ Hello.\n❯  \n  status line\n  ? for shortcuts"
+	if harnessProblemIn(harnessTail(other, harnessRows), "claude") {
+		t.Errorf("led by Codex's mark: read as Claude Code's:\n%s", other)
+	}
+}

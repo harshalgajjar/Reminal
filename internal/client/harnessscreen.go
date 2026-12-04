@@ -22,10 +22,10 @@ import (
 // long ago.
 //
 // Marks. A row is told apart by what leads it, before its first letter or
-// digit (its lead). Each CLI declares its marks in harnessCLIMarks: the
+// digit (its lead). Each CLI declares its marks in harnessCLIMarks, once: the
 // person's message (prompt), the first row of the model's answer (reply), a
-// row under another (sub), the CLI's own local rows (info), and its notices
-// (notice).
+// row under another (sub), and its notices (notice), which its marked
+// sign-in rows are also read by (loginMarked).
 //
 // Person turns. A row led by a prompt mark is the person's: a message they
 // sent, echoed ("› fix the tests"), unless it is a slash or a shell command
@@ -50,26 +50,41 @@ import (
 // and a notice it draws in the conversation with one in
 // TestAMarkedLoginNoticeWorkedPastIsNotTheAgents (worked past, and current).
 
-// cliMarks are what a CLI leads its rows with (see the model above).
+// cliMarks are what a CLI leads its rows with (see the model above). A
+// CLI's own local rows (info: "• Permissions updated to …") are not listed:
+// no rule reads them, and the person-turn rule keeps them from reading as a
+// reply (several CLIs lead them with a reply's mark).
 type cliMarks struct {
 	prompt string // a person's message, echoed, or the prompt it is typed at
 	reply  string // the first row of the model's answer
 	sub    string // a row under another: tool output, a local command's
-	info   string // the CLI's own local rows: no turn, no sign-in
 	notice string // a notice's row: an error, a sign-in lapsed
 }
 
 // harnessCLIMarks are each CLI's marks, as drawn (from its source or a
-// recorded screen). A CLI with none of its own is read by the others'.
+// recorded screen). A CLI with none of its own is read by the others'. Its
+// notice marks are also what its marked sign-in rows must be led by
+// (loginMarked, noticeMarksOf).
 var harnessCLIMarks = map[string]cliMarks{
+	// Claude Code draws its dot as "⏺" or "●", by the terminal's font.
 	"claude": {prompt: "❯", reply: "⏺●", sub: "⎿", notice: "●⏺⎿"},
-	// Codex: its info rows (new_info_event) share its reply's "•".
-	"codex":  {prompt: "›", reply: "•", info: "•", notice: "■"},
-	"gemini": {prompt: ">", reply: "✦", info: "ℹ", notice: "✕"},
-	// Qwen Code: its info rows are "●" (Claude Code's reply mark). Its
-	// answers now lead with "◆", not yet read as a reply: a notice it drew
+	// Codex leads its own info rows (new_info_event) with its reply's "•".
+	"codex":  {prompt: "›", reply: "•", notice: "■"},
+	"gemini": {prompt: ">", reply: "✦", notice: "✕"},
+	// Qwen Code leads its info rows with "●" (Claude Code's reply mark), and
+	// its answers now with "◆", not yet read as a reply: a notice it drew
 	// stays current after one.
-	"qwen": {prompt: ">", info: "●", notice: "✕"},
+	"qwen": {prompt: ">", notice: "✕"},
+}
+
+// noticeMarksOf is prog's notice marks; a CLI with none in harnessCLIMarks
+// is a mistake in the tables, found when the package starts.
+func noticeMarksOf(prog string) string {
+	m := harnessCLIMarks[prog].notice
+	if m == "" {
+		panic("harnessCLIMarks has no notice marks for " + prog)
+	}
+	return m
 }
 
 // screenMarks are every CLI's marks together: what the rules read.
