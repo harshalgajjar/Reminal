@@ -84,15 +84,15 @@ var harnessCLIMarks = map[string]cliMarks{
 
 // markSet is the marks a screen is read by: one CLI's, or every CLI's.
 type markSet struct {
-	prompt, reply, notice, status string
-	answer                        string // what opens an agent's text: reply and sub
+	prompt, reply, sub, notice, status string
+	answer                             string // what opens an agent's text: reply and sub
 }
 
 // marksFor is the marks prog's screen is read by: its own, when it has them
 // in harnessCLIMarks; every CLI's (screenMarks) when it is not known.
 func marksFor(prog string) markSet {
 	if m, ok := harnessCLIMarks[prog]; ok {
-		return markSet{prompt: m.prompt, reply: m.reply, notice: m.notice, status: m.status, answer: m.reply + m.sub}
+		return markSet{prompt: m.prompt, reply: m.reply, sub: m.sub, notice: m.notice, status: m.status, answer: m.reply + m.sub}
 	}
 	return screenMarks
 }
@@ -116,6 +116,7 @@ var screenMarks = func() (all markSet) {
 		all.answer = addMarks(all.answer, m.reply+m.sub)
 		all.notice = addMarks(all.notice, m.notice)
 		all.status = addMarks(all.status, m.status)
+		all.sub = addMarks(all.sub, m.sub)
 	}
 	return all
 }()
@@ -269,4 +270,18 @@ func (l loginLines) inAnswer(i int) bool {
 		}
 	}
 	return false
+}
+
+// charClass is marks as the inside of a regular expression's "[…]": each
+// one a glyph of its own, never a range or the class's end ("-", "]", "^"
+// and "\" escaped).
+func charClass(marks string) string {
+	var b strings.Builder
+	for _, r := range marks {
+		if strings.ContainsRune(`\]^-`, r) {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }

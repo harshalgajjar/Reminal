@@ -4,28 +4,32 @@
 package client
 
 import (
+	"regexp"
 	"sort"
 	"testing"
 )
+
+// sortedMarks is marks in one order, to compare as a set.
+func sortedMarks(s string) string {
+	rs := []rune(s)
+	sort.Slice(rs, func(i, j int) bool { return rs[i] < rs[j] })
+	return string(rs)
+}
 
 // The marks the rules read are every CLI's in harnessCLIMarks together. A
 // change to the table changes what every CLI's screen is read by, so the
 // sets are pinned here: a new mark is added on purpose, with this test.
 func TestTheScreenModelReadsEveryCLIsMarks(t *testing.T) {
-	sorted := func(s string) string {
-		rs := []rune(s)
-		sort.Slice(rs, func(i, j int) bool { return rs[i] < rs[j] })
-		return string(rs)
-	}
 	for _, c := range []struct{ name, got, want string }{
 		{"prompt", screenMarks.prompt, ">›❯"},
 		{"reply", screenMarks.reply, "⏺●•✦◆"},
+		{"sub", screenMarks.sub, "⎿└"},
 		{"answer", screenMarks.answer, "●⎿⏺•✦◆└"},
 		{"notice", screenMarks.notice, "■✕●⏺⎿"},
 		{"status", screenMarks.status, "✻"},
 		{"limit echo answer", limitEchoAnswerMarks, "⏺●⎿"},
 	} {
-		if sorted(c.got) != sorted(c.want) {
+		if sortedMarks(c.got) != sortedMarks(c.want) {
 			t.Errorf("%s marks: %q, want %q", c.name, c.got, c.want)
 		}
 	}
@@ -70,5 +74,41 @@ func TestAKnownCLIIsReadByItsOwnMarks(t *testing.T) {
 	}
 	if harnessProblemIn(info, "") {
 		t.Errorf("with the CLI not known, every CLI's marks are read and \"●\" is a reply:\n%s", info)
+	}
+}
+
+// The paused header is Claude Code's: led by a prompt, status or sub-row
+// mark, or by Claude Code's own reply mark. Another CLI's reply mark leads
+// its agent's own words, never this status.
+func TestAPausedHeaderIsLedOnlyByItsOwnMarks(t *testing.T) {
+	if got, want := sortedMarks(retryPausedLeads), sortedMarks("●⏺⎿└✻>›❯"); got != want {
+		t.Errorf("paused header leads: %q, want %q", got, want)
+	}
+	for _, c := range []struct {
+		row, prog string
+		want      retryKind
+	}{
+		{"⏺ Session paused", "claude", harnessRetryOwn},
+		{"✦ Session paused while you look over the plan, say go when ready.", "gemini", harnessRetryNone},
+		{"◆ Session paused until the migration review is done.", "", harnessRetryNone},
+		{"◆︎ Session paused until the migration review is done.", "qwen", harnessRetryNone},
+	} {
+		if got := harnessRetryRow(c.row, c.prog); got != c.want {
+			t.Errorf("harnessRetryRow(%q, %q) = %v, want %v", c.row, c.prog, got, c.want)
+		}
+	}
+}
+
+// charClass makes each mark a glyph of its own in "[…]": a "-" between two
+// is no range, and "]", "^" and "\" are themselves.
+func TestCharClassTakesEachMarkAlone(t *testing.T) {
+	re := regexp.MustCompile(`^[` + charClass(`a-z]^\`) + `]$`)
+	for _, s := range []string{"a", "-", "z", "]", "^", `\`} {
+		if !re.MatchString(s) {
+			t.Errorf("%q is a mark and was not matched", s)
+		}
+	}
+	if re.MatchString("m") {
+		t.Error(`"a-z" was read as a range`)
 	}
 }

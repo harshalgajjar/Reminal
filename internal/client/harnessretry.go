@@ -111,12 +111,17 @@ var retryPausedAnchors = []string{
 	"safeguardsstoppedtheresponse",
 }
 
-// retryPausedStartRe is the paused headers where they begin a row's words: an
-// optional mark (any CLI's answer, prompt or status mark: screenMarks),
-// then "Session paused", or the model's name and the safeguards
-// wording. Anchored so an agent's continuation that mentions a paused session
-// mid-sentence is not one.
-var retryPausedStartRe = regexp.MustCompile(`^[\s` + regexp.QuoteMeta(screenMarks.answer+screenMarks.prompt+screenMarks.status) + `]*(?:session paused|[^·\n]{0,24}['’]s safeguards (?:flagged this message|stopped the response))`)
+// retryPausedStartRe is the paused headers where they begin a row's words:
+// an optional mark (retryPausedLeads), then "Session paused", or the model's
+// name and the safeguards wording. Anchored so an agent's continuation that
+// mentions a paused session mid-sentence is not one.
+var retryPausedStartRe = regexp.MustCompile(`^[\s` + charClass(retryPausedLeads) + `]*(?:session paused|[^·\n]{0,24}['’]s safeguards (?:flagged this message|stopped the response))`)
+
+// retryPausedLeads are the marks a paused header may be led by: any CLI's
+// prompt, status and sub-row marks, and Claude Code's reply marks. These
+// headers are Claude Code's; another CLI's reply mark ("✦ Session paused
+// while you look over the plan", Gemini CLI's) leads its agent's own words.
+var retryPausedLeads = screenMarks.prompt + screenMarks.status + screenMarks.sub + harnessCLIMarks["claude"].reply
 
 // harnessRetryExtra are a CLI's own retry or pause wordings that the generic
 // rule does not take, by CLI ("" for any). Each is added only once the CLI's
