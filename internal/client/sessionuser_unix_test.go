@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -145,5 +146,63 @@ func chmod(t *testing.T, p string, m os.FileMode) {
 	t.Helper()
 	if err := os.Chmod(p, m); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// On a machine that runs sessions as a session user, a new session's folder
+// is the session user's to open: "~" is its home, and a folder it cannot
+// list, or one under a folder it cannot enter, is refused before the start —
+// though reminal, as root, could open it.
+func TestASessionsFolderIsTheSessionUsersToOpen(t *testing.T) {
+	nobody, err := user.Lookup("nobody")
+	if err != nil {
+		t.Skip("no user nobody here:", err)
+	}
+	named := filepath.Join(t.TempDir(), "session-user")
+	if err := os.WriteFile(named, []byte("nobody\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sessionUserPath, geteuid, sessionUserOwner = named, func() int { return 0 }, uint32(os.Getuid())
+	t.Cleanup(func() { sessionUserPath, geteuid, sessionUserOwner = sessionUserFile, os.Geteuid, 0 })
+
+	if home, err := spawnHome(); err != nil || home != nobody.HomeDir {
+		t.Fatalf("~ is %q (%v), want the session user's home %q", home, err, nobody.HomeDir)
+	}
+	// Open to all, every folder down to it enterable: its to open.
+	base := t.TempDir()
+	open := filepath.Join(base, "open")
+	shut := filepath.Join(base, "shut")
+	for _, d := range []string{open, shut} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The test's own folders only, up to the temp root; one above it the
+	// session user cannot enter skips the test.
+	for p := base; p != filepath.Clean(os.TempDir()) && p != filepath.Dir(p); p = filepath.Dir(p) {
+		if fi, err := os.Stat(p); err == nil && fi.Mode().Perm()&0o001 == 0 {
+			if err := os.Chmod(p, fi.Mode().Perm()|0o055); err != nil {
+				t.Skip("cannot open the test's folders to others:", err)
+			}
+		}
+	}
+	if err := os.Chmod(shut, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if !spawnDirOpenable(realPath(t, open)) {
+		t.Skip("a folder above the test's is not the session user's to enter")
+	}
+	if got, err := resolveSpawnDir(open); err != nil || got != realPath(t, open) {
+		t.Fatalf("an open folder: got %q, %v", got, err)
+	}
+	if _, err := resolveSpawnDir(shut); err == nil || err.Error() != shut+": this machine doesn't have permission to open it" {
+		t.Fatalf("a folder the session user cannot open: got %v", err)
+	}
+	inner := filepath.Join(shut, "inner")
+	if err := os.Mkdir(inner, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveSpawnDir(inner); err == nil || !strings.HasSuffix(err.Error(), ": this machine doesn't have permission to open it") {
+		t.Fatalf("a folder under one the session user cannot enter: got %v", err)
 	}
 }
