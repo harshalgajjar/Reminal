@@ -117,8 +117,19 @@ var retryPausedAnchors = []string{
 // mid-sentence is not one.
 var retryPausedStartRe = regexp.MustCompile(`^[\s●•⏺✻⎿└>›❯]*(?:session paused|[^·\n]{0,24}['’]s safeguards (?:flagged this message|stopped the response))`)
 
-// harnessRetryExtra are a CLI's own retry or pause wordings that carry no
-// count or time, by CLI ("" for any). Each is added only once the CLI's
+// harnessRetryExtra are a CLI's own retry or pause wordings that the generic
+// rule does not take, by CLI ("" for any). Each is added only once the CLI's
 // screen is confirmed to draw it as a status row — never a loose word — so a
 // new or reworded one is a wording-watch finding, not a guess here.
-var harnessRetryExtra = map[string][]*regexp.Regexp{}
+var harnessRetryExtra = map[string][]*regexp.Regexp{
+	// Gemini CLI, between automatic retries of a model request, draws a
+	// spinner row "Trying to reach <model> (Attempt n/m)" with an optional
+	// "(esc to cancel, Ns)" tail (confirmed on the 0.72.0 screen). It carries
+	// no retry or reconnect word, so the generic rule does not take it. Led
+	// only by whitespace and the braille spinner Gemini draws here — not a
+	// prompt ">" or a reply mark — and anchored to the row's end after the
+	// status and its tail, so a person pasting the status at the prompt
+	// ("> Trying to reach … (Attempt 2/3) what is this?") is not read as it.
+	// The model name is one token (no spaces).
+	"gemini": {regexp.MustCompile(`(?i)^[\s⠀-⣿]*trying to reach \S{1,80} \(attempt \d+\s*/\s*\d+\)(?:\s*\(esc to cancel[^)]{0,20}\))?\s*$`)},
+}

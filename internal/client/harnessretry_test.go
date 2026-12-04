@@ -51,3 +51,40 @@ func TestHarnessRetryRowReadsTheStatusWording(t *testing.T) {
 		}
 	}
 }
+
+// Gemini CLI's own retry status carries no retry or reconnect word, so it is
+// read by a per-CLI wording in harnessRetryExtra, and only for Gemini.
+func TestHarnessRetryExtraReadsGeminisTryingToReach(t *testing.T) {
+	for _, c := range []struct {
+		row  string
+		prog string
+		want retryKind
+	}{
+		// As Gemini CLI 0.72.0 draws it: a spinner, then "Trying to reach
+		// <model> (Attempt n/m)", with an optional "esc to cancel, Ns" tail.
+		{"⠸ Trying to reach gemini-3.1-pro-preview (Attempt 3/3) (esc to cancel, 14s)", "gemini", harnessRetryOwn},
+		{" ⠙ Trying to reach gemini-2.5-flash (Attempt 2/3)", "gemini", harnessRetryOwn},
+		{"⠸ Trying to reach gemini-2.5-pro (Attempt 1/3) (esc to cancel, 1m 4s)", "gemini", harnessRetryOwn},
+		// ANSI colour on the spinner and the words does not hide it.
+		{"\x1b[33m⠸\x1b[0m Trying to reach \x1b[1mgemini-2.5-pro\x1b[0m (Attempt 2/3)", "gemini", harnessRetryOwn},
+		// Only Gemini's: the same words from another CLI are not this wording.
+		{"⠸ Trying to reach gemini-3.1-pro-preview (Attempt 3/3)", "claude", harnessRetryNone},
+		// A person pasting the status at the prompt ("> …") is not it: the lead
+		// is only whitespace and the spinner, and the row is end-anchored.
+		{"> Trying to reach gemini-2.5-pro (Attempt 2/3) what does this mean?", "gemini", harnessRetryNone},
+		{"> Trying to reach gemini-2.5-pro (Attempt 2/3)", "gemini", harnessRetryNone},
+		// A reply mark, a list item, or the agent's own "●" row is not the
+		// spinner.
+		{"✦ Trying to reach gemini-2.5-pro (Attempt 2/3)", "gemini", harnessRetryNone},
+		{"- Trying to reach gemini-2.5-pro (Attempt 2/3)", "gemini", harnessRetryNone},
+		{"● Trying to reach gemini-3.1-pro-preview (Attempt 3/3)", "gemini", harnessRetryNone},
+		// A spinner with no "(Attempt n/m)" — a thought subject — or an agent's
+		// own sentence, is not it.
+		{"⠸ Trying to reach the database (esc to cancel, 3s)", "gemini", harnessRetryNone},
+		{"I'm still trying to reach the model, this is attempt 2 of 3", "gemini", harnessRetryNone},
+	} {
+		if got := harnessRetryRow(c.row, c.prog); got != c.want {
+			t.Errorf("harnessRetryRow(%q, %q) = %d, want %d", c.row, c.prog, got, c.want)
+		}
+	}
+}
