@@ -139,6 +139,7 @@ var machineAccepts = map[protocol.MessageType]bool{
 	protocol.TypeDirKill:       true,
 	protocol.TypeDirSleep:      true,
 	protocol.TypeDirIntegrate:  true,
+	protocol.TypeDirFolders:    true,
 	protocol.TypeNewSession:    true,
 	protocol.TypeHostInfo:      true,
 	protocol.TypeChangelog:     true,
@@ -179,6 +180,10 @@ var dirChannelOnly = map[protocol.MessageType]bool{
 	protocol.TypeDirSleep:      true,
 	// Edits the user's own agent configs: an owner's action, never a guest's.
 	protocol.TypeDirIntegrate: true,
+	// Lists folders on the machine as its session user sees them: an owner's
+	// to ask, never a PIN guest's (a session's guest has its shell, not the
+	// machine's other folders).
+	protocol.TypeDirFolders: true,
 	// Replaces the binary under every session here: never a PIN guest's to ask.
 	protocol.TypeSwitchChannel: true,
 }
@@ -279,7 +284,7 @@ func (a *Agent) servesOnThisChannel(t protocol.MessageType) bool {
 // reachable by every enrolled owner device at once, and some actions fork a
 // process, so a runaway client must not be able to turn that into a storm.
 type dirLimits struct {
-	hshake, query, spawn, rename, restart, refuse *tokenBucket
+	hshake, query, spawn, rename, restart, refuse, folders *tokenBucket
 	// busy is the allowance for saying "busy, come back in N ms" to a
 	// request over its own: a decrypt and a short line, so every request an
 	// owner makes is answered — never left to time out and read as the
@@ -299,7 +304,10 @@ func newDirLimits() *dirLimits {
 		// Saying "not this build" costs a decrypt and a short line. Its own
 		// allowance so it neither starves the others nor is starved by them.
 		refuse: newTokenBucket(8, 4),
-		busy:   newTokenBucket(64, 32),
+		// A folder field asks as its person types (debounced): one folder
+		// read each, capped and timed (dirfolders.go). Roomy, not a flood.
+		folders: newTokenBucket(32, 8),
+		busy:    newTokenBucket(64, 32),
 	}
 }
 
@@ -311,6 +319,7 @@ const (
 	dirActRename
 	dirActRestart
 	dirActRefuse
+	dirActFolders
 )
 
 // allowOwnerHandshake gates owner handshakes: the machine channel's wider
@@ -371,6 +380,8 @@ func (a *Agent) takeDir(act dirAction) (bool, time.Duration) {
 		return a.dirLimits.spawn.take(now)
 	case dirActRestart:
 		return a.dirLimits.restart.take(now)
+	case dirActFolders:
+		return a.dirLimits.folders.take(now)
 	case dirActRefuse:
 		return a.dirLimits.refuse.take(now)
 	default:

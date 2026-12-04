@@ -242,3 +242,18 @@ func spawnAsSessionUser() bool {
 	_, ok, _ := machineSessionUser()
 	return ok
 }
+
+// spawnOpener says, of a folder, whether a session started now could list
+// and enter it — that folder's own mode, its parent known to be enterable:
+// as its session user, by owner, group and mode (machineSessionUser, read
+// once for every folder asked of it), else by access(2).
+func spawnOpener() func(string) bool {
+	acct, ok, err := machineSessionUser()
+	switch {
+	case err != nil:
+		return func(string) bool { return false }
+	case ok:
+		return func(p string) bool { return acct.may(p, 0o5) }
+	}
+	return func(p string) bool { return syscall.Access(p, 0o4|0o1) == nil }
+}

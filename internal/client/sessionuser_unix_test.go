@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // A machine that names a session user runs its sessions as that user — and
@@ -177,15 +178,7 @@ func TestASessionsFolderIsTheSessionUsersToOpen(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The test's own folders only, up to the temp root; one above it the
-	// session user cannot enter skips the test.
-	for p := base; p != filepath.Clean(os.TempDir()) && p != filepath.Dir(p); p = filepath.Dir(p) {
-		if fi, err := os.Stat(p); err == nil && fi.Mode().Perm()&0o001 == 0 {
-			if err := os.Chmod(p, fi.Mode().Perm()|0o055); err != nil {
-				t.Skip("cannot open the test's folders to others:", err)
-			}
-		}
-	}
+	openToOthers(t, base)
 	if err := os.Chmod(shut, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -243,5 +236,52 @@ func TestASessionUsersSessionNeverStartsInRootsFolder(t *testing.T) {
 	}
 	if rootHome, err := os.UserHomeDir(); err == nil && rootHome != want && restoreDir(wd) == rootHome {
 		t.Fatalf("a restore fell back to root's home %q", rootHome)
+	}
+}
+
+// openToOthers lets others into base and each folder above it up to the temp
+// root (the test's own folders only); one it cannot skips the test.
+func openToOthers(t *testing.T, base string) {
+	t.Helper()
+	for p := base; p != filepath.Clean(os.TempDir()) && p != filepath.Dir(p); p = filepath.Dir(p) {
+		if fi, err := os.Stat(p); err == nil && fi.Mode().Perm()&0o001 == 0 {
+			if err := os.Chmod(p, fi.Mode().Perm()|0o055); err != nil {
+				t.Skip("cannot open the test's folders to others:", err)
+			}
+		}
+	}
+}
+
+// With a session user, a folder field is offered only the folders that user
+// can list and enter — though reminal, as root, reads them all.
+func TestFolderSuggestionsAreTheSessionUsersFolders(t *testing.T) {
+	if _, err := user.Lookup("nobody"); err != nil {
+		t.Skip("no user nobody here:", err)
+	}
+	named := filepath.Join(t.TempDir(), "session-user")
+	if err := os.WriteFile(named, []byte("nobody\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sessionUserPath, geteuid, sessionUserOwner = named, func() int { return 0 }, uint32(os.Getuid())
+	t.Cleanup(func() { sessionUserPath, geteuid, sessionUserOwner = sessionUserFile, os.Geteuid, 0 })
+	base := t.TempDir()
+	for _, d := range []string{"open", "shut"} {
+		if err := os.Mkdir(filepath.Join(base, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	openToOthers(t, base)
+	if err := os.Chmod(filepath.Join(base, "shut"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if !spawnDirOpenable(realPath(t, base)) {
+		t.Skip("a folder above the test's is not the session user's to enter")
+	}
+	got, err := suggestFolders(base+"/", time.Now)
+	if err != nil || strings.Join(got.Folders, " ") != "open" {
+		t.Fatalf("got %q (%v); want only the folder the session user can open", got.Folders, err)
+	}
+	if _, err := suggestFolders(filepath.Join(base, "shut")+"/", time.Now); err == nil || !strings.HasSuffix(err.Error(), ": this machine doesn't have permission to open it") {
+		t.Fatalf("inside a folder the session user cannot open: %v", err)
 	}
 }

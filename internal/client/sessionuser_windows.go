@@ -31,3 +31,7 @@ func spawnDirOpenable(dir string) bool {
 
 // spawnAsSessionUser: never, on Windows.
 func spawnAsSessionUser() bool { return false }
+
+// spawnOpener: a folder listed is one a session may go into, on Windows (it
+// runs as whoever starts it).
+func spawnOpener() func(string) bool { return func(string) bool { return true } }

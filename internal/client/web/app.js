@@ -4691,7 +4691,7 @@
     // empty or short, as Math.random's base-36 tail could be: an empty id
     // took another owner's reply for its own.
     // The reply type each owner action is answered with.
-    const DIR_ACK_TYPE = { spawn: 'new_session', rename: 'dir_rename', revoke: 'dir_revoke_self', kill: 'dir_kill', sleep: 'dir_sleep' };
+    const DIR_ACK_TYPE = { spawn: 'new_session', rename: 'dir_rename', revoke: 'dir_revoke_self', kill: 'dir_kill', sleep: 'dir_sleep', folders: 'dir_folders' };
     function dirReqId() {
       return Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
     }
@@ -4785,6 +4785,12 @@
                 const enc = await encrypt(box, JSON.stringify({ name: opts.spawnName || '', cwd: opts.spawnCwd || '', req_id: att.reqId }));
                 sock.send(JSON.stringify({ type: 'new_session', data: enc }));
                 state = 'spawn';
+              } else if (typeof opts.folders === 'string') {
+                // The folders a typed folder path could go on to (folderField).
+                att.reqId = dirReqId();
+                const enc = await encrypt(box, JSON.stringify({ path: opts.folders, req_id: att.reqId }));
+                sock.send(JSON.stringify({ type: 'dir_folders', data: enc }));
+                state = 'folders';
               } else if (opts.rename) {
                 att.reqId = dirReqId();
                 const enc = await encrypt(box, JSON.stringify({ id: opts.rename.id, name: opts.rename.name, req_id: att.reqId }));
@@ -4879,6 +4885,342 @@
       });
     }
 
+    // ---- A folder field ------------------------------------------------------
+    //
+    // folderField(input, opts) turns a text field where a folder on a machine
+    // is typed into a combobox: a list under it (or over it, near a keyboard)
+    // of the home folder, the folders sessions really started in on that
+    // machine, and the folders the typed path could go on to, as the machine
+    // lists them (dir_folders: the folder typed so far only, names only,
+    // capped). A row picks its folder; its chevron, Tab or Right at the end
+    // goes into it. "~" stays as typed; the machine expands it.
+    //
+    // Asked only when the folder typed so far changes, or a capped answer
+    // needs narrowing: answers are kept per machine, folder and prefix for the
+    // field's life, a complete one narrows locally, and an answer to anything
+    // but what is typed now is dropped. Each ask is its own owner call on the
+    // machine's channel (queryDirectory), so the field asks seldom.
+    //
+    // opts.machine(): the machine to ask (its key, base64url), or '' for none
+    // (recents and Home folder only). opts.machineName(): its name, for words.
+    // opts.machines(): every machine whose recent folders to offer (default:
+    // opts.machine()'s). Recent folders: folderRecents / folderStarted.
+    const FOLDERS_KEPT = 'reminal-recent-folders', FOLDERS_RECENT = 5, FOLDERS_RECENT_TYPING = 3;
+    const FOLDER_ASK_WAIT_MS = 5000, FOLDER_DEBOUNCE_MS = 120, FOLDER_SPIN_AFTER_MS = 300;
+    function foldersKept() {
+      try { const all = JSON.parse(localStorage.getItem(FOLDERS_KEPT) || '{}'); return all && typeof all === 'object' && !Array.isArray(all) ? all : {}; }
+      catch (_) { return {}; }
+    }
+    // The recent folders of the machines b64s, newest first, at most
+    // FOLDERS_RECENT.
+    function folderRecents(b64s) {
+      const all = foldersKept(), out = [];
+      for (const b of b64s) for (const f of (Array.isArray(all[b]) ? all[b] : [])) if (typeof f === 'string' && f && !out.includes(f)) out.push(f);
+      return out.slice(0, FOLDERS_RECENT);
+    }
+    // A session really started in folder on machine b64: kept as its newest.
+    // Never a folder only typed, so a typo is never offered again.
+    function folderStarted(b64, folder) {
+      folder = String(folder || '').trim();
+      if (!b64 || !folder) return;
+      const all = foldersKept();
+      all[b64] = [folder].concat((Array.isArray(all[b64]) ? all[b64] : []).filter(f => f !== folder)).slice(0, FOLDERS_RECENT);
+      try { localStorage.setItem(FOLDERS_KEPT, JSON.stringify(all)); } catch (_) {}
+    }
+    // A typed folder path as the folder to list and the start of a name in it,
+    // as the machine splits it (dirfolders.go splitTyped).
+    function folderSplit(typed) {
+      if (typed === '' || typed === '~') return { dir: '~', prefix: '' };
+      const i = Math.max(typed.lastIndexOf('/'), typed.lastIndexOf('\\'));
+      return i < 0 ? { dir: '~', prefix: typed } : { dir: typed.slice(0, i + 1), prefix: typed.slice(i + 1) };
+    }
+    // A folder to list, for words: "~/Desktop/" is "~/Desktop", "~/" is "~".
+    const folderShown = dir => dir === '/' ? '/' : dir.replace(/[\\/]+$/, '') || '~';
+    // The folder above a listed one ("~/Desktop/JobSearch/" is "~/Desktop/"),
+    // or '' at the home folder or the top.
+    function folderUp(dir) {
+      const d = dir.replace(/[\\/]+$/, '');
+      if (d === '' || d === '~') return '';
+      const i = Math.max(d.lastIndexOf('/'), d.lastIndexOf('\\'));
+      return i < 0 ? '' : d.slice(0, i + 1);
+    }
+    function folderIcon(name) {
+      return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + MICONS[name] + '</svg>';
+    }
+    let folderFieldN = 0;
+    function folderField(input, opts) {
+      opts = opts || {};
+      const machine = () => (opts.machine && opts.machine()) || '';
+      const machines = () => (opts.machines ? opts.machines() : [machine()]).filter(Boolean);
+      const id = 'of-' + (++folderFieldN);
+      const list = Object.assign(document.createElement('div'), { className: 'of-list', id, hidden: true });
+      list.setAttribute('role', 'listbox');
+      const say = Object.assign(document.createElement('div'), { className: 'of-say' });
+      say.setAttribute('role', 'status'); say.setAttribute('aria-live', 'polite');
+      input.classList.add('of-input');
+      input.setAttribute('role', 'combobox'); input.setAttribute('aria-autocomplete', 'list');
+      input.setAttribute('aria-controls', id); input.setAttribute('aria-expanded', 'false');
+      input.insertAdjacentElement('afterend', list);
+      list.insertAdjacentElement('afterend', say);
+      // The list sits under the field's own box.
+      if (input.parentElement && getComputedStyle(input.parentElement).position === 'static') input.parentElement.style.position = 'relative';
+      // Answers, by machine, folder and prefix (lowercase): {folders, more} or
+      // {error} or {offline}; and the asks in flight, by the same key.
+      const kept = new Map(), asking = new Map();
+      let rows = [], at = -1, debounce = 0, spin = 0, gen = 0;
+      const keyOf = (m, dir, prefix) => m + '\n' + dir + '\n' + prefix.toLowerCase();
+      // What is known of dir and prefix: its own answer, or a complete answer
+      // for a shorter prefix, narrowed here.
+      const known = (m, dir, prefix) => {
+        const own = kept.get(keyOf(m, dir, prefix));
+        if (own) return own;
+        for (let k = prefix.length - 1; k >= 0; k--) {
+          const a = kept.get(keyOf(m, dir, prefix.slice(0, k)));
+          if (a && a.folders && !a.more) return { folders: a.folders.filter(f => f.toLowerCase().startsWith(prefix.toLowerCase())), more: false };
+          if (a && (a.error || a.offline)) return a;
+        }
+        return null;
+      };
+      const ask = (m, dir, prefix) => {
+        const k = keyOf(m, dir, prefix);
+        if (asking.has(k)) return;
+        asking.set(k, true);
+        queryDirectory(base64ToU8(b64URLToStd(m)), { folders: dir + prefix, timeout: FOLDER_ASK_WAIT_MS })
+          .then(r => ({ folders: Array.isArray(r.folders) ? r.folders.filter(f => typeof f === 'string' && f) : [], more: !!r.more }),
+            e => e && e.reply && e.reply.error && !e.reply.unsupported ? { error: String(e.reply.error) } : { offline: true })
+          .then(a => {
+            asking.delete(k);
+            // An offline machine's silence is kept a moment only: asked again
+            // once the person goes on typing after that.
+            kept.set(k, a);
+            if (a.offline) setTimeout(() => kept.delete(k), FOLDER_ASK_WAIT_MS);
+            // Drawn only if it is still what is typed.
+            const now = folderSplit(input.value.trim());
+            if (!list.hidden && machine() === m && now.dir === dir && now.prefix.toLowerCase() === prefix.toLowerCase()) draw(true);
+          });
+      };
+      const close = () => {
+        list.hidden = true; at = -1; clearTimeout(debounce); clearTimeout(spin);
+        input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-activedescendant'); input.removeAttribute('data-own-enter');
+      };
+      // The list's place: under the field, or over it when less than 220 px
+      // is left under it (a tablet's keyboard up); never past what is seen.
+      const place = () => {
+        const vv = window.visualViewport, r = input.getBoundingClientRect();
+        const top = vv ? vv.offsetTop : 0, bottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
+        const below = bottom - r.bottom, above = r.top - top;
+        const up = below < 220 && above > below;
+        list.classList.toggle('of-up', up);
+        list.style.maxHeight = Math.max(120, Math.min(list.dataset.cap ? +list.dataset.cap : 320, (up ? above : below) - 16)) + 'px';
+      };
+      // A path for a row, cut from its middle if it does not fit: its head
+      // shrinks under a fade, its tail (dimmed parent kept apart) never does;
+      // verb ("Use ", "In ") before it, never cut.
+      const pathSpans = (head, tail, dimHead, verb) => {
+        const wrap = Object.assign(document.createElement('span'), { className: 'of-path' });
+        if (verb) wrap.appendChild(Object.assign(document.createElement('span'), { className: 'of-verb', textContent: verb }));
+        if (head) wrap.appendChild(Object.assign(document.createElement('span'), { className: 'of-head' + (dimHead ? ' of-dim' : ''), textContent: head }));
+        wrap.appendChild(Object.assign(document.createElement('span'), { className: 'of-tail', textContent: tail }));
+        return wrap;
+      };
+      // p as [head, tail]: its last parts in the tail, the rest in the head.
+      const splitPath = (p, parts) => {
+        const segs = [];
+        let from = 0;
+        for (let i = 0; i < p.length; i++) if (p[i] === '/' || p[i] === '\\') { segs.push(p.slice(from, i + 1)); from = i + 1; }
+        if (from < p.length) segs.push(p.slice(from));
+        return segs.length <= parts ? ['', p] : [segs.slice(0, segs.length - parts).join(''), segs.slice(-parts).join('')];
+      };
+      // A name, the typed start of it at weight 600.
+      const nameSpan = (name, prefix) => {
+        const s = Object.assign(document.createElement('span'), { className: 'of-tail' });
+        if (prefix && name.toLowerCase().startsWith(prefix.toLowerCase())) {
+          s.appendChild(Object.assign(document.createElement('b'), { textContent: name.slice(0, prefix.length) }));
+          s.appendChild(document.createTextNode(name.slice(prefix.length)));
+        } else s.textContent = name;
+        return s;
+      };
+      const words = path => folderShown(path);
+      // The rows for what is typed now: [{kind, ...}]. kind 'head' and 'note'
+      // are not chosen; 'row' is, with pick (the folder) and walk (into it).
+      const model = () => {
+        const typed = input.value.trim(), { dir, prefix } = folderSplit(typed), m = machine();
+        const walked = typed !== '' && typed !== '~' && prefix === '' && /[\\/]$/.test(typed);
+        const out = [], recent = machines().length ? folderRecents(machines()) : [];
+        // Where a name in dir is: "~" lists the home folder, whose "work" is "~/work".
+        const base = dir === '~' ? '~/' : dir;
+        const shownRecent = new Set();
+        if (walked) {
+          out.push({ kind: 'row', icon: 'check', link: true, label: 'Use ' + words(dir), path: words(dir), pick: dir.replace(/[\\/]+$/, '') || '~' });
+          const up = folderUp(dir);
+          if (up) out.push({ kind: 'row', icon: 'up', label: 'Up to ' + words(up), path: words(up), up });
+        } else if (typed === '' || typed === '~') {
+          out.push({ kind: 'row', icon: 'home', label: 'Home folder', pick: '', walk: '~/' });
+        }
+        const rec = typed === '' || typed === '~' ? recent.slice(0, FOLDERS_RECENT)
+          : walked ? [] : recent.filter(f => f.toLowerCase().startsWith(typed.toLowerCase())).slice(0, FOLDERS_RECENT_TYPING);
+        if (rec.length) {
+          out.push({ kind: 'head', label: 'Recent' });
+          for (const f of rec) { shownRecent.add(f.replace(/[\\/]+$/, '')); out.push({ kind: 'row', icon: 'clock', recent: f, pick: f, walk: f.replace(/[\\/]*$/, '/') }); }
+        }
+        if (!m) return out;
+        const a = known(m, dir, prefix);
+        const where = words(dir);
+        out.push({ kind: 'head', label: 'In ' + where, path: where, loading: !a });
+        if (!a) { out.push({ kind: 'note', icon: 'folder', label: 'Looking for folders', loading: true }); ask(m, dir, prefix); return out; }
+        if (a.offline) { out.push({ kind: 'note', icon: 'info', label: 'Can’t list folders on ' + ((opts.machineName && opts.machineName()) || 'this machine') + ' right now. You can type the path.' }); return out; }
+        if (a.error) {
+          // A folder that is not there, or not to be opened, is not to be used.
+          for (let k = out.length - 1; k >= 0; k--) if (out[k].link) out.splice(k, 1);
+          if (/: there's no folder there$| is a file, not a folder$/.test(a.error)) {
+            const d = dir.replace(/[\\/]+$/, ''), i = Math.max(d.lastIndexOf('/'), d.lastIndexOf('\\'));
+            out.push({ kind: 'note', icon: 'folder', label: 'No folder named ' + d.slice(i + 1) + ' in ' + (i < 0 ? '~' : folderShown(d.slice(0, i + 1))) });
+          } else out.push({ kind: 'note', icon: 'lock', label: 'Can’t open ' + where + ' on this machine' });
+          return out;
+        }
+        const folders = a.folders.filter(f => !shownRecent.has((base + f).replace(/[\\/]+$/, '')));
+        for (const f of folders) out.push({ kind: 'row', icon: 'folder', name: f, prefix, pick: base + f, walk: base + f + '/' });
+        if (!a.folders.length) out.push({ kind: 'note', icon: 'folder', label: prefix ? 'No folder starting with “' + prefix + '” in ' + where : 'No folders inside ' + where });
+        if (a.more) out.push({ kind: 'note', label: 'Showing ' + a.folders.length + '. Type more of the name to narrow it.' });
+        return out;
+      };
+      const announce = (items) => {
+        const head = items.find(x => x.kind === 'head' && x.label.startsWith('In '));
+        if (!head || head.loading) return;
+        const n = items.filter(x => x.kind === 'row' && x.name).length;
+        const note = items.find(x => x.kind === 'note' && !x.loading);
+        say.textContent = n ? n + (n === 1 ? ' folder ' : ' folders ') + head.label.replace(/^In /, 'in ') : note ? note.label : '';
+      };
+      const draw = (answered) => {
+        const was = rows[at] && rows[at].pick;
+        const items = model();
+        // While asking, the list keeps its height: no jump when the answer lands.
+        list.style.minHeight = items.some(x => x.loading) && !list.hidden ? list.offsetHeight + 'px' : '';
+        list.innerHTML = ''; rows = [];
+        let group = list;
+        for (const it of items) {
+          if (it.kind === 'head') {
+            group = document.createElement('div'); group.setAttribute('role', 'group'); group.setAttribute('aria-label', it.label);
+            const h = Object.assign(document.createElement('div'), { className: 'of-headrow' });
+            h.setAttribute('role', 'presentation');
+            if (it.path) h.appendChild(pathSpans(...splitPath(it.path, 2), false, 'In ')); else h.textContent = it.label;
+            if (it.loading) h.appendChild(Object.assign(document.createElement('span'), { className: 'of-spin' }));
+            group.appendChild(h); list.appendChild(group); continue;
+          }
+          const el = document.createElement('div');
+          el.className = it.kind === 'row' ? 'of-row' + (it.link ? ' of-link' : '') : 'of-note' + (it.loading ? ' of-loading' : '');
+          if (it.icon) el.insertAdjacentHTML('beforeend', '<span class="of-ic">' + folderIcon(it.icon) + '</span>');
+          if (it.kind === 'note') {
+            el.setAttribute('role', 'presentation');
+            el.appendChild(Object.assign(document.createElement('span'), { className: 'of-text', textContent: it.label }));
+            if (it.loading) el.appendChild(Object.assign(document.createElement('span'), { className: 'of-spin' }));
+            group.appendChild(el); continue;
+          }
+          el.id = id + '-' + rows.length;
+          el.setAttribute('role', 'option'); el.setAttribute('aria-selected', 'false');
+          if (it.recent) {
+            const r = it.recent.replace(/[\\/]+$/, ''), i = Math.max(r.lastIndexOf('/'), r.lastIndexOf('\\'));
+            const p = pathSpans(i < 0 ? '' : r.slice(0, i + 1), '', true);
+            p.lastChild.replaceWith(nameSpan(r.slice(i + 1), folderSplit(input.value.trim()).prefix));
+            el.appendChild(p); el.title = r; el.setAttribute('aria-label', r);
+          } else if (it.name) {
+            const p = pathSpans('', '');
+            p.lastChild.replaceWith(nameSpan(it.name, it.prefix));
+            el.appendChild(p); el.setAttribute('aria-label', it.name);
+          } else if (it.path) {
+            const verb = it.label.slice(0, it.label.length - it.path.length);
+            el.appendChild(pathSpans(...splitPath(it.path, 2), false, verb));
+            el.title = it.label; el.setAttribute('aria-label', it.label);
+          } else el.appendChild(Object.assign(document.createElement('span'), { className: 'of-text', textContent: it.label }));
+          if (it.name) {
+            const c = Object.assign(document.createElement('span'), { className: 'of-walk', title: 'Show what’s inside' });
+            c.innerHTML = folderIcon('right');
+            c.addEventListener('click', e => { e.stopPropagation(); walk(rows.indexOf(it)); });
+            el.appendChild(c);
+          }
+          el.addEventListener('click', () => choose(rows.indexOf(it)));
+          group.appendChild(el); rows.push(it);
+        }
+        // The first match marked while typing, so Enter takes it; walked into
+        // a folder, or nothing typed, nothing is.
+        const { prefix } = folderSplit(input.value.trim());
+        at = was ? rows.findIndex(r => r.pick === was) : -1;
+        if (at < 0 && prefix) at = rows.findIndex(r => r.name || r.recent);
+        mark();
+        list.hidden = false; input.setAttribute('aria-expanded', 'true');
+        list.style.fontSize = getComputedStyle(input).fontSize;
+        place();
+        // A cut path fades only where it is cut.
+        requestAnimationFrame(() => list.querySelectorAll('.of-head').forEach(h => h.classList.toggle('of-cut', h.scrollWidth > h.clientWidth + 1)));
+        // The spinner, only once an answer is slow.
+        clearTimeout(spin);
+        if (items.some(x => x.loading)) spin = setTimeout(() => list.classList.add('of-slow'), FOLDER_SPIN_AFTER_MS);
+        else list.classList.remove('of-slow');
+        if (answered) announce(items);
+      };
+      const mark = () => {
+        list.querySelectorAll('.of-row').forEach((o, i) => o.setAttribute('aria-selected', i === at ? 'true' : 'false'));
+        const o = at >= 0 ? document.getElementById(id + '-' + at) : null;
+        if (o) { input.setAttribute('aria-activedescendant', o.id); o.scrollIntoView({ block: 'nearest' }); }
+        else input.removeAttribute('aria-activedescendant');
+        // A row marked: Enter is the field's (a dialog leaves Enter to a field
+        // with data-own-enter); none, Enter is the dialog's as in any field.
+        input.toggleAttribute('data-own-enter', at >= 0);
+      };
+      const set = v => { input.value = v; input.dispatchEvent(new Event('input', { bubbles: true })); };
+      // A row picked: its folder, no trailing "/", the list closed.
+      const choose = i => {
+        const r = rows[i]; if (!r) return;
+        if (r.up !== undefined) { set(r.up); rows = []; draw(); input.focus(); return; }
+        set(r.pick); close();
+      };
+      // Into a row's folder: "…/name/", the list kept open on what is inside.
+      const walk = i => {
+        const r = rows[i]; if (!r) return;
+        if (r.up !== undefined) return choose(i);
+        if (!r.walk) return choose(i);
+        // Into a folder: nothing marked there yet (rows let go, so no mark is kept).
+        set(r.walk); rows = []; input.focus(); draw();
+        try { input.setSelectionRange(input.value.length, input.value.length); } catch (_) {}
+      };
+      const open = () => { if (list.hidden) draw(); };
+      // Typed: drawn from what is known at once, asked after a pause.
+      input.addEventListener('input', e => {
+        if (!e.isTrusted) return;
+        clearTimeout(debounce);
+        const { dir, prefix } = folderSplit(input.value.trim()), m = machine();
+        if (m && !known(m, dir, prefix)) { debounce = setTimeout(() => { if (document.activeElement === input) draw(); }, FOLDER_DEBOUNCE_MS); return; }
+        draw();
+      });
+      input.addEventListener('focus', () => { if (!matchMedia('(pointer: coarse)').matches) open(); });
+      input.addEventListener('click', open);
+      input.addEventListener('blur', close);
+      input.addEventListener('keydown', e => {
+        if (e.key === 'ArrowDown' && e.altKey) { e.preventDefault(); open(); return; }
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          if (list.hidden) { open(); return; }
+          if (!rows.length) return;
+          at = e.key === 'ArrowDown' ? (at + 1) % rows.length : (at <= 0 ? rows.length : at) - 1;
+          mark(); return;
+        }
+        if (list.hidden || at < 0) {
+          if (e.key === 'Escape' && !list.hidden) { e.preventDefault(); e.stopPropagation(); close(); }
+          return;
+        }
+        if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); choose(at); }
+        else if (e.key === 'Tab' && !e.shiftKey && rows[at] && (rows[at].walk || rows[at].up !== undefined)) { e.preventDefault(); walk(at); }
+        else if (e.key === 'ArrowRight' && input.selectionStart === input.value.length && rows[at] && rows[at].walk) { e.preventDefault(); walk(at); }
+        else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+      });
+      // A tap or click on the list keeps the field's keyboard: the field never
+      // blurs (and closes the list) before the tap lands.
+      list.addEventListener('pointerdown', e => e.preventDefault());
+      list.addEventListener('mousedown', e => e.preventDefault());
+      if (window.visualViewport) window.visualViewport.addEventListener('resize', () => { if (!list.hidden) place(); });
+      return { close, refresh: () => { if (!list.hidden) draw(); } };
+    }
+
     // renderMachines paints the "Machines you own" section, then reaches each
     // machine's directory in parallel and fills in its live sessions as replies
     // land. A machine that doesn't answer is shown offline.
@@ -4923,6 +5265,9 @@
       check: '<path d="M20 6 9 17l-5-5"/>',
       left:  '<path d="M15 6l-6 6 6 6"/>',
       clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+      folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+      home:  '<path d="M3 11 12 4l9 7"/><path d="M5 10v9a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1v-9"/>',
+      up:    '<path d="M12 19V5"/><path d="m6 11 6-6 6 6"/>',
     };
     function mIcon(name) {
       return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + (MICONS[name] || '') + '</svg>';

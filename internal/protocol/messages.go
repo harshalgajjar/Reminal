@@ -162,6 +162,13 @@ const (
 	// replies with a TypeDirIntegrate echoing req_id: ok/error, the command's
 	// output on apply, and the per-agent IntegrationStatus list either way.
 	TypeDirIntegrate MessageType = "dir_integrate"
+	// TypeDirFolders asks the directory host for the folders a typed folder
+	// path could go on to, for a new session's folder field: Data is
+	// {"path","req_id"} encrypted under the channel key ("~/Desk": the
+	// folders in ~ whose names begin "Desk"). Only the folder typed so far is
+	// read, never below it, its names capped. It replies with a
+	// TypeDirFolders: {"req_id","folders":[names],"more"} or {"error"}.
+	TypeDirFolders MessageType = "dir_folders"
 	// TypeCopyAck is sent by the paste side of a rendezvous AFTER it has
 	// received every chunk and written the file, to tell the source the
 	// transfer landed. The source waits for it before closing — otherwise
