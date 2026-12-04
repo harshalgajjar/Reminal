@@ -1,7 +1,7 @@
 // The panel: everything shown in voice.html, and nothing else. The
 // conversation calls these; none of them decides anything.
 
-import { isPhone as phoneHere, naturalChosen } from './engine.js';
+import { isPhone as phoneHere, naturalChosen, tightMemory } from './engine.js';
 import { keptKey, isKept } from './stored.js';
 
 export const $ = (id) => document.getElementById(id);
@@ -85,6 +85,9 @@ async function sizeNote() {
 // The GPU by default on a computer that has one (hearing is several times
 // faster); not on a phone, where it is a far larger first download.
 export async function initSettings(isRunning) {
+  // Where the browser caps WebAssembly memory tightly (iOS, iPadOS), the big
+  // hearing model may not fit: the smaller one is the default, still changeable.
+  if (tightMemory(navigator)) $('stt').value = 'onnx-community/moonshine-tiny-ONNX';
   try { if (!MOBILE && 'gpu' in navigator && await navigator.gpu.requestAdapter()) $('gpu').checked = true; } catch (_) {}
   ['gpu', 'voice', 'stt'].forEach((id) => $(id).addEventListener('change', () => { if (!isRunning()) sizeNote(); }));
   sizeNote();

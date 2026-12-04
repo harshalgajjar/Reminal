@@ -39,6 +39,16 @@ export const naturalKept = (choice, speed) => choice !== 'auto' || keepsUp(speed
 // so it stays an error.
 export const naturalFailFallsBack = (choice) => choice === 'auto';
 
+// A device whose browser caps WebAssembly memory tightly, where the big
+// hearing model may not fit beside the runtime: the smaller one is used by
+// default there. iOS and iPadOS Safari are the case we know of, and an iPad
+// asks for the desktop site (a Macintosh name with a touch screen), so it is
+// matched that way too. Decides only: panel.js sets the default from it.
+export const tightMemory = (nav) => {
+  const ua = nav.userAgent || '';
+  return /iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && nav.maxTouchPoints > 1);
+};
+
 // After the device's voice failed a line:
 //   'stay'    keep its voice: it has spoken in this run, or this may be a
 //             one-off (its speech service was busy or still starting)

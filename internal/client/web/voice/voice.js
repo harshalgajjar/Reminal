@@ -80,7 +80,7 @@ function plainError(e) {
   if (bad) return `A voice file did not match the version this reminal expects, so it was not used (${bad[1]}).`;
   if (/Failed to fetch|NetworkError|Load failed|404|502/.test(why)) return 'Voice could not download its models. Its relay gets them from live.reminal.app (or the address in REMINAL_VOICE_ASSETS) and could not reach it.';
   if (/Permission|NotAllowed/i.test(why)) return 'The microphone was not allowed. Allow it for this site, then Start again.';
-  if (/out of memory|no available backend|initWasm/i.test(why)) return "This device did not have enough memory to run the natural voice. In Settings, set Engine to Auto to use this device's own voice instead.";
+  if (/out of memory|no available backend|initWasm/i.test(why)) return "This device ran out of memory loading the voice models. The smaller hearing model is used here already; if you still see this, this device cannot run voice in the browser yet.";
   return why;
 }
 
@@ -120,36 +120,55 @@ function loadWorker(file, load, onMsg) {
   });
 }
 
-// Your words, the natural voice if it is used, and the turn model, at once.
+// Your words, the natural voice if it is used, and the turn model. The models
+// load one after another, not all at once: each worker's warm-up buffers are
+// freed by the time it says 'ready', so the next model is not instantiated on
+// top of them. That keeps the peak memory down, which is what a device with a
+// tight WebAssembly cap (an iPad asked for the desktop site) runs short of.
 // The natural voice slower than 1.5x real time cannot keep ahead of itself
 // (every answer starts late): Auto uses the device's voice then.
-async function loadModels(s) {
+// onStage names the model being loaded, for a start that fails (start()).
+async function loadModels(s, onStage) {
   let natural = panel.naturalVoiceChosen();
   // From each worker, whether every file it fetched has its copy stored: ran,
   // the workers this start runs with; all, those and a natural voice dropped as too slow.
   const stored = { ran: [], all: [] };
   const notes = [];
-  const hearing = loadWorker('stt-worker.js', { model: s.stt, gpu: s.gpu }, (m) => talk.onWords(m)).then(({ w, m, stored: kept }) => {
+
+  // Hearing first: a start always needs to hear, whatever the voice setting.
+  onStage('hearing');
+  {
+    const { w, m, stored: kept } = await loadWorker('stt-worker.js', { model: s.stt, gpu: s.gpu }, (m) => talk.onWords(m));
     stt = w; stored.ran.push(kept); stored.all.push(kept); notes.push(`hearing ${m.device} (${(m.ms / 1000).toFixed(1)} s)`);
-  });
-  const voice = !natural ? Promise.resolve(notes.push('voice built-in')) : loadWorker('tts-worker.js', { v: s.who }, (m) => speaker.onWorker(m)).then(({ w, m, stored: kept }) => {
-    let note = `Kokoro ${m.device}${m.device === 'wasm' ? (m.isolated ? ' multi-thread' : ' one thread') : ''}, ${m.speed.toFixed(1)}x real time (${(m.ms / 1000).toFixed(1)} s)`;
-    // Dropped as too slow, but it fetched its files: it is ended once it has said whether they were stored.
-    if (!naturalKept(s.voice, m.speed)) { note += ': too slow here, so the built-in voice is used'; natural = false; stored.all.push(kept); kept.then(() => w.terminate()); }
-    else { tts = w; stored.ran.push(kept); stored.all.push(kept); if (!keepsUp(m.speed)) note += ' (slow here: the built-in voice will feel quicker)'; }
-    notes.push(note);
-    return m.speed;
-  }).catch((e) => {
-    // The natural voice could not start at all (for example, not enough memory
-    // for its model). engine.js decides: under Auto the device's own voice is
-    // used instead, as it is for one too slow; picked by name, it is an error.
-    if (!naturalFailFallsBack(s.voice)) throw e;
-    natural = false;
-    notes.push('the natural voice could not start here, so the built-in voice is used');
-    log('natural voice could not start, using built-in', String((e && e.message) || e));
-    return 0;
-  });
-  const [, speed, turnModel] = await Promise.all([hearing, voice, loadTurnModel()]);
+  }
+
+  // Then the natural voice, if it is used, on its own rather than beside hearing.
+  let speed = 0;
+  if (!natural) notes.push('voice built-in');
+  else {
+    onStage('voice');
+    try {
+      const { w, m, stored: kept } = await loadWorker('tts-worker.js', { v: s.who }, (m) => speaker && speaker.onWorker(m));
+      let note = `Kokoro ${m.device}${m.device === 'wasm' ? (m.isolated ? ' multi-thread' : ' one thread') : ''}, ${m.speed.toFixed(1)}x real time (${(m.ms / 1000).toFixed(1)} s)`;
+      // Dropped as too slow, but it fetched its files: it is ended once it has said whether they were stored.
+      if (!naturalKept(s.voice, m.speed)) { note += ': too slow here, so the built-in voice is used'; natural = false; stored.all.push(kept); kept.then(() => w.terminate()); }
+      else { tts = w; stored.ran.push(kept); stored.all.push(kept); if (!keepsUp(m.speed)) note += ' (slow here: the built-in voice will feel quicker)'; }
+      notes.push(note);
+      speed = m.speed;
+    } catch (e) {
+      // The natural voice could not start at all (for example, not enough memory
+      // for its model). engine.js decides: under Auto the device's own voice is
+      // used instead, as it is for one too slow; picked by name, it is an error.
+      if (!naturalFailFallsBack(s.voice)) throw e;
+      natural = false;
+      notes.push('the natural voice could not start here, so the built-in voice is used');
+      log('natural voice could not start, using built-in', String((e && e.message) || e));
+    }
+  }
+
+  // The turn model is small and runs in the page; it loads last, on its own.
+  onStage('turn-model');
+  const turnModel = await loadTurnModel();
   turnModel.slow = turnModel.ms > T.slowTurnModelMs;
   notes.push(`turn model ${Math.round(turnModel.ms)} ms${turnModel.slow ? ' (slow here: pauses end turns)' : ''}`);
   panel.timeModels(notes.join(', '));
@@ -164,6 +183,11 @@ async function start() {
   const s = panel.settings();
   panel.startButton({ label: 'Start', disabled: true });
   panel.lockSettings(true);
+  // The model being loaded (loadModels names its own), so a start that fails
+  // can say where. diagnose() turns it into a line for the person on a device
+  // we cannot reach otherwise.
+  let stage = 'init';
+  const setStage = (at) => { stage = at; };
   try {
     ctx = new AudioContext();
     // Unlocks the device's voice while this is still a tap (Auto may fall back to it).
@@ -173,11 +197,15 @@ async function start() {
     const wanted = keptKey(s, panel.naturalVoiceChosen());
     kept = await isKept(localStorage, wanted);
     netAtStart = fetchedBytes();
+    setStage('page-scripts');
     await loadPageScripts();
-    const { natural, speed, turnModel, stored } = await loadModels(s);
+    const { natural, speed, turnModel, stored } = await loadModels(s, setStage);
+    setStage('speaker');
     speaker = new Speaker(speakerEvents());
     await speaker.open({ ctx, natural, tts, speed, guard: s.guard, pace: s.pace, voice: s.who });
+    setStage('runtime');
     const runtime = await pageRuntime();
+    setStage('mic');
     mic = await vad.MicVAD.new({
       model: 'v5', baseAssetPath: VAD, startOnLoad: false,
       ortConfig: (o) => { o.env.wasm.wasmPaths = runtime; }, // its runtime, checked (it sets its own first)
@@ -204,13 +232,31 @@ async function start() {
     log('started', Math.round(performance.now() - t0) + ' ms', natural ? 'kokoro' : 'built-in', kept ? 'from storage' : 'downloaded');
   } catch (e) {
     starting = false;
-    log('could not start', String((e && e.message) || e));
+    log('could not start', 'at', stage, String((e && e.message) || e));
     shutDown();
     panel.status('Could not start');
     panel.loadingNote(plainError(e));
+    diagnose(stage, e);
   } finally {
     starting = false;
   }
+}
+
+// A start that failed, said plainly for whoever is on the device: which model
+// it was loading, the browser's raw words, whether the page is cross-origin
+// isolated (so WebAssembly can use more than one thread) and what the browser
+// says about its memory and cores. Appended, visibly, under the plain message,
+// so a device we cannot reach otherwise can be read from a photo of the panel.
+function diagnose(stage, e) {
+  const raw = String((e && e.name ? e.name + ': ' : '') + ((e && e.message) || e));
+  const line = [
+    'stage ' + stage,
+    'isolated ' + (self.crossOriginIsolated === true),
+    'deviceMemory ' + (navigator.deviceMemory || '?'),
+    'cores ' + (navigator.hardwareConcurrency || '?'),
+    raw.slice(0, 400),
+  ].join(' · ');
+  $('load').textContent += '  —  [ ' + line + ' ]';
 }
 
 // A file refused once voice was on: it stops, and says which.

@@ -63,6 +63,16 @@ test('a natural voice that cannot start at all falls back under Auto, but stays 
   assert.equal(engine.naturalFailFallsBack('kokoro'), false);
 });
 
+test('tight-memory devices (iOS, iPadOS asking for the desktop site) use the smaller hearing model; a Mac does not', () => {
+  const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
+  const IPAD_DESKTOP = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15';
+  const MAC = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15';
+  assert.equal(engine.tightMemory({ userAgent: IPHONE, maxTouchPoints: 5 }), true);
+  assert.equal(engine.tightMemory({ userAgent: IPAD_DESKTOP, maxTouchPoints: 5 }), true, 'an iPad asks for the desktop site: a Macintosh name with a touch screen');
+  assert.equal(engine.tightMemory({ userAgent: MAC, maxTouchPoints: 0 }), false, 'a real Mac has no touch screen');
+  assert.equal(engine.tightMemory({ userAgent: DESKTOP }), false);
+});
+
 test('one failed line keeps the device\'s voice, and so does any failure once it has spoken', () => {
   for (const choice of ['auto', 'builtin']) {
     for (let misses = 1; misses < T.missesBeforeSwitch; misses++) assert.equal(engine.afterMiss({ choice, spoke: false, misses }), 'stay');
