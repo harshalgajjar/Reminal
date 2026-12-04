@@ -89,9 +89,21 @@ var voiceHeaders = map[string]string{
 	"Cache-Control":           "no-cache",
 }
 
+// probeHeaders make the standalone iPad probe (web/voice/probe.html) a
+// cross-origin isolated top-level document, so it can test whether iPadOS
+// Safari will create the shared WebAssembly.Memory the voice runtime needs
+// once the page IS isolated. The probe loads nothing cross-origin, so
+// require-corp blocks none of it. Diagnostic only: not a shipped page.
+var probeHeaders = map[string]string{
+	"Cross-Origin-Opener-Policy":   "same-origin",
+	"Cross-Origin-Embedder-Policy": "require-corp",
+	"Cache-Control":                "no-cache",
+}
+
 // copiedHeaders are the headers of a file build.json copies, beyond its type,
 // as the Worker serves it (cloudflare/public/_headers adds its own).
 var copiedHeaders = map[string]map[string]string{
+	"voice/probe.html":      probeHeaders,
 	"voice/voice.html":      voiceHeaders,
 	"voice/voice.js":        voiceHeaders,
 	"voice/size.js":         voiceHeaders,
