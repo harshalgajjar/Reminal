@@ -51,3 +51,28 @@ func TestHarnessRetryRowReadsTheStatusWording(t *testing.T) {
 		}
 	}
 }
+
+// Gemini CLI's own retry status carries no retry or reconnect word, so it is
+// read by a per-CLI wording in harnessRetryExtra, and only for Gemini.
+func TestHarnessRetryExtraReadsGeminisTryingToReach(t *testing.T) {
+	for _, c := range []struct {
+		row  string
+		prog string
+		want retryKind
+	}{
+		// As Gemini CLI 0.72.0 draws it: a spinner, then "Trying to reach
+		// <model> (Attempt n/m)", with an "esc to cancel, Ns" tail that varies.
+		{"⠸ Trying to reach gemini-3.1-pro-preview (Attempt 3/3) (esc to cancel, 14s)", "gemini", harnessRetryOwn},
+		{" ⠙ Trying to reach gemini-2.5-flash (Attempt 2/3)", "gemini", harnessRetryOwn},
+		// Only Gemini's: the same words from another CLI are not this wording
+		// (that CLI would need its own confirmed screen).
+		{"⠸ Trying to reach gemini-3.1-pro-preview (Attempt 3/3)", "claude", harnessRetryNone},
+		// Not the status: an agent's own sentence, or its marked row.
+		{"I'm still trying to reach the model, this is attempt 2 of 3", "gemini", harnessRetryNone},
+		{"● Trying to reach gemini-3.1-pro-preview (Attempt 3/3)", "gemini", harnessRetryNone},
+	} {
+		if got := harnessRetryRow(c.row, c.prog); got != c.want {
+			t.Errorf("harnessRetryRow(%q, %q) = %d, want %d", c.row, c.prog, got, c.want)
+		}
+	}
+}
