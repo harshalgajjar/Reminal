@@ -282,6 +282,49 @@
     .up-skip { grid-column: 2; color: #d29922; font-size: 11.5px; overflow-wrap: anywhere; }
     .up-dismiss { grid-column: 2; justify-self: start; font: inherit; font-size: 12px; color: #e6edf3; background: #21262d; border: 1px solid #30363d; border-radius: 5px; padding: 3px 10px; cursor: pointer; }
     @media (prefers-reduced-motion: reduce) { .up-spin, .up-fill.wait { animation: none; } .up-toast { transition: none; } }
+    /* A folder field's list (folderField in app.js): under its field, or
+       over it near a keyboard; its text the field's own size; a row 32 px
+       with a fine pointer, 44 with a finger. Its colours are these six
+       properties, so another theme maps six values and nothing else. */
+    .of-list { --of-bg: #0d1117; --of-line: #30363d; --of-ink: #e6edf3; --of-dim: #8b949e; --of-hover: #161b22; --of-link: #58a6ff;
+      position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 30; min-width: 280px; max-height: 320px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
+      box-sizing: border-box; padding: 4px; border-radius: 8px; border: 1px solid var(--of-line); background: var(--of-bg); box-shadow: 0 12px 28px rgba(0,0,0,.5);
+      color: var(--of-ink); text-align: left; line-height: 1.3; font-weight: 400; }
+    .of-list[hidden] { display: none; }
+    .of-list.of-up { top: auto; bottom: calc(100% + 4px); }
+    .of-row, .of-note { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 10px; border-radius: 6px; }
+    .of-row { cursor: pointer; }
+    .of-row:hover, .of-row[aria-selected="true"] { background: var(--of-hover); }
+    .of-row.of-link { color: var(--of-link); }
+    .of-note { color: var(--of-dim); cursor: default; }
+    .of-ic { display: inline-flex; flex: none; color: var(--of-dim); }
+    .of-link .of-ic { color: var(--of-link); }
+    .of-headrow { display: flex; align-items: center; gap: 6px; height: 24px; margin-top: 4px; padding: 0 10px; font-size: 11px; font-weight: 600; color: var(--of-dim); white-space: nowrap; }
+    .of-list > [role="group"]:first-child > .of-headrow { margin-top: 0; }
+    .of-path { display: flex; flex: 1 1 auto; min-width: 0; white-space: nowrap; }
+    .of-headrow .of-path { flex: 0 1 auto; }
+    .of-head { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+    .of-head.of-cut { margin-right: 4px; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent); }
+    .of-tail { flex: 0 0 auto; max-width: 100%; overflow: hidden; }
+    .of-verb { flex: none; white-space: pre; }
+    .of-dim { color: var(--of-dim); }
+    .of-tail b { font-weight: 600; }
+    .of-text { flex: 1 1 auto; min-width: 0; }
+    .of-walk { display: inline-flex; align-items: center; justify-content: center; flex: none; align-self: stretch; width: 40px; margin: 0 -10px 0 auto; color: var(--of-dim); }
+    .of-row:hover .of-walk, .of-row[aria-selected="true"] .of-walk { color: var(--of-ink); }
+    .of-spin { display: none; flex: none; width: 12px; height: 12px; box-sizing: border-box; border: 1.5px solid var(--of-line); border-top-color: var(--of-dim); border-radius: 50%; animation: of-spin .8s linear infinite; }
+    .of-ic { width: 16px; height: 16px; align-items: center; justify-content: center; }
+    .of-ic .of-spin { display: none; }
+    .of-slow .of-loading .of-ic svg { display: none; }
+    .of-slow .of-loading .of-ic .of-spin { display: inline-block; }
+    /* Where the folders will be, while they are asked for: quiet bars. */
+    .of-ph { display: flex; align-items: center; min-height: 32px; padding: 0 10px 0 34px; }
+    .of-ph i { display: block; height: 10px; border-radius: 4px; background: var(--of-hover); }
+    @keyframes of-spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { .of-spin { animation: none; } }
+    .of-say { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+    /* A finger: rows it can hit, and field text iOS does not zoom into. */
+    @media (pointer: coarse) { .of-row, .of-note, .of-ph { min-height: 44px; } .of-input { font-size: 16px !important; } }
     #overlay span, #wake-screen .wake-title { background: #161b22; border: 1px solid #30363d; padding: 8px 16px; border-radius: 6px; }
 
     /* ---- Mobile text-selection handles + copy bar ----
