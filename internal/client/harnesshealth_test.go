@@ -241,6 +241,64 @@ func TestAQuotedLoginNoticeIsNotTheAgents(t *testing.T) {
 	}
 }
 
+// A login notice higher up in the conversation, with a later turn below it —
+// the agent's reply — is history, not the agent's current state. A session
+// showed "Login expired" once, then signed in again, answered, and read on:
+// reading the stale notice marked a working session logged out and held its
+// work there.
+func TestALoginNoticeWorkedPastIsNotTheAgents(t *testing.T) {
+	// The "Login expired" row appeared once; then the session signed in again,
+	// answered "hi", and read on. The status line is the plain one — the
+	// session is not logged out now.
+	worked := "⏺ Login expired · Please run /login\n" +
+		"❯ hi\n" +
+		"  ⎿  2 skills available\n" +
+		"     Called reminal\n" +
+		"⏺ Hi! I'm ready to help. I have 2 messages waiting — want me to read them?\n" +
+		"✻ Baked for 7s · done 9:32 PM\n" +
+		"──────────────────────────────────────────────────────────────────────────\n" +
+		"❯ read the inbox\n" +
+		"──────────────────────────────────────────────────────────────────────────\n" +
+		"  ⏵⏵ bypass permissions on (shift+tab to cycle)"
+	if harnessProblemIn(attentionProbeTail(worked, harnessRows), "claude") {
+		t.Fatal("a Login expired notice worked past by a later turn was read as the agent logged out")
+	}
+	// The control: the notice as the last turn, nothing worked past it, still
+	// counts on its own — a rule, an empty prompt and the status line are not a
+	// turn. (No "Not logged in" on the status line here, so only the
+	// conversation row can be what is read.)
+	last := "⏺ Login expired · Please run /login\n" +
+		"──────────────────────────────────────────────────────────────────────────\n" +
+		"❯\n" +
+		"──────────────────────────────────────────────────────────────────────────\n" +
+		"  ⏵⏵ bypass permissions on (shift+tab to cycle)"
+	if !harnessProblemIn(attentionProbeTail(last, harnessRows), "claude") {
+		t.Fatal("the notice as the last turn, nothing worked past it, was missed")
+	}
+}
+
+// The same history guard holds for a CLI's "refused the key" row
+// (harnessKeyRefusedBy), not just Claude Code's notice: one worked past by a
+// later turn is history too, while one that is the last turn still counts.
+func TestAKeyRefusalWorkedPastIsNotRefused(t *testing.T) {
+	worked := "┃  Incorrect API key provided: sk-abc123\n" +
+		"❯ use my other key\n" +
+		"⏺ Done — switched the key and the request went through.\n" +
+		"✻ Finished · done 9:40 PM\n" +
+		"──────────────────────────────────────────────────────────────────────────\n" +
+		"❯\n" +
+		"  ⏵⏵ accept edits on (shift+tab to cycle)"
+	if harnessKeyRefusedBy(attentionProbeTail(worked, harnessRows), "opencode") {
+		t.Fatal("a key-refused row worked past by a later turn was read as still refused")
+	}
+	last := "┃  Incorrect API key provided: sk-abc123\n" +
+		"❯\n" +
+		"  ⏵⏵ accept edits on (shift+tab to cycle)"
+	if !harnessKeyRefusedBy(attentionProbeTail(last, harnessRows), "opencode") {
+		t.Fatal("a key-refused row as the last turn was missed")
+	}
+}
+
 // Another program's login, printed by one of the agent's tools, is not the
 // agent's. Such a line sits in the conversation above the prompt; a CLI's own
 // notice sits on its bottom rows.

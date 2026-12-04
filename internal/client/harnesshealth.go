@@ -781,6 +781,25 @@ func (l loginLines) inAnswer(i int) bool {
 	return false
 }
 
+// turnAfter reports whether a later turn follows row i, marked by an agent's
+// reply below it — a row led by an answer glyph ("⏺", "●", "⎿", Codex's "•",
+// Gemini CLI's "✦"). A notice on a row of its own with a reply under it is the
+// conversation's history, not the agent's current state: the session answered
+// and went on. A reply is the reliable mark of a completed turn; a bare
+// prompt is not, since an empty input box can draw its own placeholder text
+// ("› Ask Codex to do anything") that is not a person's input — and when a
+// person's input really was sent, the agent's reply to it sits below it here.
+func (l loginLines) turnAfter(i int) bool {
+	for j := i + 1; j < len(l.rows); j++ {
+		flat := l.rows[j]
+		at := strings.IndexFunc(flat, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
+		if at > 0 && strings.ContainsAny(flat[:at], limitAnswerGlyphs+"⏺•✦") {
+			return true
+		}
+	}
+	return false
+}
+
 // followedBy reports whether one of the few rows with anything on them
 // below row i is then, whole.
 func (l loginLines) followedBy(i int, then *regexp.Regexp) bool {
@@ -805,6 +824,9 @@ func harnessKeyRefusedBy(tail, prog string) bool {
 	}
 	l := harnessFlatRows(tail)
 	for i := range l.rows {
+		if i < l.bottomFrom && l.turnAfter(i) {
+			continue // history: a later turn follows (see harnessProblemIn)
+		}
 		if harnessLoginRowIn(l, i, rs) {
 			return true
 		}
@@ -998,7 +1020,15 @@ func harnessProblemIn(tail, prog string) bool {
 			continue
 		}
 		bottom := i >= l.bottomFrom
-		if harnessLoginScreenIn(l, i, prog) || ((prog == "" || prog == "claude") && harnessNoticeRow(flat, bottom)) {
+		if harnessLoginScreenIn(l, i, prog) {
+			return true
+		}
+		// Claude Code's notice on a row of its own counts only as the current
+		// state: the status line (a bottom row) always, but a conversation row
+		// only when no later turn — an agent's reply — follows it. A notice
+		// worked past that way is history: the session logged in again and went
+		// on.
+		if (prog == "" || prog == "claude") && harnessNoticeRow(flat, bottom) && (bottom || !l.turnAfter(i)) {
 			return true
 		}
 		if harnessLoginRowIn(l, i, harnessLoginLines) {
