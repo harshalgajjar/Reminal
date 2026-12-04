@@ -150,6 +150,11 @@ const harnessFrameGlyphs = "│┃║"
 // loginLines is a tail's rows, as the model above reads them.
 type loginLines struct {
 	rows []string
+	// drawn is each row as drawn (its case and spaces kept, ANSI already
+	// stripped): rows is the flattened form read by the matchers and keyed on,
+	// drawn is what a matched row is logged from — redacted — so a device code
+	// or a refused key's token is not written out flattened and unmasked.
+	drawn []string
 	// bottomFrom is where the bottom starts: rows before it are the
 	// conversation.
 	bottomFrom int
@@ -162,6 +167,7 @@ type loginLines struct {
 func harnessFlatRows(tail, prog string) loginLines {
 	l := loginLines{marks: marksFor(prog)}
 	for _, row := range strings.Split(tail, "\n") {
+		l.drawn = append(l.drawn, row)
 		l.rows = append(l.rows, strings.ToLower(strings.Join(strings.Fields(row), "")))
 	}
 	l.bottomFrom = len(l.rows)

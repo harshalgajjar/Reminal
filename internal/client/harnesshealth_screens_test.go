@@ -129,13 +129,13 @@ func TestALoggedInAgentThatSitsStillIsCleared(t *testing.T) {
 	login, _ := os.ReadFile(filepath.Join("testdata", "harness-screens", "codex.txt"))
 	ready, _ := os.ReadFile(filepath.Join("testdata", "harness-screens", "codex-expired-start.txt"))
 	a.noteHarnessHealth(string(login), "codex", false)
-	if at := a.harnessReadAt(); !at.Equal(clock.Add(attnInterval)) {
-		t.Fatalf("seen once: a read asked for at %v, want %v", at, clock.Add(attnInterval))
+	if at := a.harnessReadAt(); !at.Equal(clock.Add(harnessDownFor)) {
+		t.Fatalf("seen once: a read asked for at %v, want %v", at, clock.Add(harnessDownFor))
 	}
-	clock = clock.Add(attnInterval)
+	clock = clock.Add(harnessDownFor)
 	a.noteHarnessHealth(string(login), "codex", false)
 	if !a.harnessDown() {
-		t.Fatal("its sign-in screen, read twice: not logged out")
+		t.Fatal("its sign-in screen, held across its window: not logged out")
 	}
 	// Logged in: its prompt, read once — and then nothing changes.
 	clock = clock.Add(time.Second)
