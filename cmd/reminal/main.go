@@ -10,7 +10,6 @@ import (
 	"flag"
 	"fmt"
 	"math"
-	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -1202,12 +1201,9 @@ func runNotify(message string) error {
 // socket, so the dial succeeds and the read would otherwise block forever,
 // letting an unresponsive agent refuse its own termination.
 func sendControl(pid int, cmd string, timeout ...time.Duration) (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	sock := filepath.Join(home, ".reminal", fmt.Sprintf("agent-%d.sock", pid))
-	conn, err := net.Dial("unix", sock)
+	// Dialled with no deadline of its own, as before; the exchange is bounded
+	// below. (A session run as the session user: its socket checked as its.)
+	conn, err := client.DialControl(pid, 0)
 	if err != nil {
 		return "", fmt.Errorf("connect to agent: %w", err)
 	}
