@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -343,6 +344,12 @@ func ActiveState(id string) Liveness {
 	a, err := readActiveRaw(p)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
+			// Not this user's: running if it is one this machine runs as
+			// another user (OtherActive), never taken for gone and brought
+			// back a second time.
+			if _, ok := otherActiveByID(id); ok {
+				return Running
+			}
 			return Gone
 		}
 		return Unknown
@@ -363,6 +370,12 @@ func ReadActiveByID(id string) (*Active, error) {
 		return nil, err
 	}
 	a, err := readActiveFile(p)
+	if errors.Is(err, os.ErrNotExist) {
+		// Not this user's: one this machine runs as another (OtherActive).
+		if o, ok := otherActiveByID(id); ok {
+			return o, nil
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -516,6 +529,13 @@ func ReadAllActive() ([]Active, error) {
 		out = append(out, *a)
 	}
 	askPINs(out)
+	// And the sessions this machine runs as another user (OtherActive): one
+	// of the same id as this user's own is this user's.
+	for _, o := range otherActive() {
+		if !slices.ContainsFunc(out, func(a Active) bool { return strings.EqualFold(a.ID, o.ID) }) {
+			out = append(out, o)
+		}
+	}
 	sort.Slice(out, func(i, j int) bool { return out[i].StartedAt.Before(out[j].StartedAt) })
 	return out, nil
 }
@@ -618,6 +638,12 @@ func readActiveOpened(path string) (*Active, error) {
 	if err != nil {
 		return nil, err
 	}
+	return ParseActiveRecord(data)
+}
+
+// ParseActiveRecord is a record read from data, its sealed PIN opened when
+// it can be (a PIN it cannot open is left "").
+func ParseActiveRecord(data []byte) (*Active, error) {
 	var a Active
 	if err := json.Unmarshal(data, &a); err != nil {
 		return nil, err
@@ -631,10 +657,52 @@ func readActiveOpened(path string) (*Active, error) {
 	return &a, nil
 }
 
+// MaxActiveRecord is the most of a record that is read.
+const MaxActiveRecord = maxActiveRecord
+
+// Alive says whether the record's process is still the one that wrote it:
+// alive, not a zombie, its PID not reused since.
+func (a Active) Alive() bool { return pidAlive(a.PID) && !a.reusedPID() }
+
 // PINFromSession asks a running session for its PIN (set by the client
 // package: over the session's own control socket). Used only when the copy
 // in its record cannot be opened.
 var PINFromSession func(pid int) string
+
+// OtherActive, where set, is the records of the running sessions this
+// machine runs as another user — its session user, reminal itself running
+// as root (set by the client package, which reads and checks them as that
+// user's: sessionUserActive). They are this machine's sessions too, kept in
+// that user's home: ReadAllActive, ReadActiveByID and ActiveState find them
+// after this user's own. Nothing here writes or removes them.
+var OtherActive func() []Active
+
+// otherActive is OtherActive's records, its PINs asked where its record could
+// not give them; none where it is not set.
+func otherActive() []Active {
+	if OtherActive == nil {
+		return nil
+	}
+	recs := OtherActive()
+	askPINs(recs)
+	return recs
+}
+
+// otherActiveByID is the running session id among otherActive's, if any.
+func otherActiveByID(id string) (*Active, bool) {
+	if OtherActive == nil {
+		return nil, false
+	}
+	for _, a := range OtherActive() {
+		if strings.EqualFold(a.ID, id) {
+			if a.needsAskedPIN() && PINFromSession != nil {
+				a.PIN = PINFromSession(a.PID)
+			}
+			return &a, true
+		}
+	}
+	return nil, false
+}
 
 // pidAlive returns true if a process with this PID exists and is reachable.
 // On Unix this is the standard signal-0 probe; on Windows proc.Alive opens the

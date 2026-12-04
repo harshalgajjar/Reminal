@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Harshal Gajjar
+
+//go:build linux
+
+package client
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"reminal/internal/session"
+)
+
+// A machine that runs its sessions as a session user (machineSessionUser)
+// keeps their records and control sockets where that user's sessions put
+// them: its own ~/.reminal, not the home of the reminal (root) that lists,
+// finds or drives them. These read them there, as that user's — a less
+// trusted user than root, who could put a link or a file of its own in their
+// place — so nothing it put there can steer root elsewhere:
+//
+//   - its ~/.reminal is opened from "/" one folder at a time, never through
+//     a link, and must be a folder of that user's;
+//   - a record counts only as a plain file of that user's (not a link), its
+//     process a live reminal session host running as that user (this very
+//     binary, --headless);
+//   - a control socket only as a socket of that user's (not a link), its
+//     process the same, and it is connected to through the socket it was
+//     checked as (/proc/self/fd), never by its path again.
+//
+// Linux only (/proc): elsewhere a machine names no session user's sessions.
+
+func init() { session.OtherActive = sessionUserActive }
+
+// sessionHostExe is this binary, as a session host's /proc/<pid>/exe names
+// it (a test's own stand-in).
+var sessionHostExe = func() (string, error) {
+	p, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(p)
+}
+
+// sessionUserActive is the records of the running sessions of the machine's
+// session user, where reminal runs as root and the machine names one; none
+// otherwise.
+func sessionUserActive() []session.Active {
+	acct, ok, err := machineSessionUser()
+	if err != nil || !ok {
+		return nil
+	}
+	return sessionUserActiveOf(acct)
+}
+
+// sessionUserActiveOf is acct's running sessions' records, as acct's own.
+func sessionUserActiveOf(acct sessionAccount) []session.Active {
+	fd, err := openSessionDir(acct)
+	if err != nil {
+		return nil
+	}
+	dir := os.NewFile(uintptr(fd), filepath.Join(acct.home, ".reminal"))
+	defer dir.Close()
+	names, err := dir.Readdirnames(-1)
+	if err != nil {
+		return nil
+	}
+	var out []session.Active
+	for _, name := range names {
+		if !strings.HasPrefix(name, "active-") || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		a, ok := readSessionUserRecord(fd, name, acct)
+		if ok {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// openSessionDir opens acct's ~/.reminal from "/" one folder at a time, never
+// through a link (O_NOFOLLOW), and says it only if it is a folder of acct's.
+func openSessionDir(acct sessionAccount) (int, error) {
+	if !filepath.IsAbs(acct.home) {
+		return -1, errors.New("session user's home is not absolute")
+	}
+	p := filepath.Join(filepath.Clean(acct.home), ".reminal")
+	fd, err := unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return -1, err
+	}
+	for _, part := range strings.Split(strings.Trim(p, "/"), "/") {
+		next, err := unix.Openat(fd, part, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		unix.Close(fd)
+		if err != nil {
+			return -1, err
+		}
+		fd = next
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil || st.Uid != acct.uid {
+		unix.Close(fd)
+		return -1, errors.New("not the session user's own")
+	}
+	return fd, nil
+}
+
+// readSessionUserRecord is the record name in the folder dirfd, if it is one
+// of acct's: a plain file of acct's (not a link), whose process is a live
+// session host of acct's.
+func readSessionUserRecord(dirfd int, name string, acct sessionAccount) (session.Active, bool) {
+	fd, err := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return session.Active{}, false
+	}
+	f := os.NewFile(uintptr(fd), name)
+	defer f.Close()
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Uid != acct.uid || st.Size > session.MaxActiveRecord {
+		return session.Active{}, false
+	}
+	data, err := io.ReadAll(io.LimitReader(f, session.MaxActiveRecord+1))
+	if err != nil || len(data) > session.MaxActiveRecord {
+		return session.Active{}, false
+	}
+	a, err := session.ParseActiveRecord(data)
+	if err != nil || !a.Alive() || !isSessionHostOf(a.PID, acct) {
+		return session.Active{}, false
+	}
+	return *a, true
+}
+
+// isSessionHostOf says whether pid is a running reminal session host of
+// acct's: its process running as acct, this very binary, --headless.
+func isSessionHostOf(pid int, acct sessionAccount) bool {
+	if pid <= 0 {
+		return false
+	}
+	proc := "/proc/" + strconv.Itoa(pid)
+	var st unix.Stat_t
+	if err := unix.Stat(proc, &st); err != nil || st.Uid != acct.uid {
+		return false
+	}
+	want, err := sessionHostExe()
+	if err != nil {
+		return false
+	}
+	cmd, err := os.ReadFile(proc + "/cmdline")
+	if err != nil {
+		return false
+	}
+	args := strings.Split(strings.TrimRight(string(cmd), "\x00"), "\x00")
+	// This very binary: by its exe link; where root may not read it (a
+	// container's root, without CAP_SYS_PTRACE, may not look into another
+	// user's process), by its first argument naming the same file. (That
+	// one a process of the user could name itself: it would then pass only
+	// for that user's own session, root still never steered elsewhere — the
+	// folder, file and socket are checked as the user's.)
+	switch exe, err := os.Readlink(proc + "/exe"); {
+	case err == nil:
+		if exe != want {
+			return false
+		}
+	case errors.Is(err, fs.ErrPermission):
+		if len(args) == 0 || !sameFileAs(args[0], want) {
+			return false
+		}
+	default:
+		return false
+	}
+	return slices.Contains(args[1:], "--headless")
+}
+
+// sameFileAs says whether path names the very file want does.
+func sameFileAs(path, want string) bool {
+	a, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	b, err := os.Stat(want)
+	return err == nil && os.SameFile(a, b)
+}
+
+// sessionUserDial connects to the control socket of pid, if it is a session
+// of the machine's session user's (ok false where it is not one to look for:
+// no session user, or reminal not root). The socket must be a socket of that
+// user's in its own ~/.reminal (not a link), its process a session host of
+// that user's; it is connected to through the very socket checked.
+func sessionUserDial(pid int, d time.Duration) (net.Conn, bool, error) {
+	acct, ok, err := machineSessionUser()
+	if err != nil || !ok {
+		return nil, false, nil
+	}
+	return sessionUserDialOf(acct, pid, d)
+}
+
+// sessionUserDialOf is sessionUserDial for acct.
+func sessionUserDialOf(acct sessionAccount, pid int, d time.Duration) (net.Conn, bool, error) {
+	dirfd, err := openSessionDir(acct)
+	if err != nil {
+		return nil, true, err
+	}
+	defer unix.Close(dirfd)
+	name := fmt.Sprintf("agent-%d.sock", pid)
+	fd, err := unix.Openat(dirfd, name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, true, err
+	}
+	defer unix.Close(fd)
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFSOCK || st.Uid != acct.uid {
+		return nil, true, errors.New("not the session user's own socket")
+	}
+	if !isSessionHostOf(pid, acct) {
+		return nil, true, errors.New("not a session of the session user's")
+	}
+	via := "/proc/self/fd/" + strconv.Itoa(fd)
+	if d > 0 {
+		c, err := net.DialTimeout("unix", via, d)
+		return c, true, err
+	}
+	c, err := net.Dial("unix", via)
+	return c, true, err
+}

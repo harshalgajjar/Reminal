@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -48,6 +49,26 @@ func controlSockPath(pid int) (string, error) {
 	return filepath.Join(home, ".reminal", fmt.Sprintf("agent-%d.sock", pid)), nil
 }
 
+// DialControl connects to the control socket of the local session pid
+// (d > 0: within d): this user's own, or, where this machine runs its
+// sessions as a session user, that user's, checked as its own
+// (sessionUserDial).
+func DialControl(pid int, d time.Duration) (net.Conn, error) {
+	sock, err := controlSockPath(pid)
+	if err != nil {
+		return nil, err
+	}
+	if _, serr := os.Lstat(sock); errors.Is(serr, fs.ErrNotExist) {
+		if c, ok, err := sessionUserDial(pid, d); ok {
+			return c, err
+		}
+	}
+	if d > 0 {
+		return net.DialTimeout("unix", sock, d)
+	}
+	return net.Dial("unix", sock)
+}
+
 // sendControlTo dials the control socket of the local agent with the given pid
 // and sends one newline-delimited command, returning the payload after "ok "
 // (or an error). Lets the directory host drive another local session on a remote
@@ -60,16 +81,7 @@ func sendControlTo(pid int, cmd string) (string, error) {
 // Zero means no deadline (large `send` transfers). Search / listing verbs
 // pass a short one so a hung agent cannot stall the whole fleet query.
 func sendControlToDeadline(pid int, cmd string, d time.Duration) (string, error) {
-	sock, err := controlSockPath(pid)
-	if err != nil {
-		return "", err
-	}
-	var conn net.Conn
-	if d > 0 {
-		conn, err = net.DialTimeout("unix", sock, d)
-	} else {
-		conn, err = net.Dial("unix", sock)
-	}
+	conn, err := DialControl(pid, d)
 	if err != nil {
 		return "", fmt.Errorf("connect to agent %d: %w", pid, err)
 	}
