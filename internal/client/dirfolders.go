@@ -6,7 +6,6 @@ package client
 import (
 	"errors"
 	"io"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -26,7 +25,8 @@ import (
 // comes first — a folder of 100,000 names costs no more than its first
 // matches. The folder read is the one a session would start in, checked as
 // resolveSpawnDir checks it (the session user's home for "~", links
-// resolved, one its user can list and enter); each folder offered is one
+// resolved, one its user can list and enter), opened without following a
+// link put in since (openFolderListing); each folder offered is one
 // that user can enter. Names only, never a file's.
 
 // folderSuggestMax caps the folders one answer names; more is said, not sent.
@@ -69,7 +69,9 @@ func suggestFolders(typed string, now func() time.Time) (folderSuggestions, erro
 	if err != nil {
 		return out, err
 	}
-	f, err := os.Open(dir)
+	// Opened as a session would see it, and listed from that very folder
+	// (openFolderListing): never a folder swapped in since it was checked.
+	l, err := openFolderListing(dir)
 	if err != nil {
 		shown := strings.TrimRight(dirPart, folderSeparators)
 		if shown == "" {
@@ -77,8 +79,8 @@ func suggestFolders(typed string, now func() time.Time) (folderSuggestions, erro
 		}
 		return out, errors.New(shown + ": this machine doesn't have permission to open it")
 	}
-	defer f.Close()
-	deadline, open := now().Add(folderSuggestTime), spawnOpener()
+	defer l.f.Close()
+	deadline := now().Add(folderSuggestTime)
 	hidden := strings.HasPrefix(prefix, ".")
 	low := strings.ToLower(prefix)
 	for len(out.Folders) <= folderSuggestMax {
@@ -86,14 +88,14 @@ func suggestFolders(typed string, now func() time.Time) (folderSuggestions, erro
 			out.More = true
 			break
 		}
-		ents, err := f.ReadDir(folderSuggestChunk)
+		ents, err := l.f.ReadDir(folderSuggestChunk)
 		for _, e := range ents {
 			name := e.Name()
 			if !strings.HasPrefix(strings.ToLower(name), low) || (!hidden && strings.HasPrefix(name, ".")) ||
 				strings.IndexFunc(name, unicode.IsControl) >= 0 {
 				continue
 			}
-			if !folderEntry(dir, e, open) {
+			if !l.folder(e) {
 				continue
 			}
 			out.Folders = append(out.Folders, name)
@@ -121,21 +123,6 @@ func suggestFolders(typed string, now func() time.Time) (folderSuggestions, erro
 		return out.Folders[i] < out.Folders[j]
 	})
 	return out, nil
-}
-
-// folderEntry says whether e, a name in dir, is a folder a session could go
-// into: a folder, or a link to one, its user can list and enter (open).
-func folderEntry(dir string, e os.DirEntry, open func(string) bool) bool {
-	p := filepath.Join(dir, e.Name())
-	if e.Type()&os.ModeSymlink != 0 {
-		st, err := os.Stat(p)
-		if err != nil || !st.IsDir() {
-			return false
-		}
-	} else if !e.IsDir() {
-		return false
-	}
-	return open(p)
 }
 
 // handleDirFolders answers a folder field's TypeDirFolders: the folders its

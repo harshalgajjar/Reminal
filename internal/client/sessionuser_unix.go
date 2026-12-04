@@ -203,6 +203,12 @@ func spawnDirOpenable(dir string) bool {
 	if !ok {
 		return syscall.Access(dir, 0o4|0o1) == nil // R_OK|X_OK
 	}
+	return acct.openable(dir)
+}
+
+// openable says whether acct could list and enter dir: dir listable and
+// enterable, each folder above it enterable, by owner, group and mode.
+func (acct sessionAccount) openable(dir string) bool {
 	want := fs.FileMode(0o5) // the folder itself: read and enter
 	for p := dir; ; p = filepath.Dir(p) {
 		if !acct.may(p, want) {
@@ -226,11 +232,15 @@ func (acct sessionAccount) may(p string, want fs.FileMode) bool {
 	if !ok {
 		return false
 	}
-	perm := fi.Mode().Perm()
+	return acct.mayBy(st.Uid, st.Gid, fi.Mode().Perm(), want)
+}
+
+// mayBy is may for a file of owner uid, group gid and permissions perm.
+func (acct sessionAccount) mayBy(uid, gid uint32, perm, want fs.FileMode) bool {
 	switch {
-	case st.Uid == acct.uid:
+	case uid == acct.uid:
 		return perm>>6&want == want
-	case st.Gid == acct.gid || slices.Contains(acct.groups, st.Gid):
+	case gid == acct.gid || slices.Contains(acct.groups, gid):
 		return perm>>3&want == want
 	}
 	return perm&want == want
@@ -241,19 +251,4 @@ func (acct sessionAccount) may(p string, want fs.FileMode) bool {
 func spawnAsSessionUser() bool {
 	_, ok, _ := machineSessionUser()
 	return ok
-}
-
-// spawnOpener says, of a folder, whether a session started now could list
-// and enter it — that folder's own mode, its parent known to be enterable:
-// as its session user, by owner, group and mode (machineSessionUser, read
-// once for every folder asked of it), else by access(2).
-func spawnOpener() func(string) bool {
-	acct, ok, err := machineSessionUser()
-	switch {
-	case err != nil:
-		return func(string) bool { return false }
-	case ok:
-		return func(p string) bool { return acct.may(p, 0o5) }
-	}
-	return func(p string) bool { return syscall.Access(p, 0o4|0o1) == nil }
 }

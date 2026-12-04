@@ -4907,6 +4907,11 @@
     // opts.machine()'s). Recent folders: folderRecents / folderStarted.
     const FOLDERS_KEPT = 'reminal-recent-folders', FOLDERS_RECENT = 5, FOLDERS_RECENT_TYPING = 3;
     const FOLDER_ASK_WAIT_MS = 5000, FOLDER_DEBOUNCE_MS = 120, FOLDER_SPIN_AFTER_MS = 300;
+    // Names in the order a person reads them, as Finder and Explorer show them.
+    // Punctuation is passed over ("JobSearch" before "Jobs-old"); names that differ
+    // only in it keep one order.
+    const FOLDER_COLLATE = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base', ignorePunctuation: true });
+    const FOLDER_ORDER = { compare: (a, b) => FOLDER_COLLATE.compare(a, b) || (a < b ? -1 : a > b ? 1 : 0) };
     function foldersKept() {
       try { const all = JSON.parse(localStorage.getItem(FOLDERS_KEPT) || '{}'); return all && typeof all === 'object' && !Array.isArray(all) ? all : {}; }
       catch (_) { return {}; }
@@ -5029,7 +5034,10 @@
         let from = 0;
         for (let i = 0; i < p.length; i++) if (p[i] === '/' || p[i] === '\\') { segs.push(p.slice(from, i + 1)); from = i + 1; }
         if (from < p.length) segs.push(p.slice(from));
-        return segs.length <= parts ? ['', p] : [segs.slice(0, segs.length - parts).join(''), segs.slice(-parts).join('')];
+        if (segs.length <= parts) return ['', p];
+        // The slash between them starts the tail, so a cut reads as two pieces.
+        const head = segs.slice(0, segs.length - parts).join('');
+        return [head.slice(0, -1), head.slice(-1) + segs.slice(-parts).join('')];
       };
       // A name, the typed start of it at weight 600.
       const nameSpan = (name, prefix) => {
@@ -5078,7 +5086,8 @@
           } else out.push({ kind: 'note', icon: 'lock', label: 'Can’t open ' + where + ' on this machine' });
           return out;
         }
-        const folders = a.folders.filter(f => !shownRecent.has((base + f).replace(/[\\/]+$/, '')));
+        // A to Z as a person reads names ("JobSearch" before "Jobs-old", "d2" before "d10").
+        const folders = a.folders.filter(f => !shownRecent.has((base + f).replace(/[\\/]+$/, ''))).sort(FOLDER_ORDER.compare);
         for (const f of folders) out.push({ kind: 'row', icon: 'folder', name: f, prefix, pick: base + f, walk: base + f + '/' });
         if (!a.folders.length) out.push({ kind: 'note', icon: 'folder', label: prefix ? 'No folder starting with “' + prefix + '” in ' + where : 'No folders inside ' + where });
         if (a.more) out.push({ kind: 'note', label: 'Showing ' + a.folders.length + '. Type more of the name to narrow it.' });
@@ -5104,7 +5113,6 @@
             const h = Object.assign(document.createElement('div'), { className: 'of-headrow' });
             h.setAttribute('role', 'presentation');
             if (it.path) h.appendChild(pathSpans(...splitPath(it.path, 2), false, 'In ')); else h.textContent = it.label;
-            if (it.loading) h.appendChild(Object.assign(document.createElement('span'), { className: 'of-spin' }));
             group.appendChild(h); list.appendChild(group); continue;
           }
           const el = document.createElement('div');
@@ -5112,16 +5120,27 @@
           if (it.icon) el.insertAdjacentHTML('beforeend', '<span class="of-ic">' + folderIcon(it.icon) + '</span>');
           if (it.kind === 'note') {
             el.setAttribute('role', 'presentation');
+            // Loading: its spinner in its icon's place (once slow), and quiet
+            // bars where the folders will be, so the kept height is not blank.
+            if (it.loading) el.querySelector('.of-ic').appendChild(Object.assign(document.createElement('span'), { className: 'of-spin' }));
             el.appendChild(Object.assign(document.createElement('span'), { className: 'of-text', textContent: it.label }));
-            if (it.loading) el.appendChild(Object.assign(document.createElement('span'), { className: 'of-spin' }));
-            group.appendChild(el); continue;
+            group.appendChild(el);
+            if (it.loading) for (const w of [46, 32, 40]) {
+              const ph = Object.assign(document.createElement('div'), { className: 'of-ph' });
+              ph.setAttribute('aria-hidden', 'true');
+              ph.appendChild(Object.assign(document.createElement('i'), { style: 'width:' + w + '%' }));
+              group.appendChild(ph);
+            }
+            continue;
           }
           el.id = id + '-' + rows.length;
           el.setAttribute('role', 'option'); el.setAttribute('aria-selected', 'false');
           if (it.recent) {
             const r = it.recent.replace(/[\\/]+$/, ''), i = Math.max(r.lastIndexOf('/'), r.lastIndexOf('\\'));
-            const p = pathSpans(i < 0 ? '' : r.slice(0, i + 1), '', true);
-            p.lastChild.replaceWith(nameSpan(r.slice(i + 1), folderSplit(input.value.trim()).prefix));
+            const p = pathSpans(i < 0 ? '' : r.slice(0, i), '', true);
+            const tail = nameSpan(r.slice(i + 1), folderSplit(input.value.trim()).prefix);
+            if (i >= 0) tail.prepend(r[i]); // its slash starts the tail (splitPath)
+            p.lastChild.replaceWith(tail);
             el.appendChild(p); el.title = r; el.setAttribute('aria-label', r);
           } else if (it.name) {
             const p = pathSpans('', '');

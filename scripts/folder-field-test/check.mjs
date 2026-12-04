@@ -38,6 +38,7 @@ async function open(ctxOpts, fieldStyle) {
       '~/Desktop/': ['JobSearch', 'Jobs-old', 'notes'],
       '~/Desktop/JobSearch/': [],
       '~/work/': ['clients'],
+      '~/n/': ['d10', 'd2', 'D1', 'b'],
       '~/big/': Array.from({ length: 300 }, (_, i) => 'd' + String(i).padStart(3, '0')),
     };
     window.DELAY = {}; window.OFFLINE = new Set(); window.ERR = { '~/Nope/': "~/Nope/: there's no folder there", '~/locked/': "~/locked/: this machine doesn't have permission to open it" };
@@ -55,11 +56,13 @@ async function open(ctxOpts, fieldStyle) {
     };
     const box = document.createElement('div');
     box.style.cssText = 'position:fixed;left:40px;top:60px;width:520px;z-index:9999;background:#161b22;padding:16px;border-radius:8px';
-    box.id = 'ffbox'; box.innerHTML = '<label style="color:#8b949e;font-size:12px;display:block;margin-bottom:6px">Folder</label><div class="ff-wrap"><input id="ff" type="text" autocomplete="off" spellcheck="false" style="' + fieldStyle + '"></div>';
+    box.id = 'ffbox'; box.innerHTML = '<label style="color:#8b949e;font-size:12px;display:block;margin-bottom:6px">Folder</label><div class="ff-wrap"><input id="ff" type="text" autocomplete="off" spellcheck="false" style="' + fieldStyle + '"></div>' +
+      // What the form behind the field heard, said where a picture shows it.
+      '<div id="ffsent" style="margin-top:10px;color:#8b949e;font-size:12px">Enter reached the form 0 times</div>';
     document.body.appendChild(box);
     window.SUBMITS = 0; window.ESCS = 0;
     // What a dialog would hear: an Enter or an Escape the field did not keep.
-    document.addEventListener('keydown', e => { if (e.key === 'Enter') SUBMITS++; if (e.key === 'Escape') ESCS++; });
+    document.addEventListener('keydown', e => { if (e.key === 'Enter') { SUBMITS++; document.getElementById('ffsent').textContent = 'Enter reached the form ' + SUBMITS + (SUBMITS === 1 ? ' time' : ' times'); } if (e.key === 'Escape') ESCS++; });
     window.FF = folderField(document.getElementById('ff'), { machine: () => 'QUJDRA', machineName: () => 'box1' });
   }, fieldStyle || 'width:100%;box-sizing:border-box;font-size:14px;padding:8px 10px;background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:6px');
   return p;
@@ -92,7 +95,7 @@ const DESK = { viewport: { width: 1280, height: 860 } };
   await p.evaluate(() => { document.getElementById('ffbox').style.width = '300px'; FF.refresh(); });
   await p.waitForTimeout(100);
   const cut2 = await p.evaluate(() => { const r = [...document.querySelectorAll('.of-row')].find(x => /api$/.test(x.textContent)); return { cut: !!r.querySelector('.of-head.of-cut'), tail: r.querySelector('.of-tail').textContent }; });
-  ok(cut.title === '~/work/clients/acme-corporation/projects/site/api' && cut.aria === cut.title && !cut.dots && cut2.cut && cut2.tail === 'api',
+  ok(cut.title === '~/work/clients/acme-corporation/projects/site/api' && cut.aria === cut.title && !cut.dots && cut2.cut && cut2.tail === '/api',
     'a long path: cut from its middle under a fade, its name kept, the whole of it on hover and to a screen reader, no “…”', 'cut ' + JSON.stringify({ cut, cut2 }));
   await p.evaluate(() => { document.getElementById('ffbox').style.width = '520px'; FF.refresh(); });
   await shot(p, 'empty');
@@ -145,13 +148,13 @@ const DESK = { viewport: { width: 1280, height: 860 } };
   ok(v.value === '~/Desktop/' && v.open, 'Up to ~/Desktop goes up and keeps the list open', 'up ' + JSON.stringify(v));
   // Past Use ~/Desktop and Up to ~, to the first folder.
   await p.keyboard.press('ArrowDown'); await p.keyboard.press('ArrowDown'); await p.keyboard.press('ArrowDown');
-  ok((await view(p)).marked === 'Jobs-old', 'down moves the mark past Use and Up to the first folder (A to Z: “Jobs-old” before “JobSearch”)', 'marked ' + JSON.stringify(await view(p)));
+  ok((await view(p)).marked === 'JobSearch', 'down moves the mark past Use and Up to the first folder (as a person reads them: “JobSearch” before “Jobs-old”)', 'marked ' + JSON.stringify(await view(p)));
   await p.keyboard.press('ArrowRight');
-  await listed(p, 'Use ~/Desktop/Jobs-old');
-  ok((await view(p)).value === '~/Desktop/Jobs-old/', 'Right at the end goes into the marked folder', 'right ' + JSON.stringify(await view(p)));
+  await listed(p, 'Use ~/Desktop/JobSearch');
+  ok((await view(p)).value === '~/Desktop/JobSearch/', 'Right at the end goes into the marked folder', 'right ' + JSON.stringify(await view(p)));
   await p.keyboard.press('ArrowDown'); await p.keyboard.press('Enter');
   v = await view(p);
-  ok(v.value === '~/Desktop/Jobs-old' && !v.open, 'Use picks the folder walked into', 'use ' + JSON.stringify(v));
+  ok(v.value === '~/Desktop/JobSearch' && !v.open, 'Use picks the folder walked into', 'use ' + JSON.stringify(v));
   // The chevron: into the folder, the list kept open.
   await p.fill('#ff', ''); await p.keyboard.type('~/', { delay: 20 });
   await listed(p, 'work');
@@ -214,6 +217,16 @@ const DESK = { viewport: { width: 1280, height: 860 } };
   await p.context().close();
 }
 
+// As a person reads names: A to Z whatever the case, numbers by value.
+{
+  const p = await open(DESK);
+  await p.focus('#ff'); await p.keyboard.type('~/n/', { delay: 10 });
+  await listed(p, 'd10');
+  const order = await p.evaluate(() => [...document.querySelectorAll('.of-row')].filter(r => !r.classList.contains('of-link') && !/^Up to/.test(r.textContent)).map(r => r.textContent.trim()));
+  ok(JSON.stringify(order) === JSON.stringify(['b', 'D1', 'd2', 'd10']), 'folders in the order a person reads them: b, D1, d2, d10', 'order ' + JSON.stringify(order));
+  await p.context().close();
+}
+
 // The list's text follows its field (13 px on a board, 14 in a dialog).
 {
   const p = await open(DESK, 'width:100%;box-sizing:border-box;font-size:13px;padding:6px 8px');
@@ -247,6 +260,68 @@ const DESK = { viewport: { width: 1280, height: 860 } };
   await shot(p, 'tablet-up');
   ok(!p.errs.length, 'no page errors (touch)', p.errs.join(' | '));
   await p.context().close();
+}
+
+// SHOTS: the pictures a sign-off asks for. The typed state at a phone, a
+// tablet (a finger) and a desktop; each state once on a desktop; and a short
+// recording: typed, Down, Tab into a folder, Enter to pick, nothing sent.
+if (SHOTS) {
+  const typedAt = async (name, ctx) => {
+    const p = await open(ctx);
+    await p.evaluate(() => { const box = document.getElementById('ffbox'); box.style.left = '16px'; box.style.right = '16px'; box.style.width = 'auto'; box.style.maxWidth = '520px'; });
+    if (ctx.hasTouch) await p.tap('#ff'); else await p.focus('#ff');
+    await p.keyboard.type('~/Desktop/Jo', { delay: 10 });
+    await listed(p, 'Jobs-old');
+    await shot(p, 'typed-' + name);
+    await p.context().close();
+  };
+  await typedAt('390', { ...devices['iPhone 13'], viewport: { width: 390, height: 844 } });
+  await typedAt('820', { ...devices['iPad Mini'], viewport: { width: 820, height: 1180 } });
+  await typedAt('1280', DESK);
+  const state = async (name, typed, wait, before, after) => {
+    const p = await open(DESK);
+    if (before) await p.evaluate(before);
+    await p.focus('#ff');
+    if (typed) await p.keyboard.type(typed, { delay: 10 });
+    if (wait) await listed(p, wait);
+    await p.waitForTimeout(400);
+    if (after) { await p.evaluate(after); await p.waitForTimeout(150); }
+    await shot(p, 'state-' + name);
+    await p.context().close();
+  };
+  await state('empty', '', 'Desktop');
+  await state('walked', '~/Desktop/', 'notes');
+  await state('nothing-inside', '~/Desktop/JobSearch/', 'No folders inside ~/Desktop/JobSearch');
+  await state('loading', '~/work/', null, () => { DELAY['~/work/'] = 5000; });
+  await state('cant-open', '~/locked/', 'Can’t open ~/locked on this machine');
+  await state('offline', '~/work/c', 'Can’t list folders on box1 right now. You can type the path.', () => { OFFLINE.add('~/work/c'); });
+  await state('cap', '~/big/', 'Showing 50. Type more of the name to narrow it.');
+  await state('cap-bottom', '~/big/', 'Showing 50. Type more of the name to narrow it.', null, () => { const l = document.querySelector('.of-list'); l.scrollTop = l.scrollHeight; });
+  await state('long-path', '', 'Desktop', () => { document.getElementById('ffbox').style.width = '320px'; });
+  {
+    const p = await open(DESK);
+    await p.focus('#ff'); await p.keyboard.type('~/Desktop/', { delay: 10 }); await listed(p, 'notes');
+    await p.keyboard.press('ArrowDown'); await p.keyboard.press('ArrowDown'); await p.keyboard.press('ArrowDown'); await p.keyboard.press('ArrowDown');
+    await shot(p, 'state-keyboard-marked');
+    await p.context().close();
+  }
+  {
+    const p = await open({ ...DESK, recordVideo: { dir: '/out/video', size: { width: 1280, height: 520 } } });
+    await p.waitForTimeout(500);
+    await p.focus('#ff');
+    await p.keyboard.type('~/Desktop/Jo', { delay: 140 });
+    await listed(p, 'Jobs-old'); await p.waitForTimeout(600);
+    await p.keyboard.press('ArrowDown'); await p.waitForTimeout(600);
+    await p.keyboard.press('Tab'); await listed(p, 'No folders inside ~/Desktop/Jobs-old'); await p.waitForTimeout(900);
+    await shot(p, 'still-1-walked-in');
+    await p.keyboard.press('ArrowDown'); await p.waitForTimeout(600);
+    await shot(p, 'still-2-use-marked');
+    await p.keyboard.press('Enter'); await p.waitForTimeout(1200);
+    await shot(p, 'still-3-picked');
+    const rec = await p.evaluate(() => ({ sent: SUBMITS, value: document.getElementById('ff').value }));
+    ok(rec.sent === 0 && rec.value === '~/Desktop/Jobs-old', 'the recording: Enter picked the folder walked into, and nothing was sent', 'the recording ' + JSON.stringify(rec));
+    await p.context().close();
+  }
 }
 
 await b.close(); srv.close();

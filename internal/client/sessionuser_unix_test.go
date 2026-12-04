@@ -265,12 +265,19 @@ func TestFolderSuggestionsAreTheSessionUsersFolders(t *testing.T) {
 	sessionUserPath, geteuid, sessionUserOwner = named, func() int { return 0 }, uint32(os.Getuid())
 	t.Cleanup(func() { sessionUserPath, geteuid, sessionUserOwner = sessionUserFile, os.Geteuid, 0 })
 	base := t.TempDir()
-	for _, d := range []string{"open", "shut"} {
+	for _, d := range []string{"open", "shut", "shut/inner"} {
 		if err := os.Mkdir(filepath.Join(base, d), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 	openToOthers(t, base)
+	// Links: to a folder it can open, and to an open folder under one it
+	// cannot — offered only as far as the whole way there is its.
+	for name, to := range map[string]string{"lnkopen": "open", "lnkshut": "shut/inner"} {
+		if err := os.Symlink(filepath.Join(base, to), filepath.Join(base, name)); err != nil {
+			t.Skip("no symlinks here:", err)
+		}
+	}
 	if err := os.Chmod(filepath.Join(base, "shut"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -278,10 +285,80 @@ func TestFolderSuggestionsAreTheSessionUsersFolders(t *testing.T) {
 		t.Skip("a folder above the test's is not the session user's to enter")
 	}
 	got, err := suggestFolders(base+"/", time.Now)
-	if err != nil || strings.Join(got.Folders, " ") != "open" {
-		t.Fatalf("got %q (%v); want only the folder the session user can open", got.Folders, err)
+	if err != nil || strings.Join(got.Folders, " ") != "lnkopen open" {
+		t.Fatalf("got %q (%v); want only the folders, and links to folders, the session user can open", got.Folders, err)
 	}
 	if _, err := suggestFolders(filepath.Join(base, "shut")+"/", time.Now); err == nil || !strings.HasSuffix(err.Error(), ": this machine doesn't have permission to open it") {
 		t.Fatalf("inside a folder the session user cannot open: %v", err)
 	}
+}
+
+// A folder of the session user's own swapped, over and over, for a link to a
+// folder it cannot open, while it is listed: that folder's names are never
+// listed. It is opened from "/" without following a link put in since it
+// was checked, each folder judged as the session user by what was opened.
+func TestFolderSuggestionsNeverFollowAFolderSwappedForALink(t *testing.T) {
+	if _, err := user.Lookup("nobody"); err != nil {
+		t.Skip("no user nobody here:", err)
+	}
+	named := filepath.Join(t.TempDir(), "session-user")
+	if err := os.WriteFile(named, []byte("nobody\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sessionUserPath, geteuid, sessionUserOwner = named, func() int { return 0 }, uint32(os.Getuid())
+	t.Cleanup(func() { sessionUserPath, geteuid, sessionUserOwner = sessionUserFile, os.Geteuid, 0 })
+	base := t.TempDir()
+	for _, d := range []string{"home/a/b/decoy", "shut/b/secretname"} {
+		if err := os.MkdirAll(filepath.Join(base, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	openToOthers(t, base)
+	for _, d := range []string{"home", "home/a", "home/a/b", "home/a/b/decoy", "shut/b", "shut/b/secretname"} {
+		if err := os.Chmod(filepath.Join(base, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(filepath.Join(base, "shut"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	a, shut := filepath.Join(base, "home/a"), filepath.Join(base, "shut")
+	if !spawnDirOpenable(realPath(t, filepath.Join(a, "b"))) {
+		t.Skip("a folder above the test's is not the session user's to enter")
+	}
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			_ = os.Rename(a, a+".real")
+			_ = os.Symlink(shut, a)
+			_ = os.Remove(a)
+			_ = os.Rename(a+".real", a)
+		}
+	}()
+	asked, decoys := 0, 0
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end) && asked < 20000; asked++ {
+		got, _ := suggestFolders(filepath.Join(a, "b")+"/", time.Now)
+		for _, f := range got.Folders {
+			switch f {
+			case "secretname":
+				close(stop)
+				<-done
+				t.Fatalf("listed a folder the session user cannot open, after %d asks", asked+1)
+			case "decoy":
+				decoys++
+			}
+		}
+	}
+	close(stop)
+	<-done
+	if decoys == 0 {
+		t.Fatalf("in %d asks its own folder was never listed: the swap starved every ask", asked)
+	}
+	t.Logf("%d asks while the folder was swapped: its own folder listed %d times, the other's never", asked, decoys)
 }

@@ -304,7 +304,7 @@
     .of-path { display: flex; flex: 1 1 auto; min-width: 0; white-space: nowrap; }
     .of-headrow .of-path { flex: 0 1 auto; }
     .of-head { flex: 0 1 auto; min-width: 0; overflow: hidden; }
-    .of-head.of-cut { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent); }
+    .of-head.of-cut { margin-right: 4px; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent); }
     .of-tail { flex: 0 0 auto; max-width: 100%; overflow: hidden; }
     .of-verb { flex: none; white-space: pre; }
     .of-dim { color: var(--of-dim); }
@@ -313,12 +313,18 @@
     .of-walk { display: inline-flex; align-items: center; justify-content: center; flex: none; align-self: stretch; width: 40px; margin: 0 -10px 0 auto; color: var(--of-dim); }
     .of-row:hover .of-walk, .of-row[aria-selected="true"] .of-walk { color: var(--of-ink); }
     .of-spin { display: none; flex: none; width: 12px; height: 12px; box-sizing: border-box; border: 1.5px solid var(--of-line); border-top-color: var(--of-dim); border-radius: 50%; animation: of-spin .8s linear infinite; }
-    .of-slow .of-spin { display: inline-block; }
+    .of-ic { width: 16px; height: 16px; align-items: center; justify-content: center; }
+    .of-ic .of-spin { display: none; }
+    .of-slow .of-loading .of-ic svg { display: none; }
+    .of-slow .of-loading .of-ic .of-spin { display: inline-block; }
+    /* Where the folders will be, while they are asked for: quiet bars. */
+    .of-ph { display: flex; align-items: center; min-height: 32px; padding: 0 10px 0 34px; }
+    .of-ph i { display: block; height: 10px; border-radius: 4px; background: var(--of-hover); }
     @keyframes of-spin { to { transform: rotate(360deg); } }
     @media (prefers-reduced-motion: reduce) { .of-spin { animation: none; } }
     .of-say { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
     /* A finger: rows it can hit, and field text iOS does not zoom into. */
-    @media (pointer: coarse) { .of-row, .of-note { min-height: 44px; } .of-input { font-size: 16px !important; } }
+    @media (pointer: coarse) { .of-row, .of-note, .of-ph { min-height: 44px; } .of-input { font-size: 16px !important; } }
     #overlay span, #wake-screen .wake-title { background: #161b22; border: 1px solid #30363d; padding: 8px 16px; border-radius: 6px; }
 
     /* ---- Mobile text-selection handles + copy bar ----
