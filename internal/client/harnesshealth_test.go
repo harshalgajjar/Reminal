@@ -346,13 +346,14 @@ func TestAMarkedLoginNoticeWorkedPastIsNotTheAgents(t *testing.T) {
 			"• Signed in again. Picking the task back up.", codexIdle},
 		{"Qwen Code's lapsed sign-in", "qwen",
 			"✕ Refresh token expired or invalid. Please use /auth to re-authenticate.",
-			"✦ Done: the tests pass.", qwenIdle},
+			"◆︎ Done: the tests pass.", qwenIdle},
 	} {
 		last := c.notice + "\n" + c.idle
 		if !harnessProblemIn(attentionProbeTail(last, harnessRows), c.prog) {
 			t.Errorf("%s: the notice as the last turn was missed:\n%s", c.name, last)
 		}
-		worked := c.notice + "\n\n› hi\n\n" + c.reply + "\n" + c.idle
+		// The person's message, echoed with the CLI's own prompt mark.
+		worked := c.notice + "\n\n" + harnessCLIMarks[c.prog].prompt + " hi\n\n" + c.reply + "\n" + c.idle
 		if harnessProblemIn(attentionProbeTail(worked, harnessRows), c.prog) {
 			t.Errorf("%s: a notice worked past by a later reply was read as logged out:\n%s", c.name, worked)
 		}
