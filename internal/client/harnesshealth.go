@@ -696,6 +696,14 @@ func harnessLoginRowIn(l loginLines, i int, rs []loginRow) bool {
 	}
 	bottom := i >= l.bottomFrom
 	lead, core, ok := l.core(i)
+	// A notice led by a CLI's own mark ("■ Your access token could not be
+	// refreshed …") on a conversation row is history once a later turn — an
+	// agent's reply — follows it: the session signed in again and went on.
+	// A sign-in screen's rows are led by no such mark (a menu's cursor, or
+	// nothing), so a screen still showing is read as before.
+	if ok && !bottom && strings.ContainsAny(lead, harnessNoticeMarks) && l.turnAfter(i) {
+		return false
+	}
 	for _, r := range rs {
 		if r.bottom && !bottom {
 			continue
@@ -787,6 +795,11 @@ func (l loginLines) inAnswer(i int) bool {
 	return false
 }
 
+// harnessNoticeMarks are the marks CLIs lead a notice's row with: Codex's
+// "■", the "✕" of others, Claude Code's "●", "⏺" and "⎿" (each loginMarked's
+// marks, and "⏺" for Claude Code's other reply mark).
+const harnessNoticeMarks = "■✕●⏺⎿"
+
 // turnAfter reports whether a later turn follows row i, marked by an agent's
 // reply below it — a row the model leads a reply with: "⏺" or "●" (Claude
 // Code), "•" (Codex), "✦" (Gemini CLI). A notice on a row of its own with a
@@ -800,11 +813,27 @@ func (l loginLines) inAnswer(i int) bool {
 // — none of which needs a login, so "⎿" is not read as a reply. And the scan
 // stops at bottomFrom: the status line and the prompt box are never a later
 // turn, and a person's own status line can start with "●".
+//
+// And a reply counts only below a message a person sent after the notice — a
+// row the CLI echoes it on ("› fix the tests", "❯ hi", "> hi"), not a slash
+// command or a shell one ("› /permissions", "! ls"). CLIs lead their local
+// rows with the same mark as a reply: Codex's info rows ("• Permissions
+// updated to Full Access", "• Reset local memories.") with "•", Qwen Code's
+// with "●". Those need no sign-in, and come with no message of a person's.
 func (l loginLines) turnAfter(i int) bool {
+	asked := false
 	for j := i + 1; j < l.bottomFrom; j++ {
 		flat := l.rows[j]
 		at := strings.IndexFunc(flat, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
-		if at > 0 && strings.ContainsAny(flat[:at], "⏺●•✦") {
+		if at <= 0 {
+			continue
+		}
+		lead := flat[:at]
+		if strings.ContainsAny(lead, limitPromptGlyphs) {
+			asked = asked || !strings.ContainsAny(lead, "/!")
+			continue
+		}
+		if asked && strings.ContainsAny(lead, "⏺●•✦") {
 			return true
 		}
 	}
