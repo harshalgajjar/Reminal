@@ -28,3 +28,6 @@ func spawnDirOpenable(dir string) bool {
 	_, err = f.Readdirnames(1)
 	return err == nil || errors.Is(err, io.EOF)
 }
+
+// spawnAsSessionUser: never, on Windows.
+func spawnAsSessionUser() bool { return false }

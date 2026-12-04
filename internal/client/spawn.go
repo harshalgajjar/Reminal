@@ -219,23 +219,27 @@ func ParseHandshakeFD(args []string) int {
 func resolveSpawnDir(cwd string) (string, error) {
 	cwd = strings.TrimSpace(cwd)
 	if cwd == "" {
-		if wd, err := os.Getwd(); err != nil || wd == "/" {
-			if home, err := spawnHome(); err == nil {
-				return home, nil
-			}
+		// Run from a folder of its own (`reminal new` in a shell): that
+		// folder — never where the session runs as a session user, whose
+		// session must not start in a folder chosen as root.
+		if wd, err := os.Getwd(); err == nil && wd != "/" && !spawnAsSessionUser() {
+			return "", nil
 		}
-		return "", nil
+		return spawnHomeDir(), nil
 	}
 	given := cwd
 	if strings.IndexFunc(cwd, unicode.IsControl) >= 0 {
 		return "", errors.New("a folder name can't contain control characters")
 	}
-	if cwd == "~" || strings.HasPrefix(cwd, "~/") || !filepath.IsAbs(cwd) {
+	if rest, ok := homeRelative(cwd); ok || !filepath.IsAbs(cwd) {
 		home, err := spawnHome()
 		if err != nil {
 			return "", fmt.Errorf("%s: this machine has no home folder to start it from: %w", given, err)
 		}
-		cwd = filepath.Join(home, strings.TrimPrefix(strings.TrimPrefix(cwd, "~"), "/"))
+		if !ok {
+			rest = cwd
+		}
+		cwd = filepath.Join(home, rest)
 	}
 	dir, err := filepath.EvalSymlinks(filepath.Clean(cwd))
 	switch {
@@ -257,4 +261,42 @@ func resolveSpawnDir(cwd string) (string, error) {
 		return "", fmt.Errorf("%s: this machine doesn't have permission to open it", given)
 	}
 	return dir, nil
+}
+
+// homeRelative is, of a folder given as "~" or "~/x" (on Windows "~\x" too),
+// its part under the home folder, and whether it was given so.
+func homeRelative(cwd string) (string, bool) {
+	if cwd == "~" {
+		return "", true
+	}
+	if strings.HasPrefix(cwd, "~/") || (filepath.Separator == '\\' && strings.HasPrefix(cwd, `~\`)) {
+		return cwd[2:], true
+	}
+	return "", false
+}
+
+// spawnHomeDir is the folder a session starts in when it is given none and
+// inherits none: its home (spawnHome), checked as any folder is
+// (resolveSpawnDir). That refused: "/" where it runs as a session user — never
+// a folder chosen as root, nor root's own home — else "" (this process's own
+// folder, as before).
+func spawnHomeDir() string {
+	if home, err := spawnHome(); err == nil && home != "" {
+		if dir, err := resolveSpawnDir(home); err == nil {
+			return dir
+		}
+	}
+	if spawnAsSessionUser() {
+		return "/"
+	}
+	return ""
+}
+
+// restoreDir is the folder a restored session starts in: the one it was in,
+// as resolveSpawnDir checks it, else its home as spawnHomeDir gives it.
+func restoreDir(cwd string) string {
+	if dir, err := resolveSpawnDir(cwd); err == nil && dir != "" {
+		return dir
+	}
+	return spawnHomeDir()
 }

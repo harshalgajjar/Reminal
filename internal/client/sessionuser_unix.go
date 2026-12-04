@@ -235,3 +235,10 @@ func (acct sessionAccount) may(p string, want fs.FileMode) bool {
 	}
 	return perm&want == want
 }
+
+// spawnAsSessionUser says whether a session started now runs as the machine's
+// session user (machineSessionUser).
+func spawnAsSessionUser() bool {
+	_, ok, _ := machineSessionUser()
+	return ok
+}

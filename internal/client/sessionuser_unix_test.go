@@ -206,3 +206,42 @@ func TestASessionsFolderIsTheSessionUsersToOpen(t *testing.T) {
 		t.Fatalf("a folder under one the session user cannot enter: got %v", err)
 	}
 }
+
+// With a session user, a session given no folder never starts where reminal
+// (root) runs from, nor in root's home: in its own home, checked as any
+// folder is, else "/". A restored session whose folder is refused falls back
+// the same way.
+func TestASessionUsersSessionNeverStartsInRootsFolder(t *testing.T) {
+	nobody, err := user.Lookup("nobody")
+	if err != nil {
+		t.Skip("no user nobody here:", err)
+	}
+	named := filepath.Join(t.TempDir(), "session-user")
+	if err := os.WriteFile(named, []byte("nobody\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sessionUserPath, geteuid, sessionUserOwner = named, func() int { return 0 }, uint32(os.Getuid())
+	t.Cleanup(func() { sessionUserPath, geteuid, sessionUserOwner = sessionUserFile, os.Geteuid, 0 })
+
+	want := "/"
+	if dir, err := resolveSpawnDir(nobody.HomeDir); err == nil {
+		want = dir
+	}
+	// reminal run from a folder of its own, root's, shut to others.
+	wd := t.TempDir()
+	if err := os.Chmod(wd, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(wd)
+	got, err := resolveSpawnDir("")
+	if err != nil || got != want || got == "" || got == wd {
+		t.Fatalf("no folder given: got %q (%v), want %q — never root's own %q", got, err, want, wd)
+	}
+	// Restored, its folder now refused: the same, never root's home.
+	if got := restoreDir(wd); got != want {
+		t.Fatalf("a restore whose folder is refused: got %q, want %q", got, want)
+	}
+	if rootHome, err := os.UserHomeDir(); err == nil && rootHome != want && restoreDir(wd) == rootHome {
+		t.Fatalf("a restore fell back to root's home %q", rootHome)
+	}
+}

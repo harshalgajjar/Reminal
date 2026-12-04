@@ -141,3 +141,20 @@ func TestResolveSpawnDirEmptyInheritsOrHome(t *testing.T) {
 		t.Fatalf("from /, empty cwd should be home %q, got %q", home, got)
 	}
 }
+
+// "~" and "~/x" are under the home folder; on Windows "~\x" is too, and
+// elsewhere it is a name like any other.
+func TestHomeRelative(t *testing.T) {
+	win := filepath.Separator == '\\'
+	for in, want := range map[string]struct {
+		rest string
+		ok   bool
+	}{
+		"~": {"", true}, "~/a/b": {"a/b", true}, "a": {"", false}, "~x": {"", false},
+		`~\Documents`: {map[bool]string{true: "Documents"}[win], win},
+	} {
+		if rest, ok := homeRelative(in); rest != want.rest || ok != want.ok {
+			t.Errorf("homeRelative(%q) = %q, %v; want %q, %v", in, rest, ok, want.rest, want.ok)
+		}
+	}
+}

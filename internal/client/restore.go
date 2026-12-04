@@ -1156,10 +1156,10 @@ func RestoreSessionWith(r session.Restore, note string) (*SpawnedSession, error)
 	}
 	cmd.Env = spawnEnv(extra...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = devnull, devnull, devnull
-	if dir, err := resolveSpawnDir(r.Cwd); err == nil && dir != "" {
+	// The folder it was in, else its home: the session user's where it runs
+	// as one, never root's (restoreDir).
+	if dir := restoreDir(r.Cwd); dir != "" {
 		cmd.Dir = dir
-	} else if home, err := os.UserHomeDir(); err == nil {
-		cmd.Dir = home
 	}
 	recv, afterStart, err := prepareHandshake(cmd)
 	if err != nil {
