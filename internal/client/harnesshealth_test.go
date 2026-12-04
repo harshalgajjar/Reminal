@@ -4,6 +4,8 @@
 package client
 
 import (
+	"bytes"
+	"log"
 	"strings"
 	"testing"
 	"time"
@@ -1047,8 +1049,8 @@ func TestHarnessRedactMasksCredentials(t *testing.T) {
 	for _, c := range []struct{ in, mustNot string }{
 		{"Incorrect API key provided: sk-proj-6f3a9b2c1d8e4f7a0b", "sk-proj-6f3a9b2c1d8e4f7a0b"},
 		{"■ unexpected status 401: Incorrect API key provided: sk-ant-api03-AbCdEf123456", "AbCdEf123456"},
-		{"Enter code WXYZ-1234 at https://app.factory.ai/device?user_code=ABCD-5678", "WXYZ-1234"},
-		{"Enter code WXYZ-1234 at https://app.factory.ai/device?user_code=ABCD-5678", "ABCD-5678"},
+		{"enter code JNNV-NCGG to complete authentication.", "JNNV-NCGG"},
+		{"visit https://app.factory.ai/device?user_code=ABCD-5678", "ABCD-5678"},
 	} {
 		if got := harnessRedact(c.in); strings.Contains(got, c.mustNot) {
 			t.Errorf("redact left %q in:\n%q", c.mustNot, got)
@@ -1056,5 +1058,41 @@ func TestHarnessRedactMasksCredentials(t *testing.T) {
 	}
 	if got := harnessRedact("Incorrect API key provided: sk-proj-abcdef123456"); !strings.Contains(got, "Incorrect API key provided") {
 		t.Errorf("redact dropped the frame's words: %q", got)
+	}
+}
+
+// Through noteHarnessHealth, with the log captured: the row logged on the
+// flip is the row as drawn, redacted — so a refused key's token (OpenCode's
+// "sk-proj-…") and Droid's device code are not written out. The matchers run
+// on the flat row, so this is what the code path actually logs, not hand-fed
+// text.
+func TestHarnessDownLogRedactsTheDrawnRow(t *testing.T) {
+	var buf bytes.Buffer
+	oldOut, oldFlags := log.Writer(), log.Flags()
+	log.SetOutput(&buf)
+	log.SetFlags(0)
+	defer func() { log.SetOutput(oldOut); log.SetFlags(oldFlags) }()
+
+	for _, c := range []struct{ name, prog, screen, secret string }{
+		{"OpenCode's refused key", "opencode",
+			"  ┃  Incorrect API key provided: sk-proj-6f3a9b2c1d8e4f7a0b. You can find your\n  ┃  key at https://platform.openai.com/account/api-keys.\n   /work   tab agents  ctrl+p commands",
+			"sk-proj-6f3a9b2c1d8e4f7a0b"},
+		{"Droid's device code", "droid",
+			"If the link does not open automatically, please visit https://auth.factory.ai/device and enter code JNNV-NCGG to complete authentication.\nWaiting for authentication to complete..." + loginRowFrame,
+			"JNNV-NCGG"},
+	} {
+		buf.Reset()
+		a := &Agent{}
+		a.noteForeground(c.prog, 0)
+		goesDown(a, c.screen, c.prog)
+		if !a.harnessDown() {
+			t.Errorf("%s: not read as logged out, so nothing was logged", c.name)
+			continue
+		}
+		if got := buf.String(); strings.Contains(got, c.secret) {
+			t.Errorf("%s: the flip's log line leaked %q:\n%s", c.name, c.secret, got)
+		} else if !strings.Contains(got, "logged out") {
+			t.Errorf("%s: no flip was logged:\n%s", c.name, got)
+		}
 	}
 }

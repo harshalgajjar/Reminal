@@ -741,24 +741,25 @@ func (l loginLines) followedBy(i int, then *regexp.Regexp) bool {
 // harnessKeyRefusedBy reports whether the bottom of a screen has prog saying
 // it refused its key (harnessKeyRefusals), still current.
 func harnessKeyRefusedBy(tail, prog string) bool {
-	return harnessKeyRefusedRowIn(tail, prog) != ""
+	_, flat := harnessKeyRefusedRowIn(tail, prog)
+	return flat != ""
 }
 
-// harnessKeyRefusedRowIn is harnessKeyRefusedBy, with the row that matched
-// (for the window that holds a logout and for the log when it flips); "" when
-// none.
-func harnessKeyRefusedRowIn(tail, prog string) string {
+// harnessKeyRefusedRowIn is harnessKeyRefusedBy, with the matched row as drawn
+// (its case and spaces kept, for the log, redacted) and flattened (to key the
+// window on); both "" when none.
+func harnessKeyRefusedRowIn(tail, prog string) (drawn, flat string) {
 	rs := harnessKeyRefusals[prog]
 	if rs == nil {
-		return ""
+		return "", ""
 	}
 	l := harnessFlatRows(tail)
 	for i := range l.rows {
 		if l.noticeAt(i, rs) {
-			return l.rows[i]
+			return l.drawn[i], l.rows[i]
 		}
 	}
-	return ""
+	return "", ""
 }
 
 // harnessKeyRefusedIn reports which CLI ("" if none) the bottom of a screen
@@ -936,14 +937,14 @@ func harnessTail(render string, n int) string {
 // it ("" when it is not known): only its own sign-in screen, and Claude
 // Code's notice only from Claude Code, are its own.
 func harnessProblemIn(tail, prog string) bool {
-	row, _ := harnessProblemRowIn(tail, prog)
-	return row != ""
+	_, flat, _ := harnessProblemRowIn(tail, prog)
+	return flat != ""
 }
 
-// harnessProblemRowIn is harnessProblemIn, with the row that matched and the
-// rule that took it: for the window that holds a logout across a redraw, and
-// for the log line when it flips. row is "" when there is no problem.
-func harnessProblemRowIn(tail, prog string) (row, rule string) {
+// harnessProblemRowIn is harnessProblemIn, with the matched row as drawn (for
+// the log, redacted), flattened (to key the window on), and the rule that took
+// it. All "" when there is no problem.
+func harnessProblemRowIn(tail, prog string) (drawn, flat, rule string) {
 	if !isAgentProgram(prog) {
 		// Not one the probe names as an agent ("node", "python3": an agent
 		// run from a path it does not know, or a shell): not known, so every
@@ -951,29 +952,29 @@ func harnessProblemRowIn(tail, prog string) (row, rule string) {
 		prog = ""
 	}
 	l := harnessFlatRows(tail)
-	for i, flat := range l.rows {
-		if flat == "" {
+	for i, f := range l.rows {
+		if f == "" {
 			continue
 		}
 		bottom := i >= l.bottomFrom
 		if harnessLoginScreenIn(l, i, prog) {
-			return flat, "sign-in screen"
+			return l.drawn[i], f, "sign-in screen"
 		}
 		// Claude Code's notice on a row of its own, while current (on its
 		// status line, or not yet worked past).
-		if (prog == "" || prog == "claude") && harnessNoticeRow(flat, bottom) && l.noticeCurrent(i) {
-			return flat, "login notice"
+		if (prog == "" || prog == "claude") && harnessNoticeRow(f, bottom) && l.noticeCurrent(i) {
+			return l.drawn[i], f, "login notice"
 		}
 		if l.signInAt(i, harnessLoginLines) {
-			return flat, "sign-in status" // the CLI's own status, not the conversation
+			return l.drawn[i], f, "sign-in status" // the CLI's own status, not the conversation
 		}
 		// No agent in front: one that exited on a sign-in left its last
 		// words above the shell's prompt.
 		if prog == "" && l.exitNoticeAt(i, claudeExitNotices) {
-			return flat, "exit notice"
+			return l.drawn[i], f, "exit notice"
 		}
 	}
-	return "", ""
+	return "", "", ""
 }
 
 // harnessNoticeRow reports whether a row is Claude Code saying it is logged
@@ -1076,7 +1077,7 @@ func (a *Agent) noteHarnessHealth(render, prog string, atWork bool) {
 	a.metaMu.Lock()
 	prev := a.attnPrevFG
 	a.metaMu.Unlock()
-	row, rule, refused := "", "", ""
+	drawn, flat, rule, refused := "", "", "", ""
 	if !atWork {
 		// A refused key is the CLI's own words only when that CLI is here,
 		// or exited just now and left them above the shell's prompt.
@@ -1087,19 +1088,19 @@ func (a *Agent) noteHarnessHealth(render, prog string, atWork bool) {
 			if p == "" {
 				continue
 			}
-			if r := harnessKeyRefusedRowIn(tail, p); r != "" {
-				row, rule, refused = r, "key refused ("+p+")", p
+			if d, f := harnessKeyRefusedRowIn(tail, p); f != "" {
+				drawn, flat, rule, refused = d, f, "key refused ("+p+")", p
 				break
 			}
 		}
-		if row == "" {
-			row, rule = harnessProblemRowIn(tail, prog)
+		if flat == "" {
+			drawn, flat, rule = harnessProblemRowIn(tail, prog)
 		}
 	}
-	bad := row != ""
+	bad := flat != ""
 	key := ""
 	if bad {
-		key = harnessRowKey(rule, row)
+		key = harnessRowKey(rule, flat)
 	}
 	now := harnessNow()
 	a.metaMu.Lock()
@@ -1124,7 +1125,7 @@ func (a *Agent) noteHarnessHealth(render, prog string, atWork bool) {
 		exited := refused != "" && !isAgentProgram(prog)
 		if !h.down && (exited || now.Sub(h.badAt) >= harnessDownFor) {
 			h.down, h.since, changed = true, now, true
-			logRow, logRule = harnessRedact(row), rule
+			logRow, logRule = harnessRedact(drawn), rule
 		}
 	default:
 		if h.gone == 0 {
