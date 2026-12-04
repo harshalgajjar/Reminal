@@ -123,12 +123,13 @@ var retryPausedStartRe = regexp.MustCompile(`^[\s●•⏺✻⎿└>›❯]*(?:s
 // new or reworded one is a wording-watch finding, not a guess here.
 var harnessRetryExtra = map[string][]*regexp.Regexp{
 	// Gemini CLI, between automatic retries of a model request, draws a
-	// spinner row "Trying to reach <model> (Attempt n/m)" (confirmed on the
-	// 0.72.0 screen). It carries no retry or reconnect word, so the generic
-	// rule does not take it; the "(Attempt n/m)" in parentheses is its own
-	// form, where an agent's prose would say "attempt 2 of 3". Read only from
-	// the row's start (after an optional spinner or mark) so a sentence that
-	// mentions it mid-row is not taken for the status; a row led by the
-	// agent's own "●"/"•" mark is already ruled out above.
-	"gemini": {regexp.MustCompile(`(?i)^[\s●•⏺✻⎿└>›❯⠀-⣿]*trying to reach\b.{0,80}\(attempt\s*\d+\s*/\s*\d+\)`)},
+	// spinner row "Trying to reach <model> (Attempt n/m)" with an optional
+	// "(esc to cancel, Ns)" tail (confirmed on the 0.72.0 screen). It carries
+	// no retry or reconnect word, so the generic rule does not take it. Led
+	// only by whitespace and the braille spinner Gemini draws here — not a
+	// prompt ">" or a reply mark — and anchored to the row's end after the
+	// status and its tail, so a person pasting the status at the prompt
+	// ("> Trying to reach … (Attempt 2/3) what is this?") is not read as it.
+	// The model name is one token (no spaces).
+	"gemini": {regexp.MustCompile(`(?i)^[\s⠀-⣿]*trying to reach \S{1,80} \(attempt \d+\s*/\s*\d+\)(?:\s*\(esc to cancel[^)]{0,20}\))?\s*$`)},
 }
