@@ -19,8 +19,8 @@ func TestTheScreenModelReadsEveryCLIsMarks(t *testing.T) {
 	}
 	for _, c := range []struct{ name, got, want string }{
 		{"prompt", screenMarks.prompt, limitPromptGlyphs},
-		{"reply", screenMarks.reply, "⏺●•✦"},
-		{"answer", screenMarks.answer, limitAnswerGlyphs + "⏺•✦"},
+		{"reply", screenMarks.reply, "⏺●•✦◆"},
+		{"answer", screenMarks.answer, limitAnswerGlyphs + "⏺•✦◆"},
 		{"notice", screenMarks.notice, "■✕●⏺⎿"},
 	} {
 		if sorted(c.got) != sorted(c.want) {
@@ -47,5 +47,26 @@ func TestAMarkedRowIsReadByItsCLIsNoticeMarks(t *testing.T) {
 	other := "❯ hello\n■ Not signed in to Claude. Run /login first.\n❯ hi\n⏺ Hello.\n❯  \n  status line\n  ? for shortcuts"
 	if harnessProblemIn(harnessTail(other, harnessRows), "claude") {
 		t.Errorf("led by Codex's mark: read as Claude Code's:\n%s", other)
+	}
+}
+
+// A known CLI's screen is read by its own marks: Qwen Code leads its info
+// rows with "●", Claude Code's reply, so on Qwen Code's screen "●" after the
+// person's message is no reply, and its notice stays current; its own "◆"
+// reply works it past. With the CLI not known, every CLI's marks are read,
+// "●" a reply among them.
+func TestAKnownCLIIsReadByItsOwnMarks(t *testing.T) {
+	notice := "✕ Refresh token expired or invalid. Please use /auth to re-authenticate.\n\n> hi\n\n"
+	idle := "\n╭──────────────────────────────────────────╮\n│ >   Type your message                     │\n╰──────────────────────────────────────────╯\n  ~/project        no sandbox        qwen3-coder"
+	info := notice + "●︎ YOLO mode on\n" + idle
+	if !harnessProblemIn(info, "qwen") {
+		t.Errorf("Qwen Code's info row after a message read as its reply:\n%s", info)
+	}
+	reply := notice + "◆︎ Done: the tests pass.\n" + idle
+	if harnessProblemIn(reply, "qwen") {
+		t.Errorf("Qwen Code's reply after a message did not work its notice past:\n%s", reply)
+	}
+	if harnessProblemIn(info, "") {
+		t.Errorf("with the CLI not known, every CLI's marks are read and \"●\" is a reply:\n%s", info)
 	}
 }
