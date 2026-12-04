@@ -315,6 +315,12 @@ var harnessLoginScreens = map[string][]loginRow{
 		// key"): its heading with its ask below it.
 		loginThen(`useyourownopenaiapikeyforusage-basedbilling`, `pasteortypeyourapikeybelow`), loginMarked("■",
 			`yoursessionhasexpired\.pleasereauthenticate`,
+			// Codex 0.174.0: a turn stopped because the provider's gateway
+			// needs signing in, or because a sign-in for its credential is
+			// still in progress (login/src/oauth_session.rs). Both end the
+			// turn as an error row, led by its "■".
+			`gatewaysign-inrequired\.choosesigninorreconnect,thenretryyourrequest`,
+			`anothersign-inforthiscredentialisinprogress\.finishorcancelit,thenretry`,
 		)),
 	// Droid 1.6.0 with no login (recorded in Docker, testdata/harness-screens/
 	// droid.txt): "Please login with your Factory account to continue.", its
