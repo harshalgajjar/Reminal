@@ -200,9 +200,9 @@ const DESK = { viewport: { width: 1280, height: 860 } };
   await p.waitForTimeout(150);
   const early = await p.evaluate(() => ({ slow: document.querySelector('.of-list').classList.contains('of-slow'), text: document.querySelector('.of-list').textContent }));
   await p.waitForTimeout(350);
-  const late = await p.evaluate(() => { const s = document.querySelector('.of-list .of-note.of-loading .of-spin'); return { slow: document.querySelector('.of-list').classList.contains('of-slow'), spin: !!s && getComputedStyle(s).display !== 'none' }; });
+  const late = await p.evaluate(() => { const s = document.querySelector('.of-list .of-note.of-loading .of-spin'); const l = document.querySelector('.of-list'), last = [...l.children].pop(), ph = l.querySelector('.of-ph'); return { slow: l.classList.contains('of-slow'), spin: !!s && getComputedStyle(s).display !== 'none', blank: Math.round(l.getBoundingClientRect().bottom - 4 - last.getBoundingClientRect().bottom), row: ph ? Math.round(ph.getBoundingClientRect().height) : 0, kept: l.style.minHeight }; });
   await shot(p, 'loading');
-  ok(!early.slow && /Looking for folders/.test(early.text) && late.slow && late.spin, 'loading: “Looking for folders”, its spinner only after 300 ms', 'slow ' + JSON.stringify({ early, late }));
+  ok(!early.slow && /Looking for folders/.test(early.text) && late.slow && late.spin && late.row > 0 && late.blank < late.row / 2, 'loading: “Looking for folders”, its spinner only after 300 ms, bars filling the kept height (no blank row)', 'slow ' + JSON.stringify({ early, late }));
   await listed(p, 'clients');
   // Stale: a slow answer for what is no longer typed is not drawn.
   await p.evaluate(() => { DELAY['~/Documents/'] = 700; TREE['~/Documents/'] = ['old']; TREE['~/Desktop/'] = ['JobSearch', 'Jobs-old', 'notes']; });

@@ -5169,6 +5169,17 @@
         list.hidden = false; input.setAttribute('aria-expanded', 'true');
         list.style.fontSize = getComputedStyle(input).fontSize;
         place();
+        // While asking, bars fill the kept height (46, 32, 40 % wide, over
+        // and over): never a blank block under them.
+        const ph = list.querySelector('.of-ph');
+        if (ph && list.style.minHeight) {
+          const end = list.getBoundingClientRect().bottom - 4, row = ph.getBoundingClientRect().height || 32;
+          for (let n = list.querySelectorAll('.of-ph').length; n < 24 && ph.parentNode.getBoundingClientRect().bottom + row / 2 <= end; n++) {
+            const more = ph.cloneNode(true);
+            more.firstChild.style.width = [46, 32, 40][n % 3] + '%';
+            ph.parentNode.appendChild(more);
+          }
+        }
         // A cut path fades only where it is cut.
         requestAnimationFrame(() => list.querySelectorAll('.of-head').forEach(h => h.classList.toggle('of-cut', h.scrollWidth > h.clientWidth + 1)));
         // The spinner, only once an answer is slow.
