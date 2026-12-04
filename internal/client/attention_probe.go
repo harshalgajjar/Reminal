@@ -1140,6 +1140,12 @@ var attnPromptCues = []string{
 	// Claude Code 2.1.335 asks this when a command-check hook can't rewrite a
 	// command on a cloud session; specific enough not to catch prose.
 	"approve the command as written?",
+	// Claude Code 2.1.336 draws a link/app-launch permission whose subtext
+	// ends "… so only you can approve it." (its app-launch wording,
+	// "… approve this launch.", is caught by "approve this"). The "so …"
+	// clause is the permission's own; an agent recounting an approval rarely
+	// leads a sentence with it.
+	"so only you can approve",
 	"needs your permission", "permission to use", "permission to run",
 	"proceed?", "continue?", "confirm?", "press enter", "press any key",
 	"waiting for your", "1. yes", "1) yes", "❯ 1.", "> 1.",
