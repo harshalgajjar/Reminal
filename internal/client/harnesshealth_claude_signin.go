@@ -3,10 +3,7 @@
 
 package client
 
-import (
-	"strings"
-	"unicode"
-)
+import "strings"
 
 // Claude Code's sign-in notices of several sentences, each read as a whole
 // paragraph (loginParagraphs): its words to the last, and nothing after.
@@ -20,7 +17,7 @@ import (
 // sign-in to make again are not here: one that passes ("couldn't be
 // confirmed. Try again."), and a key, a provider or an address set in its
 // settings.
-var claudeNothingSent = loginParagraphs("●⎿", "nothingwassent:",
+var claudeNothingSent = loginParagraphs(noticeMarksOf("claude"), "nothingwassent:",
 	"nothingwassent:thissession.?ssign-in(?:isgone,possiblyaftera/loginor/logoutinanotherterminal|wasreplacedbyoneforadifferentorunknownorganization)\\.tocontinuehere,signinagaintotheorganizationthissessionbeganon\\.run/logininaninteractivesession,chooseanthropicconsoleaccount,thensigninwithyourconsoleaccount\\.ifanothertoolmadethissign-in,usethattool\\.touse(?:another|thenew)sign-in,startanewsession",
 	"nothingwassent:theorganizationofthissession.?ssign-inwasn.?tknownwhenitbegan,sothere.?snowaytoconfirmthatthesign-inisunchanged\\.ifthissessionisinteractive,run/loginhere,chooseanthropicconsoleaccount,thensigninwithyourconsoleaccount,andsignintotheorganizationitbeganon\\.otherwisesigninagainwiththetoolthatmadethissign-in,thenstartanewsession",
 	"nothingwassent:thissessioncan.?tcontinueonyourcurrentsign-in\\.(?:tocontinueithere,signinagainwiththeaccountorapikeyitbeganwith|anthropic_profileoraworkloadidentitysetsthatsign-in,soaclaude\\.ailoginwon.?ttakeitsplace\\.tocontinuethissession,changeanthropic_profileortheworkloadidentity)\\.tokeepyourcurrentsign-in,startanewsession",
@@ -47,8 +44,8 @@ const (
 // them under its notice mark. Printed above the shell as it exits, they have
 // no mark: read there too, as claudeExitNotices.
 var claudeResumeSignIn = loginAll(
-	loginParagraphs("●⎿", "notloggedin", claudeResumeNotLogged),
-	loginParagraphs("●⎿", "tocontinue", claudeResumeToContinue),
+	loginParagraphs(noticeMarksOf("claude"), "notloggedin", claudeResumeNotLogged),
+	loginParagraphs(noticeMarksOf("claude"), "tocontinue", claudeResumeToContinue),
 )
 
 // claudePasteAddressSignIn reads Claude Code 2.1.335's sign-in that takes the
@@ -123,12 +120,11 @@ func (l loginLines) exitNoticeAt(i int, rs []loginRow) bool {
 		return false
 	}
 	for j := i - 1; j >= 0; j-- {
-		flat := l.rows[j]
-		at := strings.IndexFunc(flat, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
-		if at < 0 || strings.ContainsAny(flat[:at], limitPromptGlyphs) {
+		lead, ok := l.lead(j)
+		if !ok || strings.ContainsAny(lead, screenMarks.prompt) {
 			break
 		}
-		if strings.ContainsAny(flat[:at], limitAnswerGlyphs+"⏺•✦") {
+		if strings.ContainsAny(lead, screenMarks.answer) {
 			return false
 		}
 	}
@@ -143,7 +139,7 @@ func (l loginLines) exitNoticeAt(i int, rs []loginRow) bool {
 			break
 		}
 		next := l.rows[j]
-		if strings.IndexFunc(next, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) < 0 {
+		if wordAt(next) < 0 {
 			break
 		}
 		para += next
@@ -160,30 +156,30 @@ func (l loginLines) exitNoticeAt(i int, rs []loginRow) bool {
 // organization changed meanwhile. Its notices beside these that ask for
 // another try, a restart or an administrator are not sign-ins to make.
 var claudeGatewaySignIn = loginAll(
-	loginParagraphs("●⎿", "youarenotsignedintoyourorganization",
+	loginParagraphs(noticeMarksOf("claude"), "youarenotsignedintoyourorganization",
 		"youarenotsignedintoyourorganization.?sgateway\\.run/logininclaudecode,orrunclaudeauthlogin--organization-gatewayinaterminal",
 	),
-	loginParagraphs("●⎿", "yoursign-intoyourorganization",
+	loginParagraphs(noticeMarksOf("claude"), "yoursign-intoyourorganization",
 		"yoursign-intoyourorganization.?sgatewayhasended\\.run/logininclaudecode,orrunclaudeauthlogin--organization-gatewayinaterminal",
 	),
-	loginParagraphs("●⎿", "therequesttorenewyoursign-in",
+	loginParagraphs(noticeMarksOf("claude"), "therequesttorenewyoursign-in",
 		"therequesttorenewyoursign-intoyourorganization.?sgatewaywasrefused\\.run/logininclaudecode,orrunclaudeauthlogin--organization-gatewayinaterminal\\.ifthesign-infailstoo,askyouradministrator",
 	),
-	loginParagraphs("●⎿", "yourorganization",
+	loginParagraphs(noticeMarksOf("claude"), "yourorganization",
 		"yourorganization.?sgatewaydidnotacceptyoursign-in\\.claudecodecannotrenewit\\.run/logininclaudecode,orrunclaudeauthlogin--organization-gatewayinaterminal",
 	),
-	loginParagraphs("●⎿", "claudecodedidnotsendthisrequest",
+	loginParagraphs(noticeMarksOf("claude"), "claudecodedidnotsendthisrequest",
 		"claudecodedidnotsendthisrequest\\.yourorganizationsendsclaudecode.?srequeststhroughitsgateway,whichyouaren.?tsignedinto,and/logincan.?tofferthatsign-inhere",
 		"claudecodedidnotsendthisrequest\\.yoursign-intoyourorganization.?sgatewayhasexpired(?:·run/logintosignintoitagain|\\.signinginagainneedsaninteractivesession:start`?claude`?inaterminal,run/loginandsignintothegateway\\.thenrunthisagain)",
 		"claudecodedidnotsendthisrequest\\.thissessionsendsitsrequeststotheapiproviderthatcamewithanorganizationsign-in,butthesessionnolongerrunsunderthatsign-in\\.usually,thisisbecauseyousignedoutorsignedintoanotheraccount,inthiswindoworinanotherwindow\\.tocontinue,run/loginandchoosetheorganizationthatyouradministratorsmanageinanthropic.?senterpriseadminconsole\\.ifclaudecodestilldoesnotsendrequests,exitandrun`?claude`?\\.anewsessionusestheaccountthatyouaresignedintonow",
 	),
-	loginParagraphs("●⎿", "youhaveanorganizationsign-in",
+	loginParagraphs(noticeMarksOf("claude"), "youhaveanorganizationsign-in",
 		"youhaveanorganizationsign-in\\(notaclaude\\.ailogin\\)\\.thiscomputer.?smanagedsettingsdidnotnametheorganizationofthatsign-inwhenclaudecodestarted\\.soclaudecodeusesnoneofthese:thatorganization.?scloudprovider,youranthropicapikey,oryourclaude\\.ailogin\\.touseaclaude\\.ailogin,run/logininaninteractivesession,or`?claudeauthlogin`?atyourshellprompt\\.choosetheaccountororganizationthathasyourclaudesubscription\\.thatloginreplacestheorganizationsign-in\\.orrun`?claudeauthlogout`?,whichsignsyououtofeveryaccount\\.thenstartclaudecodeagainwithyourapikey,orsignin\\.oraskyouritadministratortoaddtheorganizationtoforceloginorguuidinthiscomputer.?smanagedsettings,ifitisn.?tthereyet\\.thenstartclaudecodeagainwithnoapikeyset,becausethatsettingrefusesone",
 	),
-	loginParagraphs("●⎿", "bythiscomputer",
+	loginParagraphs(noticeMarksOf("claude"), "bythiscomputer",
 		"bythiscomputer.?sclock,thetokenfromyourorganization.?sidentityproviderhasexpiredorisabouttoexpire\\.checkthedateandtimeonthiscomputer\\.thensigninagain",
 	),
-	loginParagraphs("●⎿", "theorganizationsign-inchanged",
+	loginParagraphs(noticeMarksOf("claude"), "theorganizationsign-inchanged",
 		"theorganizationsign-inchangedwhileyouweresigningintothegateway\\.run/logininclaudecodeandchoosetheorganizationthatyouradministratorsmanageinanthropic.?senterpriseadminconsole\\.thensignintoitsgateway",
 	),
 )

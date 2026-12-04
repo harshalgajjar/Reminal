@@ -105,12 +105,12 @@ func loginBottom(res ...string) []loginRow {
 	return out
 }
 
-// loginMarked are loginRows read only on a row led by one of marks, or on
-// the bottom rows.
-func loginMarked(marks string, res ...string) []loginRow {
+// loginMarked are loginRows of prog's read only on a row led by one of its
+// notice marks (noticeMarksOf), or on the bottom rows.
+func loginMarked(prog string, res ...string) []loginRow {
 	out := loginRows(res...)
 	for i := range out {
-		out[i].marks = marks
+		out[i].marks = noticeMarksOf(prog)
 	}
 	return out
 }
@@ -313,7 +313,7 @@ var harnessLoginScreens = map[string][]loginRow{
 		loginThen(`signinanotherway`, `1\.use(?:anopenaiapikey|amazonbedrock|googlecloudvertexai)`),
 		// Its page asking for an API key (that page's "1. Use an OpenAI API
 		// key"): its heading with its ask below it.
-		loginThen(`useyourownopenaiapikeyforusage-basedbilling`, `pasteortypeyourapikeybelow`), loginMarked("■",
+		loginThen(`useyourownopenaiapikeyforusage-basedbilling`, `pasteortypeyourapikeybelow`), loginMarked("codex",
 			`yoursessionhasexpired\.pleasereauthenticate`,
 			// Codex 0.174.0: a turn stopped because the provider's gateway
 			// needs signing in, or because a sign-in for its credential is
@@ -378,7 +378,7 @@ var harnessLoginScreens = map[string][]loginRow{
 		`use/authtosigninorconfigureamodelfirst\.?`,
 		`openingchat\.qwen\.aiinyourbrowser.{0,3}signintheretoconnectqwencode\.?`,
 		`you.?resignedinwitha[a-z]{0,12}account,whichdoesn.?tincludeqwencode\.chooseplusorproinyourbrowser;thisterminalcontinuesautomaticallyafteryousubscribe\.?`,
-	), loginMarked("✕",
+	), loginMarked("qwen",
 		`refreshtokenexpiredorinvalid\.pleaseuse.?/auth.?tore-authenticate`,
 	)),
 	// goose 1.55 with no provider: "error: No provider configured. Run
@@ -497,7 +497,7 @@ var harnessLoginScreens = map[string][]loginRow{
 		// its input box. 2.1.331 dropped the "Please". A row of its own,
 		// whole: a sentence that goes on after it is an agent's.
 		`(?:please)?loginwithapermittedorganization:claudeauthlogin`,
-	), loginMarked("●⎿",
+	), loginMarked("claude",
 		`loginexpired·run/logintosigninagain,orre-authenticateyouranthropicprofile`,
 		`notsignedintoclaude\.run/loginfirst`,
 		// 2.1.332 goes on to say how to sign in again.
@@ -602,7 +602,7 @@ var harnessKeyRefusals = map[string][]loginRow{
 	// ("Invalid API key · Fix external API key"). 2.1.318–322: a cloud
 	// provider's credential it ran on, refused (claudeProviderRefused), on a
 	// row of its own led by its glyph.
-	"claude": loginAll(loginOpen(`^[^a-z0-9]*(please)?run/login[·:.,\-]*apierror:40[13]([^0-9]|$)`), loginOpen(`^[●⎿]?`+claudeProviderRefused+`·apierror:40[13]([^0-9]|$)`), loginMarked("●⎿",
+	"claude": loginAll(loginOpen(`^[^a-z0-9]*(please)?run/login[·:.,\-]*apierror:40[13]([^0-9]|$)`), loginOpen(`^[`+noticeMarksOf("claude")+`]?`+claudeProviderRefused+`·apierror:40[13]([^0-9]|$)`), loginMarked("claude",
 		`invalidapikey·fixexternalapikey`,
 	)),
 	// pi with a login its provider refuses (a token gone stale, a wrong key):
@@ -634,61 +634,23 @@ var harnessKeyRefusals = map[string][]loginRow{
 	// ("API Error: … (Status: 401)").
 	"qwen": loginAll(loginRows(
 		`(?:apierror:)?invalidapikey\.(?:codingplanapikeysstartwith"sk-sp-"\.pleasecheck|pay-as-you-gokeysstartwith"sk-"or"sk-ws-"\.tokenplankeys\("sk-sp-"\)needthetokenplanentryinstead|tokenplanapikeysstartwith"sk-sp-"\.generateonefromthetokenplanconsole,orusethestandardapikeyentryforapay-as-you-gokey)\.?(?:\(status:40[13]\))?\]?`,
-	), loginMarked("✕",
+	), loginMarked("qwen",
 		`(?:apierror:)?modelapiauthenticationfailed\(http401\)\.checktheconfiguredprovidercredentials\.?(?:\(status:40[13]\))?\]?`,
 	)),
 }
-
-// harnessFrameGlyphs are the sides a dialog draws its rows between: not the
-// row's words, so a row that wraps inside one is read as one.
-const harnessFrameGlyphs = "│┃║"
 
 // harnessLoginRowMax is the longest a whole row is read at, with the rows it
 // wraps onto: the longest notice is a few rows' worth. Past it a row is not
 // one, and reading one past it costs every pattern a pass.
 const harnessLoginRowMax = 320
 
-// loginLines is a tail's rows, each with all whitespace removed and in lower
-// case, the blank ones kept: a blank row ends a paragraph, and a wrapped row
-// is never joined across one.
-type loginLines struct {
-	rows []string
-	// bottomFrom is where the last harnessLineRows rows with anything on
-	// them start.
-	bottomFrom int
-}
-
-func harnessFlatRows(tail string) loginLines {
-	var l loginLines
-	for _, row := range strings.Split(tail, "\n") {
-		l.rows = append(l.rows, strings.ToLower(strings.Join(strings.Fields(row), "")))
-	}
-	l.bottomFrom = len(l.rows)
-	for n := 0; l.bottomFrom > 0 && n < harnessLineRows; {
-		if l.bottomFrom--; l.rows[l.bottomFrom] != "" {
-			n++
-		}
-	}
-	return l
-}
-
-// core is row i from its first letter or digit, its dialog's side gone, and
-// what leads it; ok false if it is no row of a CLI's (blank, or opened by a
-// quote, a list item or a heading: an agent's own text).
-func (l loginLines) core(i int) (lead, core string, ok bool) {
-	flat := l.rows[i]
-	at := strings.IndexFunc(flat, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
-	if at < 0 || strings.ContainsAny(flat[:at], limitQuoteGlyphs+limitProseGlyphs) {
-		return "", "", false
-	}
-	return flat[:at], strings.TrimRight(flat[at:], harnessFrameGlyphs), true
-}
-
-// harnessLoginRowIn reports whether row i is one of rs. A whole row is read
-// alone, then with the one or two rows below it — a long notice wraps at the
-// terminal's width — but only where it wraps: never past a blank row, nor
-// past a row that ends a sentence (". ", "!", "?"): two rows "Not signed in
-// to Claude." and "Run /login first." in an answer are two sentences.
+// harnessLoginRowIn reports whether row i is one of rs, by its words and
+// where it is alone: whether it is still current is its caller's
+// (loginLines.noticeAt, signInAt). A whole row is read alone, then with the
+// one or two rows below it — a long notice wraps at the terminal's width —
+// but only where it wraps: never past a blank row, nor past a row that ends
+// a sentence (". ", "!", "?"): two rows "Not signed in to Claude." and "Run
+// /login first." in an answer are two sentences.
 func harnessLoginRowIn(l loginLines, i int, rs []loginRow) bool {
 	flat := l.rows[i]
 	if flat == "" {
@@ -696,14 +658,6 @@ func harnessLoginRowIn(l loginLines, i int, rs []loginRow) bool {
 	}
 	bottom := i >= l.bottomFrom
 	lead, core, ok := l.core(i)
-	// A notice led by a CLI's own mark ("■ Your access token could not be
-	// refreshed …") on a conversation row is history once a later turn — an
-	// agent's reply — follows it: the session signed in again and went on.
-	// A sign-in screen's rows are led by no such mark (a menu's cursor, or
-	// nothing), so a screen still showing is read as before.
-	if ok && !bottom && strings.ContainsAny(lead, harnessNoticeMarks) && l.turnAfter(i) {
-		return false
-	}
 	for _, r := range rs {
 		if r.bottom && !bottom {
 			continue
@@ -715,7 +669,7 @@ func harnessLoginRowIn(l loginLines, i int, rs []loginRow) bool {
 			continue
 		}
 		if r.para != "" {
-			if ok && (r.marks == "" && !strings.ContainsAny(lead, limitPromptGlyphs) || r.marks != "" && strings.ContainsAny(lead, r.marks)) && strings.HasPrefix(core, r.para) && l.paragraphIs(i, core, r.re) {
+			if ok && (r.marks == "" && !strings.ContainsAny(lead, screenMarks.prompt) || r.marks != "" && strings.ContainsAny(lead, r.marks)) && strings.HasPrefix(core, r.para) && l.paragraphIs(i, core, r.re) {
 				return true
 			}
 			continue
@@ -760,84 +714,12 @@ func (l loginLines) paragraphIs(i int, core string, re *regexp.Regexp) bool {
 	para := core
 	for j := i + 1; j < len(l.rows) && len(para) <= loginParagraphMax; j++ {
 		next := strings.Trim(l.rows[j], harnessFrameGlyphs)
-		if strings.IndexFunc(next, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) < 0 {
+		if wordAt(next) < 0 {
 			break
 		}
 		para += next
 	}
 	return len(para) <= loginParagraphMax && re.MatchString(para)
-}
-
-// inAnswer reports whether row i is a person's text at the prompt ("❯ …"),
-// or in the same paragraph as one or as an answer's first row ("●", "⏺",
-// "⎿", Codex's "•", Gemini CLI's "✦"): the rows above it, up to a blank
-// row or a row with no words (an input box's rule, an empty prompt).
-// "● The staging API returned 401:" then "Authentication required." is an
-// agent's answer, not a CLI's status line.
-func (l loginLines) inAnswer(i int) bool {
-	for j := i; j >= 0; j-- {
-		flat := l.rows[j]
-		at := strings.IndexFunc(flat, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
-		if at < 0 {
-			return false
-		}
-		// The row itself may be the CLI's own notice ("● …"); a person's
-		// text it is not.
-		// Codex's and Gemini CLI's answers start with their own marks (•, ✦).
-		marks := limitAnswerGlyphs + "⏺•✦" + limitPromptGlyphs
-		if j == i {
-			marks = limitPromptGlyphs
-		}
-		if strings.ContainsAny(flat[:at], marks) {
-			return true
-		}
-	}
-	return false
-}
-
-// harnessNoticeMarks are the marks CLIs lead a notice's row with: Codex's
-// "■", the "✕" of others, Claude Code's "●", "⏺" and "⎿" (each loginMarked's
-// marks, and "⏺" for Claude Code's other reply mark).
-const harnessNoticeMarks = "■✕●⏺⎿"
-
-// turnAfter reports whether a later turn follows row i, marked by an agent's
-// reply below it — a row the model leads a reply with: "⏺" or "●" (Claude
-// Code), "•" (Codex), "✦" (Gemini CLI). A notice on a row of its own with a
-// reply under it is the conversation's history, not the agent's current state:
-// the session answered and went on. A reply is the reliable mark of a completed
-// turn; a bare prompt is not (an empty input box can draw its own placeholder
-// text), and when a person's input really was sent, the reply to it sits below.
-//
-// Only a reply mark counts: Claude Code leads every sub-row with "⎿" — local
-// command and bash output, "Interrupted" notes, attachment rows under a prompt
-// — none of which needs a login, so "⎿" is not read as a reply. And the scan
-// stops at bottomFrom: the status line and the prompt box are never a later
-// turn, and a person's own status line can start with "●".
-//
-// And a reply counts only below a message a person sent after the notice — a
-// row the CLI echoes it on ("› fix the tests", "❯ hi", "> hi"), not a slash
-// command or a shell one ("› /permissions", "! ls"). CLIs lead their local
-// rows with the same mark as a reply: Codex's info rows ("• Permissions
-// updated to Full Access", "• Reset local memories.") with "•", Qwen Code's
-// with "●". Those need no sign-in, and come with no message of a person's.
-func (l loginLines) turnAfter(i int) bool {
-	asked := false
-	for j := i + 1; j < l.bottomFrom; j++ {
-		flat := l.rows[j]
-		at := strings.IndexFunc(flat, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
-		if at <= 0 {
-			continue
-		}
-		lead := flat[:at]
-		if strings.ContainsAny(lead, limitPromptGlyphs) {
-			asked = asked || !strings.ContainsAny(lead, "/!")
-			continue
-		}
-		if asked && strings.ContainsAny(lead, "⏺●•✦") {
-			return true
-		}
-	}
-	return false
 }
 
 // followedBy reports whether one of the few rows with anything on them
@@ -856,7 +738,7 @@ func (l loginLines) followedBy(i int, then *regexp.Regexp) bool {
 }
 
 // harnessKeyRefusedBy reports whether the bottom of a screen has prog saying
-// it refused its key (harnessKeyRefusals), read as harnessKeyRefusedIn reads.
+// it refused its key (harnessKeyRefusals), still current.
 func harnessKeyRefusedBy(tail, prog string) bool {
 	rs := harnessKeyRefusals[prog]
 	if rs == nil {
@@ -864,21 +746,15 @@ func harnessKeyRefusedBy(tail, prog string) bool {
 	}
 	l := harnessFlatRows(tail)
 	for i := range l.rows {
-		if i < l.bottomFrom && l.turnAfter(i) {
-			continue // history: a later turn follows (see harnessProblemIn)
-		}
-		if harnessLoginRowIn(l, i, rs) {
+		if l.noticeAt(i, rs) {
 			return true
 		}
 	}
 	return false
 }
 
-// harnessKeyRefusedIn reports whether the bottom of a screen has a CLI
-// saying it refused its key, and which CLI ("" if none): read with the same
-// rows as harnessProblemIn. After the CLI exits on it, its words stay above
-// the shell's prompt, the shell in front — so the CLI is the one whose
-// words they are, not the program here.
+// harnessKeyRefusedIn reports which CLI ("" if none) the bottom of a screen
+// has saying it refused its key, still current, whichever CLI is in front.
 //
 // Two CLIs can print the same words (Codex and OpenCode both pass on
 // OpenAI's "Incorrect API key provided"): then the one named is the first
@@ -889,7 +765,7 @@ func harnessKeyRefusedIn(tail string) string {
 	l := harnessFlatRows(tail)
 	for i := range l.rows {
 		for _, prog := range harnessKeyRefusalOrder {
-			if harnessLoginRowIn(l, i, harnessKeyRefusals[prog]) {
+			if l.noticeAt(i, harnessKeyRefusals[prog]) {
 				return prog
 			}
 		}
@@ -909,24 +785,25 @@ var harnessKeyRefusalOrder = func() []string {
 }()
 
 // harnessLoginScreenIn reports whether row i is a sign-in screen's or a
-// login notice's row of prog, the program here; of any of them when it is
-// not known.
+// login notice's row of prog, the program here, still current; of any of
+// them when it is not known. The sign-in screens and the notices in the
+// conversation are specific enough to be read anywhere in the tail.
 func harnessLoginScreenIn(l loginLines, i int, prog string) bool {
 	if prog == "" {
 		for _, rs := range harnessLoginScreens {
-			if harnessLoginRowIn(l, i, rs) {
+			if l.signInAt(i, rs) {
 				return true
 			}
 		}
 		return false
 	}
-	return harnessLoginRowIn(l, i, harnessLoginScreens[prog])
+	return l.signInAt(i, harnessLoginScreens[prog])
 }
 
 // harnessLoginLines are other CLIs' notices, the same from any of them: only
-// a row of their own on the last few rows — a status line, not a sentence
-// in an answer — and only with what they end on ("Authentication required
-// for MCP Server: …" is a server's login, not the agent's).
+// a row of their own on the bottom (harnessLineRows) — a status line, not a
+// sentence in an answer — and only with what they end on ("Authentication
+// required for MCP Server: …" is a server's login, not the agent's).
 var harnessLoginLines = loginBottom(
 	`(?:authenticationrequired|loginrequired|notloggedin|loginexpired)`+loginHowTo,
 	`pleaselogin(?:tocontinue|withapermittedorganization:claudeauthlogin)?`,
@@ -954,16 +831,6 @@ const loginHowTo = `(?:[·.:\-—(][^a-z0-9]*(?:please)?(?:` +
 // gone: named, never "any word", which would run on into a sentence
 // ("/loginsoipausedthedeploy").
 const loginCommand = `(?:/login|/auth|(?:claude(?:auth)?|codex|amp|cursor-agent|agent|gemini|qwen|opencode(?:auth)?|goose|crush|pi)login)`
-
-// harnessLineRows is where those notices count: the last few rows with
-// anything on them — a CLI's own status line and what sits right above its
-// prompt. Higher up is the conversation, where an agent's tools print what
-// other programs said: a `netlify status` answering "Not logged in. Please
-// log in to see site status." is the site's login, not the agent's, and it
-// once held the agent's mail and told its supervisor it could not work. The
-// sign-in screens and Claude Code's own notice are specific enough to be read
-// anywhere in the tail.
-const harnessLineRows = 3
 
 // harnessRows is how much of the bottom of the screen is read: the status
 // line and the notice above the prompt, not the conversation. Counted in
@@ -1063,15 +930,12 @@ func harnessProblemIn(tail, prog string) bool {
 		if harnessLoginScreenIn(l, i, prog) {
 			return true
 		}
-		// Claude Code's notice on a row of its own counts only as the current
-		// state: the status line (a bottom row) always, but a conversation row
-		// only when no later turn — an agent's reply — follows it. A notice
-		// worked past that way is history: the session logged in again and went
-		// on.
-		if (prog == "" || prog == "claude") && harnessNoticeRow(flat, bottom) && (bottom || !l.turnAfter(i)) {
+		// Claude Code's notice on a row of its own, while current (on its
+		// status line, or not yet worked past).
+		if (prog == "" || prog == "claude") && harnessNoticeRow(flat, bottom) && l.noticeCurrent(i) {
 			return true
 		}
-		if harnessLoginRowIn(l, i, harnessLoginLines) {
+		if l.signInAt(i, harnessLoginLines) {
 			return true // the CLI's own status, not the conversation
 		}
 		// No agent in front: one that exited on a sign-in left its last
@@ -1093,7 +957,7 @@ func harnessProblemIn(tail, prog string) bool {
 func harnessNoticeRow(flat string, bottom bool) bool {
 	// A row a quote opens is an agent's own text: "Login expired · Please
 	// run /login", in quotes on a row of its own, is a quote of it.
-	if lead := strings.IndexFunc(flat, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }); lead > 0 && strings.ContainsAny(flat[:lead], limitQuoteGlyphs) {
+	if lead := wordAt(flat); lead > 0 && strings.ContainsAny(flat[:lead], limitQuoteGlyphs) {
 		return false
 	}
 	core := strings.TrimFunc(flat, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
