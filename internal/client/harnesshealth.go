@@ -807,11 +807,27 @@ const harnessNoticeMarks = "■✕●⏺⎿"
 // — none of which needs a login, so "⎿" is not read as a reply. And the scan
 // stops at bottomFrom: the status line and the prompt box are never a later
 // turn, and a person's own status line can start with "●".
+//
+// And a reply counts only below a message a person sent after the notice — a
+// row the CLI echoes it on ("› fix the tests", "❯ hi", "> hi"), not a slash
+// command or a shell one ("› /permissions", "! ls"). CLIs lead their local
+// rows with the same mark as a reply: Codex's info rows ("• Permissions
+// updated to Full Access", "• Reset local memories.") with "•", Qwen Code's
+// with "●". Those need no sign-in, and come with no message of a person's.
 func (l loginLines) turnAfter(i int) bool {
+	asked := false
 	for j := i + 1; j < l.bottomFrom; j++ {
 		flat := l.rows[j]
 		at := strings.IndexFunc(flat, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
-		if at > 0 && strings.ContainsAny(flat[:at], "⏺●•✦") {
+		if at <= 0 {
+			continue
+		}
+		lead := flat[:at]
+		if strings.ContainsAny(lead, limitPromptGlyphs) {
+			asked = asked || !strings.ContainsAny(lead, "/!")
+			continue
+		}
+		if asked && strings.ContainsAny(lead, "⏺●•✦") {
 			return true
 		}
 	}

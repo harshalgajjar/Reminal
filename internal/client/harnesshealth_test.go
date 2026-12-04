@@ -357,6 +357,30 @@ func TestAMarkedLoginNoticeWorkedPastIsNotTheAgents(t *testing.T) {
 			t.Errorf("%s: a notice worked past by a later reply was read as logged out:\n%s", c.name, worked)
 		}
 	}
+	// A CLI's own local rows carry the reply's mark too, and need no sign-in:
+	// Codex's info rows ("•", new_info_event: /permissions, a memories reset,
+	// a model changed), Qwen Code's ("●", InfoMessage). With no message of a
+	// person's above them — a slash command or a shell one is none — the
+	// session is still signed out.
+	codexNotice := "■ Your session has expired. Please reauthenticate."
+	for _, c := range []struct{ name, prog, screen string }{
+		{"Codex's /permissions", "codex", codexNotice + "\n\n• Permissions updated to Full Access\n" + codexIdle},
+		{"Codex's /permissions, its command echoed", "codex", codexNotice + "\n\n› /permissions\n\n• Permissions updated to Full Access\n" + codexIdle},
+		{"Codex's memories reset", "codex", codexNotice + "\n\n• Reset local memories.\n" + codexIdle},
+		{"Codex's model changed", "codex", codexNotice + "\n\n• Model changed to gpt-5.5 high\n" + codexIdle},
+		{"Codex's shell command", "codex", codexNotice + "\n\n› !ls\n\n• README.md\n" + codexIdle},
+		{"Qwen Code's info row", "qwen", "✕ Refresh token expired or invalid. Please use /auth to re-authenticate.\n\n● Approval mode set to yolo\n" + qwenIdle},
+	} {
+		if !harnessProblemIn(attentionProbeTail(c.screen, harnessRows), c.prog) {
+			t.Errorf("%s: a local row with the reply's mark cleared the notice:\n%s", c.name, c.screen)
+		}
+	}
+	// The same for a refused key: Codex's info row under its refusal is no
+	// later turn.
+	refused := "■ unexpected status 401 Unauthorized: Incorrect API key provided: sk-abc123\n\n• Permissions updated to Full Access\n" + codexIdle
+	if !harnessKeyRefusedBy(attentionProbeTail(refused, harnessRows), "codex") {
+		t.Errorf("Codex's info row cleared its key refusal:\n%s", refused)
+	}
 }
 
 // Another program's login, printed by one of the agent's tools, is not the
