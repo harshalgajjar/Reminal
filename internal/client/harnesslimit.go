@@ -195,6 +195,11 @@ const limitCommand = `(?:[·.](?:run)?/usage-credits(?:tokeepusing` + claudeMode
 	// to buy more", "to raise it", "to turn them on", "to adjust your monthly
 	// spend limit"), without "and keep using Claude" after it.
 	`|tobuymore|toturnthemon|toraiseit|toadjustyourmonthlyspendlimit` +
+	// Claude Code 2.1.336: the out-of-credits notice is composed at run time
+	// ("You're out of usage credits" + one of these), so its action may be
+	// "· /usage-credits to finish what you're working on", "to continue now"
+	// or "to try again".
+	`|tofinishwhatyou.?reworkingon|tocontinuenow|totryagain` +
 	`|tocontinueorswitchmodelswith/model|toraiseitandkeepusing` + claudeModel + `(?:orswitchmodelstocontinuethischat)?)?)?`
 
 // claudeEnd is what may follow a Claude Code notice's words on its row:
@@ -272,8 +277,10 @@ var harnessLimitNotices = map[string][]limitNotice{
 		// Claude Code 2.1.312: what to do next after it ("You're out of
 		// usage credits. /model to switch models."). 2.1.326 joins the model
 		// switch on with a "/" ("Switch to another model/"), and its action
-		// may follow on the same row: only that action's own words.
-		`you.?reoutofusagecredits(?:\.(?:/modeltoswitchmodels|switchtoanothermodel(?:/(?:(?:run)?/usage-creditstoraiseitandkeepusing`+claudeModel+`(?:orswitchmodelstocontinuethischat)?)?)?))?`,
+		// may follow on the same row: only that action's own words. 2.1.336
+		// adds "Switch to another model <model> to continue." and a "·
+		// /upgrade or /usage-credits to finish what you're working on." form.
+		`you.?reoutofusagecredits(?:[.·](?:/modeltoswitchmodels|switchtoanothermodel(?:`+claudeModel+`tocontinue|/(?:(?:run)?/usage-creditstoraiseitandkeepusing`+claudeModel+`(?:orswitchmodelstocontinuethischat)?)?)?|/upgrade(?:or(?:run)?/usage-creditstofinishwhatyou.?reworkingon)?))?`,
 		// Claude Code 2.1.330: the same with the command that keeps the
 		// model going. (An organization's credits run out is read already,
 		// on the notice's own row: claudeHitLimit. "You're out of usage

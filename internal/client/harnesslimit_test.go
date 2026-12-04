@@ -229,6 +229,15 @@ var limitScreens = []struct {
 	{"claude", "  ⎿  You're out of usage credits. Switch to another model/\n     Run /usage-credits to raise it and keep using\n     or switch models to continue this chat.\n❯ ", time.Time{}},
 	{"claude", "  ⎿  You're out of usage credits. Switch to another model/Run /usage-credits to raise it and keep using or switch models to continue this chat.\n❯ ", time.Time{}},
 	{"claude", "  ⎿  You're out of usage credits. Switch to another model/Run /usage-credits to raise it and keep using Claude or switch models to continue this chat.\n❯ ", time.Time{}},
+	// Claude Code 2.1.336 (source): the out-of-credits notice is composed at
+	// run time, so its action may be "Switch to another model <model> to
+	// continue.", "· /usage-credits to finish what you're working on" (or "to
+	// continue now"), or a "· /upgrade or /usage-credits to finish …" form.
+	{"claude", "  ⎿  You're out of usage credits. Switch to another model Opus to continue.\n❯ ", time.Time{}},
+	{"claude", "  ⎿  You're out of usage credits. Switch to another model to continue.\n❯ ", time.Time{}},
+	{"claude", "  ⎿  You're out of usage credits · /usage-credits to finish what you're working on.\n❯ ", time.Time{}},
+	{"claude", "  ⎿  You're out of usage credits · /usage-credits to continue now\n❯ ", time.Time{}},
+	{"claude", "  ⎿  You're out of usage credits · /upgrade or /usage-credits to finish what you're working on.\n❯ ", time.Time{}},
 	{"amp", "  Upgrade to Megawatt for more included usage, or add credits to keep using Amp.\n  You can also wait until the next hour starts for more free usage.\n", time.Time{}},
 	{"amp", "  Upgrade to Gigawatt for more included usage, or add credits to keep using Amp.\n", time.Time{}},
 	{"amp", "  Acme usage is at its monthly limit, and no paid credits are available.\n  Upgrade to Megawatt for more included usage, or add paid credits to continue now.\n  Add paid credits to continue now.\n", time.Time{}},
