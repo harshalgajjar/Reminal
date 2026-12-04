@@ -32,7 +32,7 @@ const (
 // and a stuck-retrying alert read the same table and cannot drift apart.
 //
 // It is only the words, and it rules out the ones that are plainly not a
-// status wherever they appear: a row the agent leads with its own mark (●/•),
+// status wherever they appear: a row the agent leads with its own mark (retryProseLeads),
 // and the words carried inside double quotes or code (a quoted notice, a line
 // of source). An API error's own "(529 …)" is not a call — only a word run
 // straight into "(" is. What stays — telling the harness's own retry on a
@@ -40,7 +40,7 @@ const (
 // stuck — is the caller's.
 func harnessRetryRow(row, prog string) retryKind {
 	low := strings.ToLower(stripANSI(row))
-	if t := strings.TrimSpace(low); strings.HasPrefix(t, "●") || strings.HasPrefix(t, "•") {
+	if t := strings.TrimSpace(low); strings.ContainsAny(firstRune(t), retryProseLeads) {
 		return harnessRetryNone
 	}
 	// Its own retry or pause status that nothing else draws — before the
@@ -112,10 +112,11 @@ var retryPausedAnchors = []string{
 }
 
 // retryPausedStartRe is the paused headers where they begin a row's words: an
-// optional mark, then "Session paused", or the model's name and the safeguards
+// optional mark (any CLI's answer, prompt or status mark: screenMarks),
+// then "Session paused", or the model's name and the safeguards
 // wording. Anchored so an agent's continuation that mentions a paused session
 // mid-sentence is not one.
-var retryPausedStartRe = regexp.MustCompile(`^[\s●•⏺✻⎿└>›❯]*(?:session paused|[^·\n]{0,24}['’]s safeguards (?:flagged this message|stopped the response))`)
+var retryPausedStartRe = regexp.MustCompile(`^[\s` + regexp.QuoteMeta(screenMarks.answer+screenMarks.prompt+screenMarks.status) + `]*(?:session paused|[^·\n]{0,24}['’]s safeguards (?:flagged this message|stopped the response))`)
 
 // harnessRetryExtra are a CLI's own retry or pause wordings that the generic
 // rule does not take, by CLI ("" for any). Each is added only once the CLI's
@@ -133,3 +134,9 @@ var harnessRetryExtra = map[string][]*regexp.Regexp{
 	// The model name is one token (no spaces).
 	"gemini": {regexp.MustCompile(`(?i)^[\s⠀-⣿]*trying to reach \S{1,80} \(attempt \d+\s*/\s*\d+\)(?:\s*\(esc to cancel[^)]{0,20}\))?\s*$`)},
 }
+
+// retryProseLeads are the marks a row of the agent's own prose is led by, as
+// the retry reader tells them: not every CLI's reply mark (screenMarks), as
+// Claude Code leads its paused header ("⏺ Session paused") with "⏺", one of
+// its reply marks, and that header is a status.
+const retryProseLeads = "●•"

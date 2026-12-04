@@ -62,6 +62,7 @@ type cliMarks struct {
 	reply  string // the first row of the model's answer
 	sub    string // a row under another: tool output, a local command's
 	notice string // a notice's row: an error, a sign-in lapsed
+	status string // its own status rows: a turn's spinner, its time
 }
 
 // harnessCLIMarks are each CLI's marks, as drawn (from its source or a
@@ -70,9 +71,10 @@ type cliMarks struct {
 // (loginMarked, noticeMarksOf).
 var harnessCLIMarks = map[string]cliMarks{
 	// Claude Code draws its dot as "⏺" or "●", by the terminal's font.
-	"claude": {prompt: "❯", reply: "⏺●", sub: "⎿", notice: "●⏺⎿"},
-	// Codex leads its own info rows (new_info_event) with its reply's "•".
-	"codex":  {prompt: "›", reply: "•", notice: "■"},
+	"claude": {prompt: "❯", reply: "⏺●", sub: "⎿", notice: "●⏺⎿", status: "✻"},
+	// Codex leads its own info rows (new_info_event) with its reply's "•",
+	// and a command's output under it with "└".
+	"codex":  {prompt: "›", reply: "•", sub: "└", notice: "■"},
 	"gemini": {prompt: ">", reply: "✦", notice: "✕"},
 	// Qwen Code leads its answers with "◆" and its info rows with "●"
 	// (Claude Code's reply mark), each with a text-presentation selector
@@ -82,15 +84,15 @@ var harnessCLIMarks = map[string]cliMarks{
 
 // markSet is the marks a screen is read by: one CLI's, or every CLI's.
 type markSet struct {
-	prompt, reply, notice string
-	answer                string // what opens an agent's text: reply and sub
+	prompt, reply, notice, status string
+	answer                        string // what opens an agent's text: reply and sub
 }
 
 // marksFor is the marks prog's screen is read by: its own, when it has them
 // in harnessCLIMarks; every CLI's (screenMarks) when it is not known.
 func marksFor(prog string) markSet {
 	if m, ok := harnessCLIMarks[prog]; ok {
-		return markSet{prompt: m.prompt, reply: m.reply, notice: m.notice, answer: m.reply + m.sub}
+		return markSet{prompt: m.prompt, reply: m.reply, notice: m.notice, status: m.status, answer: m.reply + m.sub}
 	}
 	return screenMarks
 }
@@ -113,6 +115,7 @@ var screenMarks = func() (all markSet) {
 		all.reply = addMarks(all.reply, m.reply)
 		all.answer = addMarks(all.answer, m.reply+m.sub)
 		all.notice = addMarks(all.notice, m.notice)
+		all.status = addMarks(all.status, m.status)
 	}
 	return all
 }()

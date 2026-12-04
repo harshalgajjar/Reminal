@@ -18,10 +18,12 @@ func TestTheScreenModelReadsEveryCLIsMarks(t *testing.T) {
 		return string(rs)
 	}
 	for _, c := range []struct{ name, got, want string }{
-		{"prompt", screenMarks.prompt, limitPromptGlyphs},
+		{"prompt", screenMarks.prompt, ">›❯"},
 		{"reply", screenMarks.reply, "⏺●•✦◆"},
-		{"answer", screenMarks.answer, limitAnswerGlyphs + "⏺•✦◆"},
+		{"answer", screenMarks.answer, "●⎿⏺•✦◆└"},
 		{"notice", screenMarks.notice, "■✕●⏺⎿"},
+		{"status", screenMarks.status, "✻"},
+		{"limit echo answer", limitEchoAnswerMarks, "⏺●⎿"},
 	} {
 		if sorted(c.got) != sorted(c.want) {
 			t.Errorf("%s marks: %q, want %q", c.name, c.got, c.want)
