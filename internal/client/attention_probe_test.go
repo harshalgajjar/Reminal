@@ -130,6 +130,7 @@ func TestProseAboutApprovalIsNotAPrompt(t *testing.T) {
 		"Approve only what the task you delegated plainly requires; anything destructive, escalate.",
 		"I approved the read-only lookup; frontend should continue on its own now.",
 		"It asked for permission earlier and lead granted it.",
+		"I noted that only you can approve it, so I will wait for your go-ahead.",
 		"Backend is built and both obligations are closed.",
 	}
 	for _, line := range prose {

@@ -1142,9 +1142,10 @@ var attnPromptCues = []string{
 	"approve the command as written?",
 	// Claude Code 2.1.336 draws a link/app-launch permission whose subtext
 	// ends "… so only you can approve it." (its app-launch wording,
-	// "… approve this launch.", is caught by "approve this"). Prompt-
-	// shaped: prose says "you can approve", never "only you can approve".
-	"only you can approve",
+	// "… approve this launch.", is caught by "approve this"). The "so …"
+	// clause is the permission's own; an agent recounting an approval rarely
+	// leads a sentence with it.
+	"so only you can approve",
 	"needs your permission", "permission to use", "permission to run",
 	"proceed?", "continue?", "confirm?", "press enter", "press any key",
 	"waiting for your", "1. yes", "1) yes", "❯ 1.", "> 1.",
