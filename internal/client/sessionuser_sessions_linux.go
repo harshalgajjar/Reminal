@@ -72,22 +72,48 @@ func sessionUserActiveOf(acct sessionAccount) []session.Active {
 	}
 	dir := os.NewFile(uintptr(fd), filepath.Join(acct.home, ".reminal"))
 	defer dir.Close()
-	names, err := dir.Readdirnames(-1)
-	if err != nil {
-		return nil
+	// At most sessionUserRecordsMax records read, the folder read in chunks:
+	// however many the user puts there, root's listing costs no more. One
+	// record for each live session host: the newest of those naming it.
+	byPID := map[int]session.Active{}
+	read := 0
+	for read < sessionUserRecordsMax {
+		names, err := dir.Readdirnames(sessionUserReadChunk)
+		for _, name := range names {
+			if read >= sessionUserRecordsMax {
+				break
+			}
+			if !strings.HasPrefix(name, "active-") || !strings.HasSuffix(name, ".json") {
+				continue
+			}
+			read++
+			if sessionUserRecordRead != nil {
+				sessionUserRecordRead(name)
+			}
+			a, ok := readSessionUserRecord(fd, name, acct)
+			if was, seen := byPID[a.PID]; ok && (!seen || a.StartedAt.After(was.StartedAt)) {
+				byPID[a.PID] = a
+			}
+		}
+		if err != nil || len(names) == 0 {
+			break
+		}
 	}
-	var out []session.Active
-	for _, name := range names {
-		if !strings.HasPrefix(name, "active-") || !strings.HasSuffix(name, ".json") {
-			continue
-		}
-		a, ok := readSessionUserRecord(fd, name, acct)
-		if ok {
-			out = append(out, a)
-		}
+	out := make([]session.Active, 0, len(byPID))
+	for _, a := range byPID {
+		out = append(out, a)
 	}
 	return out
 }
+
+// sessionUserRecordsMax caps the session user's records read in one listing;
+// sessionUserReadChunk is how many names its folder is read in at a time.
+var sessionUserRecordsMax = 256
+
+const sessionUserReadChunk = 128
+
+// sessionUserRecordRead, set by a test, hears each record read.
+var sessionUserRecordRead func(name string)
 
 // openSessionDir opens acct's ~/.reminal from "/" one folder at a time, never
 // through a link (O_NOFOLLOW), and says it only if it is a folder of acct's.
@@ -138,7 +164,47 @@ func readSessionUserRecord(dirfd int, name string, acct sessionAccount) (session
 	if err != nil || !a.Alive() || !isSessionHostOf(a.PID, acct) {
 		return session.Active{}, false
 	}
+	// Its shell only if it is that user's and inside its session (the host or
+	// a process under it): a record must never make a process outside it —
+	// root's own — look like it is in the user's session (session.Enclosing).
+	if a.ShellPID != 0 && !(procOwnedBy(a.ShellPID, acct.uid) && descendsFrom(a.ShellPID, a.PID)) {
+		a.ShellPID, a.ShellIdent = 0, ""
+	}
 	return *a, true
+}
+
+// procOwnedBy says whether process pid runs as uid (the owner of /proc/<pid>).
+func procOwnedBy(pid int, uid uint32) bool {
+	var st unix.Stat_t
+	return pid > 0 && unix.Stat("/proc/"+strconv.Itoa(pid), &st) == nil && st.Uid == uid
+}
+
+// descendsFrom says whether process pid is ancestor or under it, by its parents
+// in /proc/<pid>/stat (at most 64 of them).
+func descendsFrom(pid, ancestor int) bool {
+	for i := 0; i < 64 && pid > 1; i++ {
+		if pid == ancestor {
+			return true
+		}
+		b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+		if err != nil {
+			return false
+		}
+		// "pid (comm) state ppid …": the comm may hold spaces and parens.
+		s := string(b)
+		j := strings.LastIndexByte(s, ')')
+		if j < 0 {
+			return false
+		}
+		f := strings.Fields(s[j+1:])
+		if len(f) < 2 {
+			return false
+		}
+		if pid, err = strconv.Atoi(f[1]); err != nil {
+			return false
+		}
+	}
+	return pid == ancestor
 }
 
 // isSessionHostOf says whether pid is a running reminal session host of
@@ -226,10 +292,39 @@ func sessionUserDialOf(acct sessionAccount, pid int, d time.Duration) (net.Conn,
 		return nil, true, errors.New("not a session of the session user's")
 	}
 	via := "/proc/self/fd/" + strconv.Itoa(fd)
+	var c net.Conn
 	if d > 0 {
-		c, err := net.DialTimeout("unix", via, d)
-		return c, true, err
+		c, err = net.DialTimeout("unix", via, d)
+	} else {
+		c, err = net.Dial("unix", via)
 	}
-	c, err := net.Dial("unix", via)
-	return c, true, err
+	if err != nil {
+		return nil, true, err
+	}
+	// The very process checked serves it (SO_PEERCRED), as that user: never
+	// another listener the user put at its name. What it answers is still
+	// that user's word, never trusted as root's.
+	if uid, peer, ok := peerCredOf(c); !ok || peer != pid || uid != acct.uid {
+		c.Close()
+		return nil, true, errors.New("the socket is not served by the session checked")
+	}
+	return c, true, nil
+}
+
+// peerCredOf is the uid and pid of the process at the other end of c.
+func peerCredOf(c net.Conn) (uid uint32, pid int, ok bool) {
+	uc, isUnix := c.(*net.UnixConn)
+	if !isUnix {
+		return 0, 0, false
+	}
+	raw, err := uc.SyscallConn()
+	if err != nil {
+		return 0, 0, false
+	}
+	var cred *unix.Ucred
+	var serr error
+	if err := raw.Control(func(fd uintptr) { cred, serr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED) }); err != nil || serr != nil || cred == nil {
+		return 0, 0, false
+	}
+	return cred.Uid, int(cred.Pid), true
 }

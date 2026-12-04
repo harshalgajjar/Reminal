@@ -232,3 +232,97 @@ func TestASessionUsersControlSocketIsCheckedAsItsOwn(t *testing.T) {
 		t.Fatal("connected to a socket root made in the session user's folder")
 	}
 }
+
+// writeRecord writes a as a record of the session user's in its folder.
+func (r *sessionUserRig) writeRecord(t *testing.T, a session.Active) {
+	t.Helper()
+	b, err := json.Marshal(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(r.dir, "active-"+a.ID+".json")
+	if err := os.WriteFile(p, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(p, int(r.acct.uid), int(r.acct.gid)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A record's shell is kept only if it is the session user's and inside its
+// session; one naming root's own process is dropped, so no process of
+// root's is ever taken for inside the user's session (session.Enclosing).
+func TestASessionUsersRecordNeverClaimsRootsProcessAsItsShell(t *testing.T) {
+	r := newSessionUserRig(t)
+	pid := r.host.Process.Pid
+	r.writeRecord(t, session.Active{ID: "EVILSHEL", PID: pid, StartedAt: time.Now(), ShellPID: os.Getpid(), ShellIdent: session.ProcessIdentity(os.Getpid())})
+	got := sessionUserActiveOf(r.acct)
+	if len(got) != 1 || got[0].ShellPID != 0 || got[0].ShellIdent != "" {
+		t.Fatalf("a shell naming root's process: %+v, want it dropped", got)
+	}
+	if err := os.Remove(filepath.Join(r.dir, "active-EVILSHEL.json")); err != nil {
+		t.Fatal(err)
+	}
+	r.writeRecord(t, session.Active{ID: "OWNSHELL", PID: pid, StartedAt: time.Now(), ShellPID: pid})
+	if got := sessionUserActiveOf(r.acct); len(got) != 1 || got[0].ShellPID != pid {
+		t.Fatalf("a shell inside its session: %+v, want it kept", got)
+	}
+}
+
+// However many records the session user puts there, a listing reads a capped
+// number of them, and a session host is one row: the newest record naming it.
+func TestASessionUsersRecordFloodIsOneRowAndCapped(t *testing.T) {
+	r := newSessionUserRig(t)
+	pid := r.host.Process.Pid
+	start := time.Now()
+	for i := range 500 {
+		r.writeRecord(t, session.Active{ID: fmt.Sprintf("FLOD%04d", i), PID: pid, StartedAt: start.Add(time.Duration(i) * time.Millisecond)})
+	}
+	got := sessionUserActiveOf(r.acct)
+	if len(got) != 1 {
+		t.Fatalf("%d rows for one session host, want 1", len(got))
+	}
+	wasMax, wasHook := sessionUserRecordsMax, sessionUserRecordRead
+	t.Cleanup(func() { sessionUserRecordsMax, sessionUserRecordRead = wasMax, wasHook })
+	sessionUserRecordsMax = 40
+	n := 0
+	sessionUserRecordRead = func(string) { n++ }
+	sessionUserActiveOf(r.acct)
+	if n != 40 {
+		t.Fatalf("%d records read with a cap of 40", n)
+	}
+}
+
+// The socket must be served by the very session host checked, as that user
+// (SO_PEERCRED): another listener at its name, even one of that user's
+// folder and owned by it, is refused.
+func TestASessionUsersSocketMustBeServedByTheHostChecked(t *testing.T) {
+	r := newSessionUserRig(t)
+	pid := r.host.Process.Pid
+	sock := filepath.Join(r.dir, fmt.Sprintf("agent-%d.sock", pid))
+	if err := os.Remove(sock); err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if err := os.Chown(sock, int(r.acct.uid), int(r.acct.gid)); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			io.WriteString(c, "ok pong\n")
+			c.Close()
+		}
+	}()
+	if c, _, err := sessionUserDialOf(r.acct, pid, time.Second); err == nil {
+		c.Close()
+		t.Fatal("connected to a listener that is not the session host checked")
+	}
+}
