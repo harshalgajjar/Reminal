@@ -5,13 +5,16 @@ package client
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"reminal/internal/pty"
 )
@@ -46,10 +49,10 @@ type SpawnedSession struct {
 // binary and blocks until the child writes its credentials back over
 // the inherited fd 3, or until spawnHandshakeTimeout fires.
 //
-// cwd, when set, is the directory the new shell starts in (absolute,
-// must exist). Empty keeps the previous default: inherit this process's
-// directory, or the user's home when we ourselves are at "/" (the
-// launchd/systemd host).
+// cwd, when set, is the folder the new shell starts in, checked and resolved
+// by resolveSpawnDir. Empty keeps the previous default: inherit this
+// process's directory, or the session's home when we ourselves are at "/"
+// (the launchd/systemd host).
 //
 // The child is fully decoupled from this process — it gets its own
 // session leader (Setsid) and stdin/stdout/stderr are wired to
@@ -193,41 +196,107 @@ func ParseHandshakeFD(args []string) int {
 	return 0
 }
 
-// resolveSpawnDir picks cmd.Dir for a new headless session. An explicit
-// absolute directory that exists wins; otherwise inherit (or home when the
-// host itself is at "/").
+// resolveSpawnDir picks cmd.Dir for a new headless session.
+//
+// Empty keeps the previous default: inherit this process's directory, or the
+// session's home when the host itself is at "/" (the launchd/systemd host).
+//
+// Otherwise it is a folder the session must be able to start in, checked here
+// so a bad one is said plainly rather than failing the start:
+//   - "~", "~/x" and a bare relative path are taken from the session's home
+//     (spawnHome: its session user's, where the machine runs sessions as one)
+//     — what the dialog's placeholder suggests, and what anyone typing a path
+//     for a machine they are not sitting at means by it;
+//   - no control characters; the text is never given to a shell either way
+//     (it is only ever cmd.Dir);
+//   - links resolved: the session starts in the folder itself, and what was
+//     checked is what it starts in;
+//   - an existing folder, not a file, that the session's user can list and
+//     enter (spawnDirOpenable).
+//
+// Its errors name the folder as it was given and say what is wrong in plain
+// words, for the person who typed it.
 func resolveSpawnDir(cwd string) (string, error) {
 	cwd = strings.TrimSpace(cwd)
 	if cwd == "" {
-		// Start the session in the user's home when we have no meaningful working
-		// directory of our own — i.e. when spawned by the background host, which runs
-		// under launchd/systemd with cwd "/". A shell that opens at "/" isn't what a
-		// real terminal gives you; "~" is. When `reminal new` is run from an actual
-		// directory, that directory is inherited (empty return → cmd.Dir unset).
-		if wd, err := os.Getwd(); err != nil || wd == "/" {
-			if home, err := os.UserHomeDir(); err == nil {
-				return home, nil
-			}
+		// Run from a folder of its own (`reminal new` in a shell): that
+		// folder — never where the session runs as a session user, whose
+		// session must not start in a folder chosen as root.
+		if wd, err := os.Getwd(); err == nil && wd != "/" && !spawnAsSessionUser() {
+			return "", nil
 		}
-		return "", nil
+		return spawnHomeDir(), nil
 	}
-	// "~", "~/x" and a bare relative path are taken from the user's home —
-	// what the dialog's placeholder suggests, and what anyone typing a path
-	// for a machine they are not sitting at means by it.
-	if cwd == "~" || strings.HasPrefix(cwd, "~/") || !filepath.IsAbs(cwd) {
-		home, err := os.UserHomeDir()
+	given := cwd
+	if strings.IndexFunc(cwd, unicode.IsControl) >= 0 {
+		return "", errors.New("a folder name can't contain control characters")
+	}
+	if rest, ok := homeRelative(cwd); ok || !filepath.IsAbs(cwd) {
+		home, err := spawnHome()
 		if err != nil {
-			return "", fmt.Errorf("cwd: %w", err)
+			return "", fmt.Errorf("%s: this machine has no home folder to start it from: %w", given, err)
 		}
-		cwd = filepath.Join(home, strings.TrimPrefix(strings.TrimPrefix(cwd, "~"), "/"))
+		if !ok {
+			rest = cwd
+		}
+		cwd = filepath.Join(home, rest)
 	}
-	cwd = filepath.Clean(cwd)
-	st, err := os.Stat(cwd)
+	dir, err := filepath.EvalSymlinks(filepath.Clean(cwd))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return "", fmt.Errorf("%s: there's no folder there", given)
+	case errors.Is(err, fs.ErrPermission):
+		return "", fmt.Errorf("%s: this machine doesn't have permission to open it", given)
+	case err != nil:
+		return "", fmt.Errorf("%s: %w", given, err)
+	}
+	st, err := os.Stat(dir)
 	if err != nil {
-		return "", fmt.Errorf("cwd: %w", err)
+		return "", fmt.Errorf("%s: %w", given, err)
 	}
 	if !st.IsDir() {
-		return "", fmt.Errorf("cwd is not a directory")
+		return "", fmt.Errorf("%s is a file, not a folder", given)
 	}
-	return cwd, nil
+	if !spawnDirOpenable(dir) {
+		return "", fmt.Errorf("%s: this machine doesn't have permission to open it", given)
+	}
+	return dir, nil
+}
+
+// homeRelative is, of a folder given as "~" or "~/x" (on Windows "~\x" too),
+// its part under the home folder, and whether it was given so.
+func homeRelative(cwd string) (string, bool) {
+	if cwd == "~" {
+		return "", true
+	}
+	if strings.HasPrefix(cwd, "~/") || (filepath.Separator == '\\' && strings.HasPrefix(cwd, `~\`)) {
+		return cwd[2:], true
+	}
+	return "", false
+}
+
+// spawnHomeDir is the folder a session starts in when it is given none and
+// inherits none: its home (spawnHome), checked as any folder is
+// (resolveSpawnDir). That refused: "/" where it runs as a session user — never
+// a folder chosen as root, nor root's own home — else "" (this process's own
+// folder, as before).
+func spawnHomeDir() string {
+	if home, err := spawnHome(); err == nil && home != "" {
+		if dir, err := resolveSpawnDir(home); err == nil {
+			return dir
+		}
+	}
+	if spawnAsSessionUser() {
+		return "/"
+	}
+	return ""
+}
+
+// restoreDir is the folder a restored session starts in: the one it was in,
+// as resolveSpawnDir checks it, else its home as spawnHomeDir gives it.
+func restoreDir(cwd string) string {
+	if dir, err := resolveSpawnDir(cwd); err == nil && dir != "" {
+		return dir
+	}
+	return spawnHomeDir()
 }

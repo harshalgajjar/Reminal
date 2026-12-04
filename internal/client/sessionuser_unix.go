@@ -175,3 +175,70 @@ func withEnv(env []string, set ...string) []string {
 	}
 	return append(out, set...)
 }
+
+// spawnHome is the home a new session's "~" means: its session user's, where
+// the machine runs sessions as one (machineSessionUser), else this process's.
+func spawnHome() (string, error) {
+	acct, ok, err := machineSessionUser()
+	if err != nil {
+		return "", err
+	}
+	if ok && acct.home != "" {
+		return acct.home, nil
+	}
+	return os.UserHomeDir()
+}
+
+// spawnDirOpenable says whether a session started now could list and enter
+// dir (a folder, its links resolved): checked as the user it runs as. Where
+// the machine runs sessions as a session user, that is by each folder's
+// owner, group and mode — dir listable and enterable, each folder above it
+// enterable — as the kernel will judge the start; else by access(2), as this
+// process.
+func spawnDirOpenable(dir string) bool {
+	acct, ok, err := machineSessionUser()
+	if err != nil {
+		return false
+	}
+	if !ok {
+		return syscall.Access(dir, 0o4|0o1) == nil // R_OK|X_OK
+	}
+	want := fs.FileMode(0o5) // the folder itself: read and enter
+	for p := dir; ; p = filepath.Dir(p) {
+		if !acct.may(p, want) {
+			return false
+		}
+		if p == filepath.Dir(p) {
+			return true
+		}
+		want = 0o1 // each folder above it: enter
+	}
+}
+
+// may says whether acct has the rights want (as "other"'s bits: 4 read,
+// 2 write, 1 enter) on p, by its owner, group and mode.
+func (acct sessionAccount) may(p string, want fs.FileMode) bool {
+	fi, err := os.Stat(p)
+	if err != nil {
+		return false
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return false
+	}
+	perm := fi.Mode().Perm()
+	switch {
+	case st.Uid == acct.uid:
+		return perm>>6&want == want
+	case st.Gid == acct.gid || slices.Contains(acct.groups, st.Gid):
+		return perm>>3&want == want
+	}
+	return perm&want == want
+}
+
+// spawnAsSessionUser says whether a session started now runs as the machine's
+// session user (machineSessionUser).
+func spawnAsSessionUser() bool {
+	_, ok, _ := machineSessionUser()
+	return ok
+}
