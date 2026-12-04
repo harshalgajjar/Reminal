@@ -670,7 +670,7 @@ func harnessLoginRowIn(l loginLines, i int, rs []loginRow) bool {
 			continue
 		}
 		if r.para != "" {
-			if ok && (r.marks == "" && !strings.ContainsAny(lead, screenMarks.prompt) || r.marks != "" && strings.ContainsAny(lead, r.marks)) && strings.HasPrefix(core, r.para) && l.paragraphIs(i, core, r.re) {
+			if ok && (r.marks == "" && !strings.ContainsAny(lead, l.marks.prompt) || r.marks != "" && strings.ContainsAny(lead, r.marks)) && strings.HasPrefix(core, r.para) && l.paragraphIs(i, core, r.re) {
 				return true
 			}
 			continue
@@ -753,7 +753,7 @@ func harnessKeyRefusedRowIn(tail, prog string) (drawn, flat string) {
 	if rs == nil {
 		return "", ""
 	}
-	l := harnessFlatRows(tail)
+	l := harnessFlatRows(tail, prog)
 	for i := range l.rows {
 		if l.noticeAt(i, rs) {
 			return l.drawn[i], l.rows[i]
@@ -771,7 +771,7 @@ func harnessKeyRefusedRowIn(tail, prog string) (drawn, flat string) {
 // read OpenCode's refusal as Codex's half the time). Which of them it was
 // is the program's in front, asked by name (harnessKeyRefusedBy).
 func harnessKeyRefusedIn(tail string) string {
-	l := harnessFlatRows(tail)
+	l := harnessFlatRows(tail, "")
 	for i := range l.rows {
 		for _, prog := range harnessKeyRefusalOrder {
 			if l.noticeAt(i, harnessKeyRefusals[prog]) {
@@ -951,7 +951,7 @@ func harnessProblemRowIn(tail, prog string) (drawn, flat, rule string) {
 		// CLI's sign-in screen and notice count, as before.
 		prog = ""
 	}
-	l := harnessFlatRows(tail)
+	l := harnessFlatRows(tail, prog)
 	for i, f := range l.rows {
 		if f == "" {
 			continue

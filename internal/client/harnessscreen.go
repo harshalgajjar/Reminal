@@ -40,9 +40,12 @@ import (
 // row led by a notice mark (signInAt). A sign-in screen's rows carry no such
 // mark (a menu's cursor, or nothing), so a screen still drawn is current.
 //
-// The rules read the marks of every CLI together (screenMarks), not only the
-// one in front: that one is not always known (a shell after the CLI exited,
-// an agent run from a path the probe does not know).
+// The rules read the marks of the CLI in front when it is known and in
+// harnessCLIMarks (marksFor): one CLI's mark can be another's for something
+// else (Qwen Code's info rows lead with "●", Claude Code's reply). When the
+// CLI is not known (a shell after it exited, an agent run from a path the
+// probe does not know), or has no marks of its own in the table, every CLI's
+// marks are read together (screenMarks).
 //
 // Adding a CLI: its marks go in harnessCLIMarks; its sign-in screens and
 // login notices in harnessLoginScreens, its refused key in harnessKeyRefusals
@@ -59,6 +62,7 @@ type cliMarks struct {
 	reply  string // the first row of the model's answer
 	sub    string // a row under another: tool output, a local command's
 	notice string // a notice's row: an error, a sign-in lapsed
+	status string // its own status rows: a turn's spinner, its time
 }
 
 // harnessCLIMarks are each CLI's marks, as drawn (from its source or a
@@ -67,14 +71,30 @@ type cliMarks struct {
 // (loginMarked, noticeMarksOf).
 var harnessCLIMarks = map[string]cliMarks{
 	// Claude Code draws its dot as "⏺" or "●", by the terminal's font.
-	"claude": {prompt: "❯", reply: "⏺●", sub: "⎿", notice: "●⏺⎿"},
-	// Codex leads its own info rows (new_info_event) with its reply's "•".
-	"codex":  {prompt: "›", reply: "•", notice: "■"},
+	"claude": {prompt: "❯", reply: "⏺●", sub: "⎿", notice: "●⏺⎿", status: "✻"},
+	// Codex leads its own info rows (new_info_event) with its reply's "•",
+	// and a command's output under it with "└".
+	"codex":  {prompt: "›", reply: "•", sub: "└", notice: "■"},
 	"gemini": {prompt: ">", reply: "✦", notice: "✕"},
-	// Qwen Code leads its info rows with "●" (Claude Code's reply mark), and
-	// its answers now with "◆", not yet read as a reply: a notice it drew
-	// stays current after one.
-	"qwen": {prompt: ">", notice: "✕"},
+	// Qwen Code leads its answers with "◆" and its info rows with "●"
+	// (Claude Code's reply mark), each with a text-presentation selector
+	// after it (testdata/voice-screens/qwen-idle.txt).
+	"qwen": {prompt: ">", reply: "◆", notice: "✕"},
+}
+
+// markSet is the marks a screen is read by: one CLI's, or every CLI's.
+type markSet struct {
+	prompt, reply, sub, notice, status string
+	answer                             string // what opens an agent's text: reply and sub
+}
+
+// marksFor is the marks prog's screen is read by: its own, when it has them
+// in harnessCLIMarks; every CLI's (screenMarks) when it is not known.
+func marksFor(prog string) markSet {
+	if m, ok := harnessCLIMarks[prog]; ok {
+		return markSet{prompt: m.prompt, reply: m.reply, sub: m.sub, notice: m.notice, status: m.status, answer: m.reply + m.sub}
+	}
+	return screenMarks
 }
 
 // noticeMarksOf is prog's notice marks; a CLI with none in harnessCLIMarks
@@ -87,13 +107,16 @@ func noticeMarksOf(prog string) string {
 	return m
 }
 
-// screenMarks are every CLI's marks together: what the rules read.
-var screenMarks = func() (all struct{ prompt, reply, answer, notice string }) {
+// screenMarks are every CLI's marks together: what a screen is read by when
+// its CLI is not known.
+var screenMarks = func() (all markSet) {
 	for _, m := range harnessCLIMarks {
 		all.prompt = addMarks(all.prompt, m.prompt)
 		all.reply = addMarks(all.reply, m.reply)
 		all.answer = addMarks(all.answer, m.reply+m.sub)
 		all.notice = addMarks(all.notice, m.notice)
+		all.status = addMarks(all.status, m.status)
+		all.sub = addMarks(all.sub, m.sub)
 	}
 	return all
 }()
@@ -135,10 +158,14 @@ type loginLines struct {
 	// bottomFrom is where the bottom starts: rows before it are the
 	// conversation.
 	bottomFrom int
+	// marks are what the rows are told apart by (marksFor).
+	marks markSet
 }
 
-func harnessFlatRows(tail string) loginLines {
-	var l loginLines
+// harnessFlatRows is tail's rows, read by prog's marks ("" when the CLI is
+// not known).
+func harnessFlatRows(tail, prog string) loginLines {
+	l := loginLines{marks: marksFor(prog)}
 	for _, row := range strings.Split(tail, "\n") {
 		l.drawn = append(l.drawn, row)
 		l.rows = append(l.rows, strings.ToLower(strings.Join(strings.Fields(row), "")))
@@ -200,11 +227,11 @@ func (l loginLines) turnAfter(i int) bool {
 		if !ok || lead == "" {
 			continue
 		}
-		if strings.ContainsAny(lead, screenMarks.prompt) {
+		if strings.ContainsAny(lead, l.marks.prompt) {
 			asked = asked || !strings.ContainsAny(lead, personCommandLeads)
 			continue
 		}
-		if asked && strings.ContainsAny(lead, screenMarks.reply) {
+		if asked && strings.ContainsAny(lead, l.marks.reply) {
 			return true
 		}
 	}
@@ -221,7 +248,7 @@ func (l loginLines) noticeAt(i int, rs []loginRow) bool {
 // notices, and still current: a row led by a notice mark is a notice, read
 // through noticeCurrent; any other is a screen's, drawn now.
 func (l loginLines) signInAt(i int, rs []loginRow) bool {
-	if lead, _, ok := l.core(i); ok && strings.ContainsAny(lead, screenMarks.notice) && !l.noticeCurrent(i) {
+	if lead, _, ok := l.core(i); ok && strings.ContainsAny(lead, l.marks.notice) && !l.noticeCurrent(i) {
 		return false
 	}
 	return harnessLoginRowIn(l, i, rs)
@@ -240,13 +267,27 @@ func (l loginLines) inAnswer(i int) bool {
 		if !ok {
 			return false
 		}
-		marks := screenMarks.answer + screenMarks.prompt
+		marks := l.marks.answer + l.marks.prompt
 		if j == i {
-			marks = screenMarks.prompt
+			marks = l.marks.prompt
 		}
 		if strings.ContainsAny(lead, marks) {
 			return true
 		}
 	}
 	return false
+}
+
+// charClass is marks as the inside of a regular expression's "[…]": each
+// one a glyph of its own, never a range or the class's end ("-", "]", "^"
+// and "\" escaped).
+func charClass(marks string) string {
+	var b strings.Builder
+	for _, r := range marks {
+		if strings.ContainsRune(`\]^-`, r) {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }

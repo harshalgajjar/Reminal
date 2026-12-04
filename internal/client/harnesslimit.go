@@ -547,10 +547,9 @@ var harnessLimitNotices = map[string][]limitNotice{
 	)...),
 }
 
-// limitPromptGlyphs are what an input prompt, or a person's message echoed
-// in the conversation, starts with: a row that starts with one is a person's
-// text, never the harness's notice.
-const limitPromptGlyphs = ">›❯"
+// The limit reader reads every CLI's marks together (screenMarks,
+// harnessscreen.go): a person's text (prompt) and a CLI's status row
+// (status).
 
 // limitQuoteGlyphs open a quote: a row that starts with one quotes a notice
 // (an agent's answer, a test's string), never is one.
@@ -560,9 +559,9 @@ const limitQuoteGlyphs = "\"'`“”‘’«"
 // cell: an agent's own text, never a notice (review).
 const limitProseGlyphs = "-*#|•"
 
-// limitAnswerGlyphs open what answers a message: Claude Code's reply ("●")
-// and its tool's or notice's output ("⎿"). Only they end an echo.
-const limitAnswerGlyphs = "●⎿"
+// limitEchoAnswerMarks open what answers a message: Claude Code's reply and
+// its tool's or notice's output. Only they end an echo.
+var limitEchoAnswerMarks = harnessCLIMarks["claude"].reply + harnessCLIMarks["claude"].sub
 
 // limitWrapRows is how many rows under a notice's first it may wrap onto:
 // Codex's longest, its links and its time, on a phone's narrow screen.
@@ -602,7 +601,7 @@ func harnessLimitNoticesIn(tail, prog string, now time.Time) (int, time.Time, bo
 		if lead < 0 {
 			continue
 		}
-		if strings.ContainsAny(flat[:lead], limitPromptGlyphs) {
+		if strings.ContainsAny(flat[:lead], screenMarks.prompt) {
 			// A person's text, at the prompt or echoed. An echo is a message
 			// the agent was sent; its input box (the rule right under it, or
 			// nothing: the cursor's row) is not one.
@@ -759,7 +758,7 @@ func limitLastAboveBox(rows []string) bool {
 		case attnIsRule(r):
 			for _, b := range rows[i+1:] {
 				if b := strings.TrimSpace(b); b != "" {
-					return strings.ContainsAny(firstRune(b), limitPromptGlyphs)
+					return strings.ContainsAny(firstRune(b), screenMarks.prompt)
 				}
 			}
 			return false
@@ -786,7 +785,7 @@ func firstRune(s string) string {
 // that starts with a command ("/usage shows how much is left") is not one
 // (review).
 func limitUnderNotice(t string) bool {
-	return strings.HasPrefix(t, "✻") || limitHintRe.MatchString(strings.ToLower(strings.Join(strings.Fields(t), "")))
+	return strings.ContainsAny(firstRune(t), screenMarks.status) || limitHintRe.MatchString(strings.ToLower(strings.Join(strings.Fields(t), "")))
 }
 
 // limitHintRe is a notice's hint on a row of its own, flattened: the
@@ -804,7 +803,7 @@ func limitAnswerEnds(rows []string) bool {
 	for _, r := range rows {
 		t := strings.TrimSpace(r)
 		switch {
-		case strings.ContainsAny(firstRune(r), limitPromptGlyphs):
+		case strings.ContainsAny(firstRune(r), screenMarks.prompt):
 			return true
 		case limitUnderNotice(t), !strings.ContainsFunc(t, func(c rune) bool { return unicode.IsLetter(c) || unicode.IsDigit(c) }):
 			continue
@@ -830,7 +829,7 @@ func limitEchoRow(below []string) bool {
 		if attnIsRule(r) {
 			return false
 		}
-		if strings.ContainsAny(firstRune(t), limitAnswerGlyphs) {
+		if strings.ContainsAny(firstRune(t), limitEchoAnswerMarks) {
 			return true
 		}
 		// The message's own rows: its words, a list's "- ", a code line's

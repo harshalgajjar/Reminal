@@ -121,10 +121,10 @@ func (l loginLines) exitNoticeAt(i int, rs []loginRow) bool {
 	}
 	for j := i - 1; j >= 0; j-- {
 		lead, ok := l.lead(j)
-		if !ok || strings.ContainsAny(lead, screenMarks.prompt) {
+		if !ok || strings.ContainsAny(lead, l.marks.prompt) {
 			break
 		}
-		if strings.ContainsAny(lead, screenMarks.answer) {
+		if strings.ContainsAny(lead, l.marks.answer) {
 			return false
 		}
 	}
