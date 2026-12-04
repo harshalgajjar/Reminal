@@ -75,16 +75,27 @@ func TestHarnessLoggedOutIsSeenAndProseIsNot(t *testing.T) {
 	}
 }
 
-// Seen twice in a row it counts; it must be gone for a while to clear.
+// The same notice row, held across the window (harnessDownFor), counts; it
+// must be gone for a while to clear. A glimpse that does not last does not.
 func TestHarnessHealthDebounces(t *testing.T) {
+	restore := harnessNow
+	defer func() { harnessNow = restore }()
+	t0 := time.Unix(1_800_000_000, 0)
+	harnessNow = func() time.Time { return t0 }
 	a := &Agent{}
 	a.noteHarnessHealth(loggedOutScreen, "claude", false)
 	if a.harnessDown() {
 		t.Fatal("down after one glimpse")
 	}
+	harnessNow = func() time.Time { return t0.Add(harnessDownFor - time.Second) }
+	a.noteHarnessHealth(loggedOutScreen, "claude", false)
+	if a.harnessDown() {
+		t.Fatal("down before the window was up")
+	}
+	harnessNow = func() time.Time { return t0.Add(harnessDownFor + time.Second) }
 	a.noteHarnessHealth(loggedOutScreen, "claude", false)
 	if !a.harnessDown() {
-		t.Fatal("not down after two")
+		t.Fatal("not down after the same row held the window")
 	}
 	for i := 0; i < harnessUpAfter-1; i++ {
 		a.noteHarnessHealth(proseScreen, "claude", false)
@@ -105,8 +116,13 @@ func TestHarnessLoggedOutThroughTheEmulator(t *testing.T) {
 	e := vt.NewEmulator(100, 10)
 	_, _ = e.Write([]byte("\x1b[38;5;174m\u25cf\x1b[39m \x1b[1mLogin\x1b[1Cexpired\x1b[0m\x1b[1C\u00b7\x1b[1CPlease\x1b[1Crun\x1b[1C/login\r\n\r\n"))
 	_, _ = e.Write([]byte("\x1b[2m\u23f5\u23f5 auto mode on\x1b[0m\x1b[30C\x1b[31mNot\x1b[1Clogged\x1b[1Cin\x1b[1C\u00b7\x1b[1CRun\x1b[1C/login\x1b[0m"))
+	restore := harnessNow
+	defer func() { harnessNow = restore }()
+	t0 := time.Unix(1_800_000_000, 0)
+	harnessNow = func() time.Time { return t0 }
 	a := &Agent{}
 	a.noteHarnessHealth(e.Render(), "claude", false)
+	harnessNow = func() time.Time { return t0.Add(harnessDownFor + time.Second) }
 	a.noteHarnessHealth(e.Render(), "claude", false)
 	if !a.harnessDown() {
 		t.Fatalf("not seen through the emulator; render was %q", e.Render())
@@ -488,8 +504,7 @@ func TestASessionSeenAtWorkIsNotLoggedOut(t *testing.T) {
 		}
 	}
 	a := &Agent{}
-	a.noteHarnessHealth(loggedOutScreen, "claude", false)
-	a.noteHarnessHealth(loggedOutScreen, "claude", false)
+	goesDown(a, loggedOutScreen, "claude")
 	if !a.harnessDown() {
 		t.Fatal("not down")
 	}
@@ -507,9 +522,7 @@ func TestClaudeSignInSpinnerKeepsItLoggedOut(t *testing.T) {
 	menu := " Select login method:\n ❯ 1. Claude account with subscription · Pro,\n      Max, Team, or Enterprise\n   2. Anthropic Console account · API usage\n      billing"
 	spinner := "Welcome to Claude Code v2.1.296\n\n ✳ Opening browser to sign in…"
 	a := &Agent{}
-	for i := 0; i < harnessDownAfter; i++ {
-		a.noteHarnessHealth(menu, "claude", false)
-	}
+	goesDown(a, menu, "claude")
 	if !a.harnessDown() {
 		t.Fatal("the login menu was not read as logged out")
 	}
@@ -554,9 +567,16 @@ func TestPiTurningAMessageAwayLateIsTurnedAway(t *testing.T) {
 		go func() {
 			defer close(said)
 			time.Sleep(3 * time.Second)
-			for i := 0; i < harnessDownAfter; i++ {
-				a.noteHarnessHealth(" Error: No API key found for the selected model.\n/work\n0.0%/0 (auto)   unknown", tc.prog, false)
-			}
+			// The window is in the health clock, not wall time: read the same
+			// row twice across it, so it goes down here while harnessTurnedAway
+			// is still watching in real time.
+			screen := " Error: No API key found for the selected model.\n/work\n0.0%/0 (auto)   unknown"
+			save := harnessNow
+			t0 := save()
+			a.noteHarnessHealth(screen, tc.prog, false)
+			harnessNow = func() time.Time { return t0.Add(harnessDownFor + time.Second) }
+			a.noteHarnessHealth(screen, tc.prog, false)
+			harnessNow = save
 		}()
 		if got := a.harnessTurnedAway(); got != tc.want {
 			t.Errorf("%s, working, then turned away after 3 s: %v, want %v", tc.prog, got, tc.want)
@@ -601,7 +621,11 @@ func TestACursorKeyItWasGivenAndRefusedIsSaidAsSo(t *testing.T) {
 		if exited := c.prog == "bash"; a.harnessDown() != exited {
 			t.Errorf("%s: down after one read %v, want %v", c.name, a.harnessDown(), exited)
 		}
+		// Read again past the window: in front (not exited), it goes down now.
+		save, t1 := harnessNow, harnessNow().Add(harnessDownFor+time.Second)
+		harnessNow = func() time.Time { return t1 }
 		a.noteHarnessHealth(c.screen, c.prog, false)
+		harnessNow = save
 		if !a.harnessDown() || a.harnessKeyRefused() != "cursor-agent" {
 			t.Errorf("%s: down %v, refused %q; want down, by cursor-agent", c.name, a.harnessDown(), a.harnessKeyRefused())
 		}
@@ -616,8 +640,7 @@ func TestACursorKeyItWasGivenAndRefusedIsSaidAsSo(t *testing.T) {
 	// No login at all: logged out, but no key was refused.
 	a := &Agent{}
 	noLogin := "  Press any key to log in..."
-	a.noteHarnessHealth(noLogin, "cursor-agent", false)
-	a.noteHarnessHealth(noLogin, "cursor-agent", false)
+	goesDown(a, noLogin, "cursor-agent")
 	if !a.harnessDown() || a.harnessKeyRefused() != "" {
 		t.Errorf("no login: down %v, refused %q; want down, none refused", a.harnessDown(), a.harnessKeyRefused())
 	}
@@ -661,8 +684,7 @@ func TestAnOpenCodeKeyItWasGivenAndRefusedIsSaidAsSo(t *testing.T) {
 	}
 	a := &Agent{}
 	a.noteForeground("opencode", 0)
-	a.noteHarnessHealth(refused, "opencode", false)
-	a.noteHarnessHealth(refused, "opencode", false)
+	goesDown(a, refused, "opencode")
 	if !a.harnessDown() || a.harnessKeyRefused() != "opencode" {
 		t.Fatalf("down %v, refused %q; want down, by opencode", a.harnessDown(), a.harnessKeyRefused())
 	}
@@ -764,9 +786,7 @@ func TestPiRefusedLoginIsLoggedOutOnlyAsPisOwn(t *testing.T) {
 	} {
 		a := &Agent{}
 		a.noteForeground("pi", 0)
-		for i := 0; i < harnessDownAfter; i++ {
-			a.noteHarnessHealth(s, "pi", false)
-		}
+		goesDown(a, s, "pi")
 		if !a.harnessDown() || a.harnessKeyRefused() != "pi" {
 			t.Errorf("pi refused by %s: down %v, refused %q; want down, by pi", name, a.harnessDown(), a.harnessKeyRefused())
 		}
@@ -797,8 +817,7 @@ func TestClaudeRefusingItsLoginIsSaidAsRefused(t *testing.T) {
 	a := &Agent{}
 	a.noteForeground("claude", 0)
 	screen := "❯ hello\n" + row + "\n❯  "
-	a.noteHarnessHealth(screen, "claude", false)
-	a.noteHarnessHealth(screen, "claude", false)
+	goesDown(a, screen, "claude")
 	if !a.harnessDown() || a.harnessKeyRefused() != "claude" {
 		t.Errorf("in front: down %v, refused %q; want down, by claude", a.harnessDown(), a.harnessKeyRefused())
 	}
@@ -806,8 +825,7 @@ func TestClaudeRefusingItsLoginIsSaidAsRefused(t *testing.T) {
 	b := &Agent{}
 	b.noteForeground("claude", 0)
 	expired := "❯ hello\n● Login expired · Please run /login\n❯  "
-	b.noteHarnessHealth(expired, "claude", false)
-	b.noteHarnessHealth(expired, "claude", false)
+	goesDown(b, expired, "claude")
 	if !b.harnessDown() || b.harnessKeyRefused() != "" {
 		t.Errorf("no login: down %v, refused %q; want down, none refused", b.harnessDown(), b.harnessKeyRefused())
 	}
@@ -849,8 +867,7 @@ func TestClaudeRefusingAProviderCredentialIsSaidAsRefused(t *testing.T) {
 		}
 		a := &Agent{}
 		a.noteForeground("claude", 0)
-		a.noteHarnessHealth(screen, "claude", false)
-		a.noteHarnessHealth(screen, "claude", false)
+		goesDown(a, screen, "claude")
 		if !a.harnessDown() || a.harnessKeyRefused() != "claude" {
 			t.Errorf("in front: down %v, refused %q; want down, by claude: %q", a.harnessDown(), a.harnessKeyRefused(), row)
 		}
@@ -893,9 +910,7 @@ func TestACodexKeyRefusedIsCodexsOnlyAsItsOwn(t *testing.T) {
 		for _, p := range c.before {
 			a.noteForeground(p, 0)
 		}
-		for i := 0; i < harnessDownAfter; i++ {
-			a.noteHarnessHealth(c.screen, c.prog, false)
-		}
+		goesDown(a, c.screen, c.prog)
 		if !a.harnessDown() || a.harnessKeyRefused() != "codex" {
 			t.Errorf("%s: down %v, refused %q; want down, by codex", c.name, a.harnessDown(), a.harnessKeyRefused())
 		}
@@ -927,10 +942,68 @@ func TestACodexKeyRefusedIsCodexsOnlyAsItsOwn(t *testing.T) {
 	o := &Agent{}
 	o.noteForeground("opencode", 0)
 	oc := "  ┃  Incorrect API key provided: sk-STAND****eady.\n   /work   tab agents  ctrl+p commands"
-	for i := 0; i < harnessDownAfter; i++ {
-		o.noteHarnessHealth(oc, "opencode", false)
-	}
+	goesDown(o, oc, "opencode")
 	if !o.harnessDown() || o.harnessKeyRefused() != "opencode" {
 		t.Errorf("OpenCode in front: down %v, refused %q; want down, by opencode", o.harnessDown(), o.harnessKeyRefused())
+	}
+}
+
+// goesDown reads screen the way the attention loop does for a logged-out
+// screen that holds: once, then once more past the row's window
+// (harnessDownFor) — so an agent still in front goes down, and one that
+// exited (down at once) stays down. It saves and restores harnessNow.
+func goesDown(a *Agent, screen, prog string) {
+	save := harnessNow
+	defer func() { harnessNow = save }()
+	t0 := save()
+	harnessNow = func() time.Time { return t0 }
+	a.noteHarnessHealth(screen, prog, false)
+	harnessNow = func() time.Time { return t0.Add(harnessDownFor + time.Second) }
+	a.noteHarnessHealth(screen, prog, false)
+}
+
+// A logout notice must hold across its window (harnessDownFor) to count: a
+// redraw's torn frame, shown only briefly, does not flip a working session, while
+// a real notice — static, or with the notice row steady under a moving spinner
+// — still goes down. (A working session was read as logged out by a
+// frame during Claude Code's self-update, under the old two-read rule.)
+func TestABriefLogoutFrameDoesNotFlipButAHeldOneDoes(t *testing.T) {
+	restore := harnessNow
+	defer func() { harnessNow = restore }()
+	t0 := time.Unix(1_800_000_000, 0)
+	notice := "❯ hello\n● Login expired · Please run /login\n────\n❯ \n────\n  ⏵⏵ bypass permissions on          ✔ Update installed · Restart to update"
+
+	// Shown for under its window, then stopped: not down (the I4 case — a
+	// self-update's redraw flipped a working session in ~600 ms before).
+	a := &Agent{}
+	for i := 0; i < 4; i++ {
+		harnessNow = func() time.Time { return t0.Add(time.Duration(i) * attnInterval) }
+		a.noteHarnessHealth(notice, "claude", false)
+	}
+	if a.harnessDown() {
+		t.Error("a logout notice shown only briefly (a redraw frame) was read as logged out")
+	}
+
+	// Static, held across the window: down.
+	b := &Agent{}
+	harnessNow = func() time.Time { return t0 }
+	b.noteHarnessHealth(notice, "claude", false)
+	harnessNow = func() time.Time { return t0.Add(harnessDownFor + time.Second) }
+	b.noteHarnessHealth(notice, "claude", false)
+	if !b.harnessDown() {
+		t.Error("a static logout notice held across its window was not read as logged out")
+	}
+
+	// Under a moving spinner: the notice row steady while the spinner changes —
+	// still down within the window.
+	c := &Agent{}
+	spin := []rune{'✶', '✻', '✽', '✢'}
+	for i := 0; i < 20; i++ {
+		harnessNow = func() time.Time { return t0.Add(time.Duration(i) * attnInterval) }
+		screen := "● Login expired · Please run /login\n" + string(spin[i%4]) + " Pollinating…\n────\n❯ \n────\n  ⏵⏵ bypass permissions on"
+		c.noteHarnessHealth(screen, "claude", false)
+	}
+	if !c.harnessDown() {
+		t.Error("a logout notice under a moving spinner was not read as logged out")
 	}
 }

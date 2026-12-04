@@ -4,6 +4,7 @@
 package client
 
 import (
+	"log"
 	"regexp"
 	"sort"
 	"strings"
@@ -740,17 +741,24 @@ func (l loginLines) followedBy(i int, then *regexp.Regexp) bool {
 // harnessKeyRefusedBy reports whether the bottom of a screen has prog saying
 // it refused its key (harnessKeyRefusals), still current.
 func harnessKeyRefusedBy(tail, prog string) bool {
+	return harnessKeyRefusedRowIn(tail, prog) != ""
+}
+
+// harnessKeyRefusedRowIn is harnessKeyRefusedBy, with the row that matched
+// (for the window that holds a logout and for the log when it flips); "" when
+// none.
+func harnessKeyRefusedRowIn(tail, prog string) string {
 	rs := harnessKeyRefusals[prog]
 	if rs == nil {
-		return false
+		return ""
 	}
 	l := harnessFlatRows(tail)
 	for i := range l.rows {
 		if l.noticeAt(i, rs) {
-			return true
+			return l.rows[i]
 		}
 	}
-	return false
+	return ""
 }
 
 // harnessKeyRefusedIn reports which CLI ("" if none) the bottom of a screen
@@ -854,8 +862,15 @@ func harnessRowsFor(prog string) int {
 }
 
 const (
-	harnessDownAfter = 2  // reads the notice must be seen in to count
-	harnessUpAfter   = 10 // reads it must be gone from to clear…
+	harnessDownAfter = 2 // reads a limit notice must be seen in to count
+	// harnessDownFor is how long the same login or key-refusal row must hold,
+	// across the redraws of a moving status line, before the agent is called
+	// logged out. A real logout is only seconds slower; a torn frame from a
+	// redraw — a self-update installing, output flushing — is gone within it
+	// and never counts. (Two 300 ms reads once let a self-update's redraw
+	// read a working session as logged out.)
+	harnessDownFor = 4 * time.Second
+	harnessUpAfter = 10 // reads it must be gone from to clear…
 	// …or this long, whichever comes first: the screen is read when it may
 	// have changed, so an agent that comes up from its sign-in and then sits
 	// still at its prompt gives a few reads, not ten — and was left "logged
@@ -868,12 +883,16 @@ var harnessNow = time.Now
 
 // harnessHealth is the debounced state; guarded by Agent.metaMu.
 type harnessHealth struct {
-	down       bool
-	seen, gone int
-	since      time.Time
-	// When the notice was first seen in this run of reads, and when it was
-	// first gone: what the next read is timed by (harnessReadAt).
-	seenAt, goneAt time.Time
+	down  bool
+	gone  int
+	since time.Time
+	// badRow is the login or key-refusal row last read, badRule the rule that
+	// took it, and badAt when that row was first read in this run: the agent
+	// goes down only once the same row has held for harnessDownFor. goneAt is
+	// when the screen first read clean. The next read is timed off these
+	// (harnessReadAt).
+	badRow, badRule string
+	badAt, goneAt   time.Time
 	// refused is the CLI whose words, while down, say it refused the key it
 	// was given (harnessKeyRefusedIn), "" when down for want of a login.
 	refused string
@@ -915,6 +934,14 @@ func harnessTail(render string, n int) string {
 // it ("" when it is not known): only its own sign-in screen, and Claude
 // Code's notice only from Claude Code, are its own.
 func harnessProblemIn(tail, prog string) bool {
+	row, _ := harnessProblemRowIn(tail, prog)
+	return row != ""
+}
+
+// harnessProblemRowIn is harnessProblemIn, with the row that matched and the
+// rule that took it: for the window that holds a logout across a redraw, and
+// for the log line when it flips. row is "" when there is no problem.
+func harnessProblemRowIn(tail, prog string) (row, rule string) {
 	if !isAgentProgram(prog) {
 		// Not one the probe names as an agent ("node", "python3": an agent
 		// run from a path it does not know, or a shell): not known, so every
@@ -928,23 +955,23 @@ func harnessProblemIn(tail, prog string) bool {
 		}
 		bottom := i >= l.bottomFrom
 		if harnessLoginScreenIn(l, i, prog) {
-			return true
+			return flat, "sign-in screen"
 		}
 		// Claude Code's notice on a row of its own, while current (on its
 		// status line, or not yet worked past).
 		if (prog == "" || prog == "claude") && harnessNoticeRow(flat, bottom) && l.noticeCurrent(i) {
-			return true
+			return flat, "login notice"
 		}
 		if l.signInAt(i, harnessLoginLines) {
-			return true // the CLI's own status, not the conversation
+			return flat, "sign-in status" // the CLI's own status, not the conversation
 		}
 		// No agent in front: one that exited on a sign-in left its last
 		// words above the shell's prompt.
 		if prog == "" && l.exitNoticeAt(i, claudeExitNotices) {
-			return true
+			return flat, "exit notice"
 		}
 	}
-	return false
+	return "", ""
 }
 
 // harnessNoticeRow reports whether a row is Claude Code saying it is logged
@@ -1002,7 +1029,7 @@ func (a *Agent) noteHarnessHealth(render, prog string, atWork bool) {
 	a.metaMu.Lock()
 	prev := a.attnPrevFG
 	a.metaMu.Unlock()
-	refused := ""
+	row, rule, refused := "", "", ""
 	if !atWork {
 		// A refused key is the CLI's own words only when that CLI is here,
 		// or exited just now and left them above the shell's prompt.
@@ -1010,37 +1037,49 @@ func (a *Agent) noteHarnessHealth(render, prog string, atWork bool) {
 		// (OpenCode and Codex both pass on OpenAI's "Incorrect API key
 		// provided"), and the words are the one in front's.
 		for _, p := range []string{prog, prev} {
-			if p != "" && harnessKeyRefusedBy(tail, p) {
-				refused = p
+			if p == "" {
+				continue
+			}
+			if r := harnessKeyRefusedRowIn(tail, p); r != "" {
+				row, rule, refused = r, "key refused ("+p+")", p
 				break
 			}
 		}
+		if row == "" {
+			row, rule = harnessProblemRowIn(tail, prog)
+		}
 	}
-	bad := !atWork && (refused != "" || harnessProblemIn(tail, prog))
+	bad := row != ""
 	now := harnessNow()
 	a.metaMu.Lock()
 	h := &a.harness
 	changed := false
-	if atWork && h.down {
+	var logRow, logRule string
+	switch {
+	case atWork && h.down:
 		// Seen at work: logged in, now.
-		h.down, h.seen, h.gone, changed = false, 0, 0, true
-	} else if bad {
-		if h.seen == 0 {
-			h.seenAt = now
-		}
+		h.down, h.gone, h.badRow, changed = false, 0, "", true
+	case bad:
 		h.gone = 0
+		if row != h.badRow {
+			// The first problem row, or a different one: start its window. A
+			// redraw's torn frame reads as a row of its own, so its window
+			// restarts and never reaches harnessDownFor.
+			h.badRow, h.badRule, h.badAt = row, rule, now
+		}
 		// A CLI that refused its key and exited (no agent in front now):
 		// those are its last words, not a glimpse, and count at once — a
 		// read later, the agent was said to have "ended" in between.
 		exited := refused != "" && !isAgentProgram(prog)
-		if h.seen++; !h.down && (h.seen >= harnessDownAfter || exited) {
+		if !h.down && (exited || now.Sub(h.badAt) >= harnessDownFor) {
 			h.down, h.since, changed = true, now, true
+			logRow, logRule = h.badRow, h.badRule
 		}
-	} else {
+	default:
 		if h.gone == 0 {
 			h.goneAt = now
 		}
-		h.seen = 0
+		h.badRow = ""
 		if h.gone++; h.down && (h.gone >= harnessUpAfter || now.Sub(h.goneAt) >= harnessUpFor) {
 			h.down, changed = false, true
 		}
@@ -1052,6 +1091,11 @@ func (a *Agent) noteHarnessHealth(render, prog string, atWork bool) {
 	}
 	down := h.down
 	a.metaMu.Unlock()
+	if changed && down && logRow != "" {
+		// The matched row and the rule that took it — rows from the screen
+		// only, never a credential — so the next false flip names its frame.
+		log.Printf("harness health: %q read as logged out — %s matched %q", prog, logRule, logRow)
+	}
 	if changed && !down {
 		// Logged in again: the next tick's screen reading decides the state.
 		a.setAttnState("")
@@ -1067,8 +1111,10 @@ func (a *Agent) harnessReadAt() time.Time {
 	defer a.metaMu.Unlock()
 	h := &a.harness
 	switch {
-	case !h.down && h.seen > 0:
-		return h.seenAt.Add(attnInterval)
+	case !h.down && h.badRow != "":
+		// Read again when the row's window is up, in case the screen sits
+		// still: a static logged-out screen must go down all the same.
+		return h.badAt.Add(harnessDownFor)
 	case h.down && h.gone > 0:
 		return h.goneAt.Add(harnessUpFor)
 	}
