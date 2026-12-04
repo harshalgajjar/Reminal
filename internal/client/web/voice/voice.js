@@ -80,6 +80,7 @@ function plainError(e) {
   if (bad) return `A voice file did not match the version this reminal expects, so it was not used (${bad[1]}).`;
   if (/Failed to fetch|NetworkError|Load failed|404|502/.test(why)) return 'Voice could not download its models. Its relay gets them from live.reminal.app (or the address in REMINAL_VOICE_ASSETS) and could not reach it.';
   if (/Permission|NotAllowed/i.test(why)) return 'The microphone was not allowed. Allow it for this site, then Start again.';
+  if (/out of memory|no available backend|initWasm/i.test(why)) return "This device did not have enough memory to run the natural voice. In Settings, set Engine to Auto to use this device's own voice instead.";
   return why;
 }
 
@@ -138,6 +139,17 @@ async function loadModels(s) {
     else { tts = w; stored.ran.push(kept); stored.all.push(kept); if (!keepsUp(m.speed)) note += ' (slow here: the built-in voice will feel quicker)'; }
     notes.push(note);
     return m.speed;
+  }).catch((e) => {
+    // The natural voice could not start here at all (for example, not enough
+    // memory for its model on this device: an iPad asked for the desktop site
+    // looks like a computer, so Auto tries it). Under Auto the device's own
+    // voice is used instead, exactly as when the natural voice is too slow;
+    // picked by name, it stays an error the person should see.
+    if (s.voice === 'kokoro') throw e;
+    natural = false;
+    notes.push('the natural voice could not start here, so the built-in voice is used');
+    log('natural voice could not start, using built-in', String((e && e.message) || e));
+    return 0;
   });
   const [, speed, turnModel] = await Promise.all([hearing, voice, loadTurnModel()]);
   turnModel.slow = turnModel.ms > T.slowTurnModelMs;
