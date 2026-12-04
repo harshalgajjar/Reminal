@@ -275,6 +275,29 @@ func TestALoginNoticeWorkedPastIsNotTheAgents(t *testing.T) {
 	if !harnessProblemIn(attentionProbeTail(last, harnessRows), "claude") {
 		t.Fatal("the notice as the last turn, nothing worked past it, was missed")
 	}
+	// A "⎿" sub-row below the notice is not a reply: Claude Code leads local
+	// command output, bash output, "Interrupted" notes and attachment rows with
+	// it, none of which needs a login. Each of these is still logged out.
+	notice := "⏺ Login expired · Please run /login\n"
+	idle := "\n──────────────────────────────────────────────\n❯\n──────────────────────────────────────────────\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
+	for _, after := range []string{
+		"❯ /login\n  ⎿  Login interrupted",                        // sign-in started, backed out
+		"❯ /model\n  ⎿  Kept model as Default",                    // a local command, no request
+		"! ls\n  ⎿  README.md",                                    // bash mode, no request
+		"❯ hi\n  ⎿  Interrupted · What should Claude do instead?", // Esc before the request
+	} {
+		if !harnessProblemIn(attentionProbeTail(notice+after+idle, harnessRows), "claude") {
+			t.Fatalf("a ⎿ sub-row that needs no login cleared the notice: %q", after)
+		}
+	}
+	// A person's own status line can start with "●"; it sits in the bottom
+	// rows, which are never a later turn, so it does not clear the notice.
+	status := notice +
+		"──────────────────────────────────────────────\n❯\n──────────────────────────────────────────────\n" +
+		"● main · Opus · ctx 12%\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
+	if !harnessProblemIn(attentionProbeTail(status, harnessRows), "claude") {
+		t.Fatal("a custom status line starting with ● cleared the notice")
+	}
 }
 
 // The same history guard holds for a CLI's "refused the key" row
@@ -296,6 +319,14 @@ func TestAKeyRefusalWorkedPastIsNotRefused(t *testing.T) {
 		"  ⏵⏵ accept edits on (shift+tab to cycle)"
 	if !harnessKeyRefusedBy(attentionProbeTail(last, harnessRows), "opencode") {
 		t.Fatal("a key-refused row as the last turn was missed")
+	}
+	// Claude Code's "refused the key" row with a backed-out /login under it — a
+	// "⎿" sub-row, not a reply — is still refused.
+	backedOut := "⏺ Please run /login · API Error: 401 OAuth access token is invalid\n" +
+		"❯ /login\n  ⎿  Login interrupted\n" +
+		"──────────────────────────────────────────────\n❯\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
+	if !harnessKeyRefusedBy(attentionProbeTail(backedOut, harnessRows), "claude") {
+		t.Fatal("a key-refusal with a backed-out /login under it was read as not refused")
 	}
 }
 

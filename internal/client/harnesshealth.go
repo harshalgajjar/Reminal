@@ -782,18 +782,23 @@ func (l loginLines) inAnswer(i int) bool {
 }
 
 // turnAfter reports whether a later turn follows row i, marked by an agent's
-// reply below it — a row led by an answer glyph ("⏺", "●", "⎿", Codex's "•",
-// Gemini CLI's "✦"). A notice on a row of its own with a reply under it is the
-// conversation's history, not the agent's current state: the session answered
-// and went on. A reply is the reliable mark of a completed turn; a bare
-// prompt is not, since an empty input box can draw its own placeholder text
-// ("› Ask Codex to do anything") that is not a person's input — and when a
-// person's input really was sent, the agent's reply to it sits below it here.
+// reply below it — a row the model leads a reply with: "⏺" or "●" (Claude
+// Code), "•" (Codex), "✦" (Gemini CLI). A notice on a row of its own with a
+// reply under it is the conversation's history, not the agent's current state:
+// the session answered and went on. A reply is the reliable mark of a completed
+// turn; a bare prompt is not (an empty input box can draw its own placeholder
+// text), and when a person's input really was sent, the reply to it sits below.
+//
+// Only a reply mark counts: Claude Code leads every sub-row with "⎿" — local
+// command and bash output, "Interrupted" notes, attachment rows under a prompt
+// — none of which needs a login, so "⎿" is not read as a reply. And the scan
+// stops at bottomFrom: the status line and the prompt box are never a later
+// turn, and a person's own status line can start with "●".
 func (l loginLines) turnAfter(i int) bool {
-	for j := i + 1; j < len(l.rows); j++ {
+	for j := i + 1; j < l.bottomFrom; j++ {
 		flat := l.rows[j]
 		at := strings.IndexFunc(flat, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
-		if at > 0 && strings.ContainsAny(flat[:at], limitAnswerGlyphs+"⏺•✦") {
+		if at > 0 && strings.ContainsAny(flat[:at], "⏺●•✦") {
 			return true
 		}
 	}
