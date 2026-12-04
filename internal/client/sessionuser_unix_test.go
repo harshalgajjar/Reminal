@@ -362,3 +362,62 @@ func TestFolderSuggestionsNeverFollowAFolderSwappedForALink(t *testing.T) {
 	}
 	t.Logf("%d asks while the folder was swapped: its own folder listed %d times, the other's never", asked, decoys)
 }
+
+// Root drives every verb of a session only where this machine names the
+// session's own user its session user (sessionUserFile, read as strictly as
+// ever). On a person's own computer — no such file, another user or root
+// named, a file others could have written, or a link — root still gets
+// "rekey" alone: its rename is refused.
+func TestRootDrivesASessionOnlyWhereTheMachineNamesItsUser(t *testing.T) {
+	dir := t.TempDir()
+	named := filepath.Join(dir, "session-user")
+	wasPath, wasE, wasOwner, wasSelf, wasName := sessionUserPath, geteuid, sessionUserOwner, selfEUID, currentUserName
+	t.Cleanup(func() {
+		sessionUserPath, geteuid, sessionUserOwner, selfEUID, currentUserName = wasPath, wasE, wasOwner, wasSelf, wasName
+	})
+	// This session runs as "sess", not root; the file is root's (this test's) own.
+	sessionUserPath, sessionUserOwner = named, uint32(os.Getuid())
+	geteuid, selfEUID = func() int { return 1000 }, func() int { return 1000 }
+	currentUserName = func() (string, error) { return "sess", nil }
+	write := func(s string, mode os.FileMode) {
+		t.Helper()
+		_ = os.Remove(named)
+		if err := os.WriteFile(named, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(named, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(what string, served bool) {
+		t.Helper()
+		if got := controlVerbAllowed(0, true, "rename boxed"); got != served {
+			t.Errorf("%s: root's rename served %v, want %v", what, got, served)
+		}
+		if !controlVerbAllowed(0, true, "rekey") {
+			t.Errorf("%s: root's rekey refused", what)
+		}
+		if !controlVerbAllowed(1000, true, "rename boxed") {
+			t.Errorf("%s: this user's own rename refused", what)
+		}
+	}
+	_ = os.Remove(named)
+	check("a person's own computer (no session user named)", false)
+	write("other\n", 0o644)
+	check("another user named", false)
+	write("root\n", 0o644)
+	check("root named", false)
+	write("sess\n", 0o666)
+	check("named, in a file others could write", false)
+	other := filepath.Join(dir, "elsewhere")
+	if err := os.WriteFile(other, []byte("sess\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(named)
+	if err := os.Symlink(other, named); err != nil {
+		t.Fatal(err)
+	}
+	check("named through a link", false)
+	write("sess\n", 0o644)
+	check("this machine's session user, the session's own", true)
+}

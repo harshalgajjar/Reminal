@@ -252,3 +252,35 @@ func spawnAsSessionUser() bool {
 	_, ok, _ := machineSessionUser()
 	return ok
 }
+
+// runsAsMachineSessionUser says whether this process — not root — runs as
+// the user this machine names its session user (sessionUserFile, read as
+// strictly as machineSessionUser reads it: root's own, writable by no one
+// else, never a link): a session root's reminal runs for the machine. On a
+// person's own computer (no such file, or another user named) it is not.
+func runsAsMachineSessionUser() bool {
+	if geteuid() == 0 {
+		return false
+	}
+	b, err := readRootsOwn(sessionUserPath)
+	if err != nil {
+		return false
+	}
+	name, _, _ := strings.Cut(string(b), "\n")
+	name = strings.TrimSpace(name)
+	if name == "" || name == "root" || !sessionUserNameRe.MatchString(name) {
+		return false
+	}
+	me, err := currentUserName()
+	return err == nil && me == name
+}
+
+// currentUserName is the name of the user this process runs as (a test's
+// own stand-in).
+var currentUserName = func() (string, error) {
+	u, err := user.Current()
+	if err != nil {
+		return "", err
+	}
+	return u.Username, nil
+}

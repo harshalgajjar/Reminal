@@ -162,6 +162,15 @@ func (a *Agent) listenControl() (cleanup func()) {
 // running as the person (TellDirectoryHosts).
 var rootControlVerbs = map[string]bool{"rekey": true}
 
+// controlFromRootServed says whether this session serves root every verb: it
+// runs as the user this machine names its session user, whose sessions
+// root's reminal starts, lists and drives for the machine
+// (runsAsMachineSessionUser). A test's own stand-in.
+var controlFromRootServed = runsAsMachineSessionUser
+
+// selfEUID is this process's effective uid (a test's own stand-in).
+var selfEUID = os.Geteuid
+
 // controlVerbFromRootAllowed reports whether line may be served on conn: any
 // verb from this user, only rootControlVerbs from root.
 func (a *Agent) controlVerbFromRootAllowed(conn net.Conn, line string) bool {
@@ -174,10 +183,16 @@ func (a *Agent) controlVerbFromRootAllowed(conn net.Conn, line string) bool {
 }
 
 // controlVerbAllowed reports whether line may be served to a peer running as
-// uid (ok false: the system could not say who it is).
+// uid (ok false: the system could not say who it is). From root, every verb
+// only where this session is one root's reminal runs for the machine
+// (controlFromRootServed); elsewhere — a person's own computer, root reached
+// by sudo — rootControlVerbs alone.
 func controlVerbAllowed(uid uint32, ok bool, line string) bool {
-	if !ok || uid != 0 || os.Geteuid() == 0 {
+	if !ok || uid != 0 || selfEUID() == 0 {
 		return true // not root, or this session is root's own (or not told)
+	}
+	if controlFromRootServed() {
+		return true
 	}
 	return rootControlVerbs[line]
 }

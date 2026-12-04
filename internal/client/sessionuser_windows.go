@@ -31,3 +31,6 @@ func spawnDirOpenable(dir string) bool {
 
 // spawnAsSessionUser: never, on Windows.
 func spawnAsSessionUser() bool { return false }
+
+// runsAsMachineSessionUser: no machine names a session user on Windows.
+func runsAsMachineSessionUser() bool { return false }
