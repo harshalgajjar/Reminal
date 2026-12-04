@@ -27,9 +27,11 @@ export function loadingNote(text) { $('load').textContent = text; }
 // ---------- controls ----------
 const RUN_LOCKED = ['stt', 'voice', 'gpu', 'guard']; // settings that apply from the next Start
 
-export function startButton({ label, stop = false, disabled = false }) {
+// link: a quiet underlined control rather than the bordered button, for a
+// "Try again" shown after a start failed for want of memory.
+export function startButton({ label, stop = false, disabled = false, link = false }) {
   $('go').textContent = label;
-  $('go').className = stop ? 'stop' : '';
+  $('go').className = stop ? 'stop' : link ? 'link' : '';
   $('go').disabled = disabled;
 }
 

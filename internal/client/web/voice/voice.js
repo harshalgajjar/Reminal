@@ -80,8 +80,14 @@ function plainError(e) {
   if (bad) return `A voice file did not match the version this reminal expects, so it was not used (${bad[1]}).`;
   if (/Failed to fetch|NetworkError|Load failed|404|502/.test(why)) return 'Voice could not download its models. Its relay gets them from live.reminal.app (or the address in REMINAL_VOICE_ASSETS) and could not reach it.';
   if (/Permission|NotAllowed/i.test(why)) return 'The microphone was not allowed. Allow it for this site, then Start again.';
-  if (/out of memory|no available backend|initWasm/i.test(why)) return "This device ran out of memory loading the voice models. The smaller hearing model is used here already; if you still see this, this device cannot run voice in the browser yet.";
+  if (isMemoryError(why)) return "This device ran out of memory while getting voice ready. It's already using the lighter setup, so voice can't run in the browser here yet. Everything else works as usual.";
   return why;
+}
+
+// A start that failed for want of memory (so the panel offers Try again, since
+// how much a tablet has free varies), told apart from a refusal or a download.
+function isMemoryError(e) {
+  return /out of memory|no available backend|initWasm/i.test(typeof e === 'string' ? e : describe(e));
 }
 
 // The viewer's mic button shows the same state as the panel.
@@ -237,6 +243,9 @@ async function start() {
     panel.status('Could not start');
     panel.loadingNote(plainError(e));
     diagnose(stage, e);
+    // How much memory a tablet has free varies, so a memory failure offers a
+    // quiet Try again rather than leaving the bordered Start.
+    if (isMemoryError(e)) panel.startButton({ label: 'Try again', link: true });
   } finally {
     starting = false;
   }
