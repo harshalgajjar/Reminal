@@ -282,25 +282,40 @@ func RekeySessions() RekeyResult {
 			continue
 		}
 		wg.Add(1)
-		go func(i, pid int) {
+		go func(i int, rec session.Active) {
 			defer wg.Done()
 			slots <- struct{}{}
 			defer func() { <-slots }()
-			reply, err := sendControlToDeadline(pid, "rekey", 2*time.Second)
-			if err == nil && reply == "unchanged" {
-				reply, err = sendControlToDeadline(pid, "repin", 2*time.Second)
+			// A session that did not answer or confirm at once may be mid a
+			// hot restart, its control socket briefly down: the upgrade
+			// hot-restarts the "Upgrade now?" session last, so a revoke right
+			// after reaches it in that window. Retry until it settles and
+			// confirms it re-keyed, or its process is gone (nothing to sign
+			// out), or the budget runs out (then unreached).
+			deadline := time.Now().Add(rekeyConfirmWithin)
+			for {
+				reply, err := sendControlToDeadline(rec.PID, "rekey", 2*time.Second)
+				if err == nil && reply == "unchanged" {
+					reply, err = sendControlToDeadline(rec.PID, "repin", 2*time.Second)
+				}
+				switch {
+				case err == nil && (reply == "" || reply == "restarting"):
+					kind[i] = 1 // signed out now, restarting under a new key and PIN
+					return
+				case err == nil && reply == "current":
+					kind[i] = 2 // signed out already (a revoke a moment ago, or it self-rekeyed)
+					return
+				}
+				if !rec.Alive() {
+					return // kind stays 0: the session is gone, nothing to sign out
+				}
+				if time.Now().After(deadline) {
+					kind[i] = 3 // could not confirm it re-keyed
+					return
+				}
+				time.Sleep(rekeyRetryEvery)
 			}
-			switch {
-			case err != nil:
-				kind[i] = 3
-			case reply == "" || reply == "restarting":
-				kind[i] = 1
-			case reply == "current":
-				kind[i] = 2
-			default:
-				kind[i] = 3
-			}
-		}(i, r.PID)
+		}(i, r)
 	}
 	wg.Wait()
 	for i, r := range recs {
@@ -319,6 +334,17 @@ func RekeySessions() RekeyResult {
 // rekeyAtOnce is how many sessions RekeySessions asks at the same time (as
 // many as ReadAllActive asks for PINs).
 const rekeyAtOnce = session.AskAtOnce
+
+// rekeyConfirmWithin is how long RekeySessions keeps trying a session that did
+// not answer or confirm at once — one mid a hot restart, its control socket
+// briefly down — before reporting it unreached. Comfortably covers the
+// re-exec settle plus the session's own re-key restart, and stays well inside
+// the caller's time limit. rekeyRetryEvery is the pause between tries. A var so
+// a test can shorten it.
+var (
+	rekeyConfirmWithin = 8 * time.Second
+	rekeyRetryEvery    = 300 * time.Millisecond
+)
 
 // tokenBucket is a leaky-bucket limiter: burst up to max, refilling perSec.
 type tokenBucket struct {

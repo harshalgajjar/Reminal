@@ -20,6 +20,11 @@ type ResumeState struct {
 	PinHash   string
 	Token     string
 	StartedAt time.Time
+	// RevokedAt is the revoke-revision baseline carried across a plain hot
+	// restart (restart_revoked.go), nil when none was carried — the agent
+	// then records the counters now. Keeping it across the restart stops a
+	// restart from laundering the baseline past a concurrent revoke.
+	RevokedAt *revokeRevisions
 	PTY       *pty.Session
 	// Name is the user-set session label, carried through env on Windows —
 	// the predecessor's on-disk record can't be trusted for recovery there,

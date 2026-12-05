@@ -98,6 +98,7 @@ func LoadResumeState() (*ResumeState, error) {
 		PinHash:   pinHash,
 		Token:     token,
 		StartedAt: startedAt,
+		RevokedAt: resumeRevoked(os.Getenv),
 		PTY:       sess,
 		Name:      name,
 		Headless:  os.Getenv(envResumeHeadless) == "1",
@@ -112,7 +113,7 @@ func LoadResumeState() (*ResumeState, error) {
 func scrubWindowsResumeEnv() {
 	for _, k := range []string{envResume, envResumeSessionID, envResumePIN,
 		envResumePinHash, envResumeToken, envResumeStartedAt, envResumeStartedAtNanos, envResumePTYSock,
-		envResumeName, envResumeHeadless, envResumeScrollback, envResumeScrollbackKey} {
+		envResumeName, envResumeHeadless, envResumeScrollback, envResumeScrollbackKey, envResumeRevoked} {
 		_ = os.Unsetenv(k)
 	}
 }
@@ -191,6 +192,9 @@ func (a *Agent) executeRestart() error {
 		// process becomes a viewer, not a host terminal.
 		envResumeHeadless+"="+boolEnv(a.headless || a.localActive),
 	)
+	// A plain restart carries the revoke baseline; a rekey restart (nextPIN
+	// set) carries nothing (restart_revoked.go).
+	cmd.Env = append(cmd.Env, a.restartRevokedEnv()...)
 	dumpPath, dumpEnv := a.dumpScrollbackForRestart()
 	cmd.Env = append(cmd.Env, dumpEnv...)
 	// prepareHandshake appends --handshake-addr to argv (ignored by the

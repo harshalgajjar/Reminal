@@ -788,7 +788,7 @@ func NewAgentWith(version string, opts AgentOptions) (*Agent, error) {
 			version:        version,
 			box:            box,
 			sessionKey:     sessionKey,
-			revokedAt:      revisionsNow(),
+			revokedAt:      resumeRevokedBaseline(r),
 			buf:            newScrollback(scrollbackBytes),
 			hostEscape:     make(chan struct{}),
 			pendingUploads: make(map[string]*pendingUpload),

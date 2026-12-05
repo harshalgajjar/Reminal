@@ -255,6 +255,10 @@ func TestRekeySessionsReportsEverySession(t *testing.T) {
 		t.Skip("starts a stand-in process")
 	}
 	isolateShortHome(t)
+	// A short retry budget so the unreachable stand-in is given up on quickly.
+	origWithin, origEvery := rekeyConfirmWithin, rekeyRetryEvery
+	rekeyConfirmWithin, rekeyRetryEvery = time.Second, 50*time.Millisecond
+	t.Cleanup(func() { rekeyConfirmWithin, rekeyRetryEvery = origWithin, origEvery })
 	old := rekeyStandIn(t)
 	cur := rekeyStandIn(t)
 	gone := rekeyStandIn(t)
@@ -294,8 +298,10 @@ func TestRekeySessionsReportsEverySession(t *testing.T) {
 	if got := strings.TrimPrefix(oldVerbs(), "pin,"); got != "rekey,repin" {
 		t.Errorf("an older session was sent %q, want rekey then repin", oldVerbs())
 	}
-	if got := strings.TrimPrefix(newerVerbs(), "pin,"); got != "rekey" {
-		t.Errorf("a newer session was sent %q, want rekey alone", newerVerbs())
+	// Only rekey, never repin (a session on the revisions needs no repin); a
+	// retry may send rekey more than once if the first did not answer in time.
+	if got := strings.TrimPrefix(newerVerbs(), "pin,"); strings.Contains(got, "repin") || !strings.Contains(got, "rekey") {
+		t.Errorf("a newer session was sent %q, want rekey(s) and no repin", newerVerbs())
 	}
 }
 
@@ -621,5 +627,38 @@ func TestRekeySessionsAsksEverySessionAtOnce(t *testing.T) {
 	}
 	if len(res.Restarted) != 6 || len(res.Unreached) != 0 {
 		t.Errorf("restarted %d, unreached %d; want 6 and 0", len(res.Restarted), len(res.Unreached))
+	}
+}
+
+// A session mid a hot restart — its process alive but its control socket
+// briefly down (the upgrade hot-restarts the offer session last, racing the
+// revoke) — is retried until it settles and confirms, not left unreached on
+// the first failed ask.
+func TestRekeySessionsRetriesASessionMidRestart(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts a stand-in process")
+	}
+	isolateShortHome(t)
+	origWithin, origEvery := rekeyConfirmWithin, rekeyRetryEvery
+	rekeyConfirmWithin, rekeyRetryEvery = 3*time.Second, 50*time.Millisecond
+	t.Cleanup(func() { rekeyConfirmWithin, rekeyRetryEvery = origWithin, origEvery })
+
+	pid := rekeyStandIn(t) // alive, its control socket not up yet
+	if err := session.WriteActive(session.Active{ID: "MIDRST01", PID: pid}); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan RekeyResult, 1)
+	go func() { done <- RekeySessions() }()
+	// The socket comes up a moment later, as it does once a re-exec settles.
+	time.Sleep(400 * time.Millisecond)
+	fakeControl(t, pid, map[string]string{"rekey": "ok"})
+	res := <-done
+
+	if len(res.Unreached) != 0 {
+		t.Fatalf("a session whose socket came up mid-restart was left unreached: %d", len(res.Unreached))
+	}
+	if len(res.Restarted) != 1 || res.Restarted[0].ID != "MIDRST01" {
+		t.Fatalf("restarted %d sessions, want MIDRST01 alone", len(res.Restarted))
 	}
 }
