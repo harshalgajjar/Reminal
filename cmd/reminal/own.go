@@ -282,13 +282,16 @@ var (
 // ago had signed out already; and any that could not be reached or did not
 // confirm, with the way to finish.
 func saySignedOut(res client.RekeyResult) {
-	if len(res.Restarted)+len(res.Current)+len(res.Unreached) == 0 {
+	if len(res.Restarted)+len(res.Current)+len(res.Unreached)+len(res.Ended) == 0 {
 		fmt.Printf("  %s No open sessions here to sign out.\n", cDim("·"))
 		return
 	}
 	printRekeyed(res.Restarted)
 	if n := len(res.Current); n > 0 {
 		fmt.Printf("  %s %d open session(s) were signed out already, by a revoke a moment ago.\n", cGreen("✓"), n)
+	}
+	if n := len(res.Ended); n > 0 {
+		fmt.Printf("  %s %d open session(s) ended before they could be signed out — gone, with nothing to sign out.\n", cDim("·"), n)
 	}
 	if n := len(res.Unreached); n > 0 {
 		fmt.Printf("  %s %d open session(s) could not be signed out (no answer, or not confirmed). They keep their key and PIN:\n", cRed("!"), n)

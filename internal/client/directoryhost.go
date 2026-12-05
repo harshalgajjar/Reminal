@@ -254,6 +254,11 @@ type RekeyResult struct {
 	// reply for each, so the caller can say why. Never a PIN — a control
 	// reply and a connect error carry none.
 	UnreachedWhy []string
+	// Ended: its process was gone and no successor took its place within the
+	// budget, its record gone too — it ended during the sign-out, so there is
+	// nothing to sign out. Reported in its own words, not as still holding a
+	// key and PIN.
+	Ended []session.Active
 }
 
 // RekeySessions signs every open session of this user out after a revoke
@@ -277,7 +282,7 @@ func RekeySessions() RekeyResult {
 	// Every session at once (at most rekeyAtOnce in flight), under one shared
 	// budget (deadline), so a machine with many sessions is done well inside
 	// the caller's limit. Reported in the records' order.
-	kind := make([]int, len(recs)) // 0 skipped, 1 restarted, 2 current, 3 unreached
+	kind := make([]int, len(recs)) // 0 skipped, 1 restarted, 2 current, 3 unreached, 4 ended
 	why := make([]string, len(recs))
 	deadline := time.Now().Add(rekeyConfirmWithin)
 	var wg sync.WaitGroup
@@ -311,23 +316,28 @@ func RekeySessions() RekeyResult {
 				} else {
 					why[i] = "unexpected reply " + reply
 				}
-				// It may be mid a restart (its control socket briefly down) and
-				// settle in a moment, or its process may be gone with a
-				// successor under a new pid (a Windows restart is a new
-				// process). Follow the record by id rather than drop a live
-				// successor; a session truly ended is said so, never skipped
-				// silently.
+				// Its process gone: it may be mid a restart with its successor
+				// under a new pid about to be written (a Windows restart is a
+				// new process). Peek the record by id — a read that removes
+				// nothing, so polling cannot delete a fresh successor record —
+				// and follow a live successor. A read that removed a dead
+				// record here would drop a live session from `reminal list`.
 				if !rec.Alive() {
-					if cur, rerr := session.ReadActiveByID(rec.ID); rerr == nil && cur != nil && cur.PID > 0 && cur.PID != rec.PID {
+					if cur, ok := session.PeekActiveByID(rec.ID); ok && cur.PID != rec.PID && cur.Alive() {
 						rec = *cur // the successor: try it
 						continue
-					} else if rerr == nil && cur == nil {
-						why[i] = "the session ended"
 					}
-					kind[i] = 3
-					return
 				}
 				if time.Now().After(deadline) {
+					// Over the budget. Its process gone and its record gone too
+					// means it ended during the sign-out — nothing to sign out;
+					// otherwise it is still listed but could not be reached.
+					if !rec.Alive() {
+						if _, ok := session.PeekActiveByID(rec.ID); !ok {
+							kind[i] = 4 // ended
+							return
+						}
+					}
 					kind[i] = 3 // could not confirm it re-keyed within the budget
 					return
 				}
@@ -345,6 +355,8 @@ func RekeySessions() RekeyResult {
 		case 3:
 			res.Unreached = append(res.Unreached, r)
 			res.UnreachedWhy = append(res.UnreachedWhy, why[i])
+		case 4:
+			res.Ended = append(res.Ended, r)
 		}
 	}
 	return res

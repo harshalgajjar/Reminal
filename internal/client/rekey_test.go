@@ -710,3 +710,42 @@ func TestRekeySessionsFollowsARestartedSuccessor(t *testing.T) {
 		t.Fatalf("restarted %d, want the successor SUCCES01 followed and signed out; unreached %d", len(res.Restarted), len(res.Unreached))
 	}
 }
+
+// A session whose process is gone with no successor and no record ended
+// during the sign-out: it is reported as ended (nothing to sign out), not as
+// one that keeps its key and PIN.
+func TestRekeySessionsReportsAnEndedSessionSeparately(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts a stand-in process")
+	}
+	isolateShortHome(t)
+	origWithin, origEvery := rekeyConfirmWithin, rekeyRetryEvery
+	rekeyConfirmWithin, rekeyRetryEvery = time.Second, 50*time.Millisecond
+	t.Cleanup(func() { rekeyConfirmWithin, rekeyRetryEvery = origWithin, origEvery })
+
+	c := exec.Command(os.Args[0])
+	c.Env = append(os.Environ(), "REMINAL_TEST_STAND_IN=1")
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := c.Process.Pid
+	t.Cleanup(func() { _ = c.Process.Kill(); _ = c.Wait() })
+	if err := session.WriteActive(session.Active{ID: "ENDED001", PID: pid}); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan RekeyResult, 1)
+	go func() { done <- RekeySessions() }()
+	time.Sleep(200 * time.Millisecond)
+	_ = c.Process.Kill()
+	_ = c.Wait()
+	_ = session.ClearActive("ENDED001") // it ended: its record is gone
+	res := <-done
+
+	if len(res.Ended) != 1 || res.Ended[0].ID != "ENDED001" {
+		t.Fatalf("ended %d, want ENDED001 reported as ended", len(res.Ended))
+	}
+	if len(res.Unreached) != 0 {
+		t.Fatalf("an ended session was reported unreached — it would wrongly be told it keeps its key")
+	}
+}
