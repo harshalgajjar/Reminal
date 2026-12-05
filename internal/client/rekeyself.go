@@ -50,6 +50,9 @@ func (a *Agent) rekeyNow() (state string, err error) {
 		return "", err
 	}
 	a.nextPIN, a.nextPinHash = pin, hash
+	// The counters as of this decision: the successor begins from here, so a
+	// revoke landing during the restart is seen (restart_revoked.go).
+	a.nextRevoked = revisionsNow()
 	go a.restartForRekey()
 	return "", nil
 }
@@ -68,6 +71,7 @@ func (a *Agent) restartForRekey() {
 	}
 	if err := restart(); err != nil {
 		a.nextPIN, a.nextPinHash = "", ""
+		a.nextRevoked = nil
 		a.rekeyRetryAt.Store(time.Now().Add(rekeyRetryAfter).UnixNano())
 		a.stopControlFn = a.listenControl()
 		a.rekeying.Store(false)

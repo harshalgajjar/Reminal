@@ -129,6 +129,7 @@ func LoadResumeState() (*ResumeState, error) {
 		PinHash:   pinHash,
 		Token:     token,
 		StartedAt: startedAt,
+		RevokedAt: resumeRevoked(os.Getenv),
 		Headless:  os.Getenv(envResumeHeadless) == "1",
 		PTY:       pty.Attach(ptyFile, shellPid),
 		Dump:      dump,
@@ -139,7 +140,7 @@ func scrubUnixResumeEnv() {
 	for _, k := range []string{
 		envResume, envResumeSessionID, envResumePIN, envResumePinHash,
 		envResumeToken, envResumePTYFD, envResumeStartedAt, envResumeStartedAtNanos, envResumeHeadless,
-		envResumeScrollback, envResumeScrollbackKey, envResumeShellPID,
+		envResumeScrollback, envResumeScrollbackKey, envResumeShellPID, envResumeRevoked,
 	} {
 		_ = os.Unsetenv(k)
 	}
@@ -226,6 +227,9 @@ func (a *Agent) executeRestart() error {
 		envResumeHeadless+"="+headlessEnv,
 		envResumeShellPID+"="+strconv.Itoa(a.term.ShellPid()),
 	)
+	// Carried across a plain restart so a concurrent revoke is still seen
+	// (restart_revoked.go).
+	env = append(env, a.restartRevokedEnv()...)
 	env = append(env, dumpEnv...)
 
 	if err := syscall.Exec(exe, []string{exe}, env); err != nil {

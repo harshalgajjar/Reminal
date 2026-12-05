@@ -388,6 +388,26 @@ func ReadActiveByID(id string) (*Active, error) {
 	return a, nil
 }
 
+// PeekActiveByID reads the record for id WITHOUT removing a dead one (unlike
+// ReadActiveByID), so a caller polling for a session mid-restart — the old
+// process gone, the successor's record a moment from being written — can never
+// delete that fresh record and drop a live session. The record is returned as
+// stored; the caller checks Alive() itself. ok is false when there is none.
+func PeekActiveByID(id string) (a *Active, ok bool) {
+	p, err := activePath(id)
+	if err != nil {
+		return nil, false
+	}
+	if rec, err := readActiveFile(p); err == nil {
+		return rec, true
+	} else if errors.Is(err, os.ErrNotExist) {
+		if o, ok := otherActiveByID(id); ok {
+			return o, true
+		}
+	}
+	return nil, false
+}
+
 // pidReuseTolerance absorbs the small, always-negative gap between when a process
 // starts (per the OS) and when it writes its StartedAt (a moment later, from
 // inside the process). A process whose start time is MORE than this after the

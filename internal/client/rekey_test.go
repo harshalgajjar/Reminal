@@ -255,6 +255,10 @@ func TestRekeySessionsReportsEverySession(t *testing.T) {
 		t.Skip("starts a stand-in process")
 	}
 	isolateShortHome(t)
+	// A short retry budget so the unreachable stand-in is given up on quickly.
+	origWithin, origEvery := rekeyConfirmWithin, rekeyRetryEvery
+	rekeyConfirmWithin, rekeyRetryEvery = time.Second, 50*time.Millisecond
+	t.Cleanup(func() { rekeyConfirmWithin, rekeyRetryEvery = origWithin, origEvery })
 	old := rekeyStandIn(t)
 	cur := rekeyStandIn(t)
 	gone := rekeyStandIn(t)
@@ -289,13 +293,19 @@ func TestRekeySessionsReportsEverySession(t *testing.T) {
 	if got := ids(res.Unreached); got != "GONEX234" {
 		t.Errorf("unreached %q, want GONEX234 (reported, not left out)", got)
 	}
+	// Why it was unreached is kept, for the caller to show (no PIN in it).
+	if len(res.UnreachedWhy) != 1 || res.UnreachedWhy[0] == "" {
+		t.Errorf("unreached reason %q, want the last error kept", res.UnreachedWhy)
+	}
 	// Reading a record whose PIN cannot be opened asks its session for the
 	// PIN first ("pin"), which is not part of the sign-out.
 	if got := strings.TrimPrefix(oldVerbs(), "pin,"); got != "rekey,repin" {
 		t.Errorf("an older session was sent %q, want rekey then repin", oldVerbs())
 	}
-	if got := strings.TrimPrefix(newerVerbs(), "pin,"); got != "rekey" {
-		t.Errorf("a newer session was sent %q, want rekey alone", newerVerbs())
+	// Only rekey, never repin (a session on the revisions needs no repin); a
+	// retry may send rekey more than once if the first did not answer in time.
+	if got := strings.TrimPrefix(newerVerbs(), "pin,"); strings.Contains(got, "repin") || !strings.Contains(got, "rekey") {
+		t.Errorf("a newer session was sent %q, want rekey(s) and no repin", newerVerbs())
 	}
 }
 
@@ -621,5 +631,166 @@ func TestRekeySessionsAsksEverySessionAtOnce(t *testing.T) {
 	}
 	if len(res.Restarted) != 6 || len(res.Unreached) != 0 {
 		t.Errorf("restarted %d, unreached %d; want 6 and 0", len(res.Restarted), len(res.Unreached))
+	}
+}
+
+// A session mid a hot restart — its process alive but its control socket
+// briefly down (the upgrade hot-restarts the offer session last, racing the
+// revoke) — is retried until it settles and confirms, not left unreached on
+// the first failed ask.
+func TestRekeySessionsRetriesASessionMidRestart(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts a stand-in process")
+	}
+	isolateShortHome(t)
+	origWithin, origEvery := rekeyConfirmWithin, rekeyRetryEvery
+	rekeyConfirmWithin, rekeyRetryEvery = 3*time.Second, 50*time.Millisecond
+	t.Cleanup(func() { rekeyConfirmWithin, rekeyRetryEvery = origWithin, origEvery })
+
+	pid := rekeyStandIn(t) // alive, its control socket not up yet
+	if err := session.WriteActive(session.Active{ID: "MIDRST01", PID: pid}); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan RekeyResult, 1)
+	go func() { done <- RekeySessions() }()
+	// The socket comes up a moment later, as it does once a re-exec settles.
+	time.Sleep(400 * time.Millisecond)
+	fakeControl(t, pid, map[string]string{"rekey": "ok"})
+	res := <-done
+
+	if len(res.Unreached) != 0 {
+		t.Fatalf("a session whose socket came up mid-restart was left unreached: %d", len(res.Unreached))
+	}
+	if len(res.Restarted) != 1 || res.Restarted[0].ID != "MIDRST01" {
+		t.Fatalf("restarted %d sessions, want MIDRST01 alone", len(res.Restarted))
+	}
+}
+
+// A session that ends during the sign-out and is replaced by a successor
+// under a new pid (a Windows restart is a new process) is followed by its
+// record id, not dropped: the successor answers and is counted signed out.
+func TestRekeySessionsFollowsARestartedSuccessor(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts a stand-in process")
+	}
+	isolateShortHome(t)
+	origWithin, origEvery := rekeyConfirmWithin, rekeyRetryEvery
+	rekeyConfirmWithin, rekeyRetryEvery = 3*time.Second, 50*time.Millisecond
+	t.Cleanup(func() { rekeyConfirmWithin, rekeyRetryEvery = origWithin, origEvery })
+
+	// The session as first read: a live process, no control socket yet.
+	c := exec.Command(os.Args[0])
+	c.Env = append(os.Environ(), "REMINAL_TEST_STAND_IN=1")
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	oldPid := c.Process.Pid
+	t.Cleanup(func() { _ = c.Process.Kill(); _ = c.Wait() })
+	if err := session.WriteActive(session.Active{ID: "SUCCES01", PID: oldPid}); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan RekeyResult, 1)
+	go func() { done <- RekeySessions() }()
+
+	// A moment later the old process ends and a successor takes its place
+	// under a new pid, answering on its control socket.
+	time.Sleep(300 * time.Millisecond)
+	_ = c.Process.Kill()
+	_ = c.Wait()
+	newPid := os.Getpid()
+	fakeControl(t, newPid, map[string]string{"rekey": "ok"})
+	if err := session.WriteActive(session.Active{ID: "SUCCES01", PID: newPid}); err != nil {
+		t.Fatal(err)
+	}
+	res := <-done
+
+	if len(res.Restarted) != 1 || res.Restarted[0].ID != "SUCCES01" {
+		t.Fatalf("restarted %d, want the successor SUCCES01 followed and signed out; unreached %d", len(res.Restarted), len(res.Unreached))
+	}
+}
+
+// A session whose process is gone with no successor and no record ended
+// during the sign-out: it is reported as ended (nothing to sign out), not as
+// one that keeps its key and PIN.
+func TestRekeySessionsReportsAnEndedSessionSeparately(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts a stand-in process")
+	}
+	isolateShortHome(t)
+	origWithin, origEvery := rekeyConfirmWithin, rekeyRetryEvery
+	rekeyConfirmWithin, rekeyRetryEvery = time.Second, 50*time.Millisecond
+	t.Cleanup(func() { rekeyConfirmWithin, rekeyRetryEvery = origWithin, origEvery })
+
+	c := exec.Command(os.Args[0])
+	c.Env = append(os.Environ(), "REMINAL_TEST_STAND_IN=1")
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := c.Process.Pid
+	t.Cleanup(func() { _ = c.Process.Kill(); _ = c.Wait() })
+	if err := session.WriteActive(session.Active{ID: "ENDED001", PID: pid}); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan RekeyResult, 1)
+	go func() { done <- RekeySessions() }()
+	time.Sleep(200 * time.Millisecond)
+	_ = c.Process.Kill()
+	_ = c.Wait()
+	_ = session.ClearActive("ENDED001") // it ended: its record is gone
+	res := <-done
+
+	if len(res.Ended) != 1 || res.Ended[0].ID != "ENDED001" {
+		t.Fatalf("ended %d, want ENDED001 reported as ended", len(res.Ended))
+	}
+	if len(res.Unreached) != 0 {
+		t.Fatalf("an ended session was reported unreached — it would wrongly be told it keeps its key")
+	}
+}
+
+// The Windows restart window: the old process ends and its record is briefly
+// gone before the successor writes its own. A missing record is "no successor
+// yet", not "ended" — the loop keeps trying by id until the successor appears
+// and is followed, never dropping it early.
+func TestRekeySessionsWaitsThroughAMissingRecord(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts a stand-in process")
+	}
+	isolateShortHome(t)
+	origWithin, origEvery := rekeyConfirmWithin, rekeyRetryEvery
+	rekeyConfirmWithin, rekeyRetryEvery = 3*time.Second, 50*time.Millisecond
+	t.Cleanup(func() { rekeyConfirmWithin, rekeyRetryEvery = origWithin, origEvery })
+
+	c := exec.Command(os.Args[0])
+	c.Env = append(os.Environ(), "REMINAL_TEST_STAND_IN=1")
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Process.Kill(); _ = c.Wait() })
+	if err := session.WriteActive(session.Active{ID: "WINDOW01", PID: c.Process.Pid}); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan RekeyResult, 1)
+	go func() { done <- RekeySessions() }()
+
+	// The old process ends and its record is cleared — gone for a moment.
+	time.Sleep(200 * time.Millisecond)
+	_ = c.Process.Kill()
+	_ = c.Wait()
+	_ = session.ClearActive("WINDOW01")
+	// A little later the successor writes its own record under a new pid.
+	time.Sleep(400 * time.Millisecond)
+	newPid := os.Getpid()
+	fakeControl(t, newPid, map[string]string{"rekey": "ok"})
+	if err := session.WriteActive(session.Active{ID: "WINDOW01", PID: newPid}); err != nil {
+		t.Fatal(err)
+	}
+	res := <-done
+
+	if len(res.Restarted) != 1 || res.Restarted[0].ID != "WINDOW01" {
+		t.Fatalf("restarted %d (ended %d, unreached %d), want WINDOW01 followed after the missing record", len(res.Restarted), len(res.Ended), len(res.Unreached))
 	}
 }
