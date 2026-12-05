@@ -250,6 +250,10 @@ type RekeyResult struct {
 	// Unreached: did not answer, or did not confirm. Still under its key
 	// and PIN; `reminal restart` finishes it.
 	Unreached []session.Active
+	// UnreachedWhy pairs with Unreached (same order): the last error or
+	// reply for each, so the caller can say why. Never a PIN — a control
+	// reply and a connect error carry none.
+	UnreachedWhy []string
 }
 
 // RekeySessions signs every open session of this user out after a revoke
@@ -270,11 +274,12 @@ func RekeySessions() RekeyResult {
 	if err != nil {
 		return res
 	}
-	// Every session at once (at most rekeyAtOnce in flight), so a machine
-	// with many sessions is done in a few of the per-session caps, well
-	// inside the caller's limit, and none is reported unreached for lack
-	// of time. Reported in the records' order.
+	// Every session at once (at most rekeyAtOnce in flight), under one shared
+	// budget (deadline), so a machine with many sessions is done well inside
+	// the caller's limit. Reported in the records' order.
 	kind := make([]int, len(recs)) // 0 skipped, 1 restarted, 2 current, 3 unreached
+	why := make([]string, len(recs))
+	deadline := time.Now().Add(rekeyConfirmWithin)
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, rekeyAtOnce)
 	for i, r := range recs {
@@ -286,13 +291,6 @@ func RekeySessions() RekeyResult {
 			defer wg.Done()
 			slots <- struct{}{}
 			defer func() { <-slots }()
-			// A session that did not answer or confirm at once may be mid a
-			// hot restart, its control socket briefly down: the upgrade
-			// hot-restarts the "Upgrade now?" session last, so a revoke right
-			// after reaches it in that window. Retry until it settles and
-			// confirms it re-keyed, or its process is gone (nothing to sign
-			// out), or the budget runs out (then unreached).
-			deadline := time.Now().Add(rekeyConfirmWithin)
 			for {
 				reply, err := sendControlToDeadline(rec.PID, "rekey", 2*time.Second)
 				if err == nil && reply == "unchanged" {
@@ -306,11 +304,31 @@ func RekeySessions() RekeyResult {
 					kind[i] = 2 // signed out already (a revoke a moment ago, or it self-rekeyed)
 					return
 				}
+				// Not confirmed: keep why, for the caller to show. A control
+				// reply and a connect error carry no PIN.
+				if err != nil {
+					why[i] = err.Error()
+				} else {
+					why[i] = "unexpected reply " + reply
+				}
+				// It may be mid a restart (its control socket briefly down) and
+				// settle in a moment, or its process may be gone with a
+				// successor under a new pid (a Windows restart is a new
+				// process). Follow the record by id rather than drop a live
+				// successor; a session truly ended is said so, never skipped
+				// silently.
 				if !rec.Alive() {
-					return // kind stays 0: the session is gone, nothing to sign out
+					if cur, rerr := session.ReadActiveByID(rec.ID); rerr == nil && cur != nil && cur.PID > 0 && cur.PID != rec.PID {
+						rec = *cur // the successor: try it
+						continue
+					} else if rerr == nil && cur == nil {
+						why[i] = "the session ended"
+					}
+					kind[i] = 3
+					return
 				}
 				if time.Now().After(deadline) {
-					kind[i] = 3 // could not confirm it re-keyed
+					kind[i] = 3 // could not confirm it re-keyed within the budget
 					return
 				}
 				time.Sleep(rekeyRetryEvery)
@@ -326,6 +344,7 @@ func RekeySessions() RekeyResult {
 			res.Current = append(res.Current, r)
 		case 3:
 			res.Unreached = append(res.Unreached, r)
+			res.UnreachedWhy = append(res.UnreachedWhy, why[i])
 		}
 	}
 	return res

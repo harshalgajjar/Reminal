@@ -389,6 +389,9 @@ func (a *Agent) handleControlConn(conn net.Conn) {
 			return
 		}
 		a.nextPIN, a.nextPinHash = pin, hash
+		// The counters as of now, so a revoke landing during the restart is
+		// seen by the successor (restart_revoked.go).
+		a.nextRevoked = revisionsNow()
 		_, _ = fmt.Fprintln(conn, "ok")
 		_ = conn.Close()
 		go func() {
@@ -396,6 +399,7 @@ func (a *Agent) handleControlConn(conn net.Conn) {
 			if err := a.executeRestart(); err != nil {
 				// Still the old process, so still the old PIN.
 				a.nextPIN, a.nextPinHash = "", ""
+				a.nextRevoked = nil
 				a.stopControlFn = a.listenControl()
 				a.broadcastNotice("changing the PIN failed (" + err.Error() +
 					") — the PIN is unchanged; try again")

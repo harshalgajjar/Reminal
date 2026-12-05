@@ -293,7 +293,11 @@ func saySignedOut(res client.RekeyResult) {
 	if n := len(res.Unreached); n > 0 {
 		fmt.Printf("  %s %d open session(s) could not be signed out (no answer, or not confirmed). They keep their key and PIN:\n", cRed("!"), n)
 		for i := range res.Unreached {
-			fmt.Printf("    %s\n", repinLabel(&res.Unreached[i]))
+			line := repinLabel(&res.Unreached[i])
+			if i < len(res.UnreachedWhy) && res.UnreachedWhy[i] != "" {
+				line += "  " + cDim("("+res.UnreachedWhy[i]+")")
+			}
+			fmt.Printf("    %s\n", line)
 		}
 		fmt.Println("    Run " + cBold("reminal repin --all") + " to sign them out.")
 	}

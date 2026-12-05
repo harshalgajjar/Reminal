@@ -85,9 +85,15 @@ type Agent struct {
 	// across hot-restart) so we can prove control of a pre-existing session while
 	// migrating it, but it is only sent to the relay when sendPinHash is set.
 	pinHash string
-	// nextPIN / nextPinHash are set only by `reminal repin`, just before the
-	// hot-restart that puts them into effect (see carriedPIN).
+	// nextPIN / nextPinHash are set by `reminal repin` and by a re-key
+	// (rekeyNow), just before the hot-restart that puts them into effect (see
+	// carriedPIN).
 	nextPIN, nextPinHash string
+	// nextRevoked are the revoke revisions read when that re-key was decided,
+	// carried across the restart as the successor's baseline so a revoke that
+	// lands during the restart is not missed (restart_revoked.go). nil for a
+	// plain restart, which carries revokedAt instead.
+	nextRevoked *revokeRevisions
 	// token is the high-entropy reattach credential (Level B). It replaces
 	// pinHash so the relay never holds any PIN-derived, offline-crackable value.
 	// Always sent on auth for new-format sessions.

@@ -293,6 +293,10 @@ func TestRekeySessionsReportsEverySession(t *testing.T) {
 	if got := ids(res.Unreached); got != "GONEX234" {
 		t.Errorf("unreached %q, want GONEX234 (reported, not left out)", got)
 	}
+	// Why it was unreached is kept, for the caller to show (no PIN in it).
+	if len(res.UnreachedWhy) != 1 || res.UnreachedWhy[0] == "" {
+		t.Errorf("unreached reason %q, want the last error kept", res.UnreachedWhy)
+	}
 	// Reading a record whose PIN cannot be opened asks its session for the
 	// PIN first ("pin"), which is not part of the sign-out.
 	if got := strings.TrimPrefix(oldVerbs(), "pin,"); got != "rekey,repin" {
@@ -660,5 +664,49 @@ func TestRekeySessionsRetriesASessionMidRestart(t *testing.T) {
 	}
 	if len(res.Restarted) != 1 || res.Restarted[0].ID != "MIDRST01" {
 		t.Fatalf("restarted %d sessions, want MIDRST01 alone", len(res.Restarted))
+	}
+}
+
+// A session that ends during the sign-out and is replaced by a successor
+// under a new pid (a Windows restart is a new process) is followed by its
+// record id, not dropped: the successor answers and is counted signed out.
+func TestRekeySessionsFollowsARestartedSuccessor(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts a stand-in process")
+	}
+	isolateShortHome(t)
+	origWithin, origEvery := rekeyConfirmWithin, rekeyRetryEvery
+	rekeyConfirmWithin, rekeyRetryEvery = 3*time.Second, 50*time.Millisecond
+	t.Cleanup(func() { rekeyConfirmWithin, rekeyRetryEvery = origWithin, origEvery })
+
+	// The session as first read: a live process, no control socket yet.
+	c := exec.Command(os.Args[0])
+	c.Env = append(os.Environ(), "REMINAL_TEST_STAND_IN=1")
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	oldPid := c.Process.Pid
+	t.Cleanup(func() { _ = c.Process.Kill(); _ = c.Wait() })
+	if err := session.WriteActive(session.Active{ID: "SUCCES01", PID: oldPid}); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan RekeyResult, 1)
+	go func() { done <- RekeySessions() }()
+
+	// A moment later the old process ends and a successor takes its place
+	// under a new pid, answering on its control socket.
+	time.Sleep(300 * time.Millisecond)
+	_ = c.Process.Kill()
+	_ = c.Wait()
+	newPid := os.Getpid()
+	fakeControl(t, newPid, map[string]string{"rekey": "ok"})
+	if err := session.WriteActive(session.Active{ID: "SUCCES01", PID: newPid}); err != nil {
+		t.Fatal(err)
+	}
+	res := <-done
+
+	if len(res.Restarted) != 1 || res.Restarted[0].ID != "SUCCES01" {
+		t.Fatalf("restarted %d, want the successor SUCCES01 followed and signed out; unreached %d", len(res.Restarted), len(res.Unreached))
 	}
 }

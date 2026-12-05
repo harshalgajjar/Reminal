@@ -78,13 +78,16 @@ func resumeRevokedBaseline(r *ResumeState) *revokeRevisions {
 	return revisionsNow()
 }
 
-// restartRevokedEnv is the baseline env a restart carries: the agent's own on
-// a plain restart, nothing on a rekey restart (nextPIN set — the successor's
-// baseline is the current counters, so it does not re-key again for the revoke
-// this restart is handling).
+// restartRevokedEnv is the baseline env a restart carries. A plain restart
+// carries the agent's own baseline, so a concurrent revoke is still seen. A
+// rekey or repin restart (nextPIN set) carries the counters read when that
+// re-key was decided (nextRevoked): the successor begins from there, so it
+// does not re-key again for the revoke this restart is handling, yet a fresh
+// revoke that lands during the restart — later than the decision — is still
+// seen.
 func (a *Agent) restartRevokedEnv() []string {
 	if a.nextPIN != "" {
-		return nil
+		return resumeRevokedEnv(a.nextRevoked)
 	}
 	return resumeRevokedEnv(a.revokedAt)
 }

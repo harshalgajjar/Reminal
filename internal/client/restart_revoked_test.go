@@ -86,14 +86,19 @@ func TestAPlainRestartCarriesTheRevokeBaselinePastAConcurrentRevoke(t *testing.T
 		t.Fatal("a restarted session that carried its baseline still does not see the revoke")
 	}
 
-	// No loop: a REKEY restart (nextPIN set) carries nothing, so its successor
-	// records the current counters and is not due again.
-	rekeying := &Agent{revokedAt: began.revokedAt, nextPIN: "123456"}
-	if rekeying.restartRevokedEnv() != nil {
-		t.Fatal("a rekey restart carried a baseline — its successor would re-key forever")
-	}
-	after := &Agent{revokedAt: resumeRevokedBaseline(&ResumeState{RevokedAt: resumeRevoked(getenvFrom(nil))})}
+	// A REKEY restart carries the counters as of the decision (nextRevoked):
+	// its successor is not due again for the revoke it just handled (no loop),
+	// but a fresh revoke that lands during the restart is still seen.
+	decided := revisionsNow() // the counters when the rekey was decided (after the revoke)
+	rekeying := &Agent{revokedAt: began.revokedAt, nextPIN: "123456", nextRevoked: decided}
+	after := &Agent{revokedAt: resumeRevokedBaseline(&ResumeState{RevokedAt: resumeRevoked(getenvFrom(rekeying.restartRevokedEnv()))})}
 	if after.rekeyDue() {
-		t.Fatal("after a rekey restart the successor is still due — a loop")
+		t.Fatal("after a rekey restart the successor is still due for the revoke it handled — a loop")
+	}
+	if _, _, err := RemoveOwner(ownerID(newOwner(t))); err != nil {
+		t.Fatal(err)
+	}
+	if !after.rekeyDue() {
+		t.Fatal("a revoke landing during a rekey restart was missed by the successor")
 	}
 }
