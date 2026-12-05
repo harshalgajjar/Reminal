@@ -250,6 +250,15 @@ type RekeyResult struct {
 	// Unreached: did not answer, or did not confirm. Still under its key
 	// and PIN; `reminal restart` finishes it.
 	Unreached []session.Active
+	// UnreachedWhy pairs with Unreached (same order): the last error or
+	// reply for each, so the caller can say why. Never a PIN — a control
+	// reply and a connect error carry none.
+	UnreachedWhy []string
+	// Ended: its process was gone and no successor took its place within the
+	// budget, its record gone too — it ended during the sign-out, so there is
+	// nothing to sign out. Reported in its own words, not as still holding a
+	// key and PIN.
+	Ended []session.Active
 }
 
 // RekeySessions signs every open session of this user out after a revoke
@@ -270,11 +279,12 @@ func RekeySessions() RekeyResult {
 	if err != nil {
 		return res
 	}
-	// Every session at once (at most rekeyAtOnce in flight), so a machine
-	// with many sessions is done in a few of the per-session caps, well
-	// inside the caller's limit, and none is reported unreached for lack
-	// of time. Reported in the records' order.
-	kind := make([]int, len(recs)) // 0 skipped, 1 restarted, 2 current, 3 unreached
+	// Every session at once (at most rekeyAtOnce in flight), under one shared
+	// budget (deadline), so a machine with many sessions is done well inside
+	// the caller's limit. Reported in the records' order.
+	kind := make([]int, len(recs)) // 0 skipped, 1 restarted, 2 current, 3 unreached, 4 ended
+	why := make([]string, len(recs))
+	deadline := time.Now().Add(rekeyConfirmWithin)
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, rekeyAtOnce)
 	for i, r := range recs {
@@ -282,25 +292,58 @@ func RekeySessions() RekeyResult {
 			continue
 		}
 		wg.Add(1)
-		go func(i, pid int) {
+		go func(i int, rec session.Active) {
 			defer wg.Done()
 			slots <- struct{}{}
 			defer func() { <-slots }()
-			reply, err := sendControlToDeadline(pid, "rekey", 2*time.Second)
-			if err == nil && reply == "unchanged" {
-				reply, err = sendControlToDeadline(pid, "repin", 2*time.Second)
+			for {
+				reply, err := sendControlToDeadline(rec.PID, "rekey", 2*time.Second)
+				if err == nil && reply == "unchanged" {
+					reply, err = sendControlToDeadline(rec.PID, "repin", 2*time.Second)
+				}
+				switch {
+				case err == nil && (reply == "" || reply == "restarting"):
+					kind[i] = 1 // signed out now, restarting under a new key and PIN
+					return
+				case err == nil && reply == "current":
+					kind[i] = 2 // signed out already (a revoke a moment ago, or it self-rekeyed)
+					return
+				}
+				// Not confirmed: keep why, for the caller to show. A control
+				// reply and a connect error carry no PIN.
+				if err != nil {
+					why[i] = err.Error()
+				} else {
+					why[i] = "unexpected reply " + reply
+				}
+				// Its process gone: it may be mid a restart with its successor
+				// under a new pid about to be written (a Windows restart is a
+				// new process). Peek the record by id — a read that removes
+				// nothing, so polling cannot delete a fresh successor record —
+				// and follow a live successor. A read that removed a dead
+				// record here would drop a live session from `reminal list`.
+				if !rec.Alive() {
+					if cur, ok := session.PeekActiveByID(rec.ID); ok && cur.PID != rec.PID && cur.Alive() {
+						rec = *cur // the successor: try it
+						continue
+					}
+				}
+				if time.Now().After(deadline) {
+					// Over the budget. Its process gone and its record gone too
+					// means it ended during the sign-out — nothing to sign out;
+					// otherwise it is still listed but could not be reached.
+					if !rec.Alive() {
+						if _, ok := session.PeekActiveByID(rec.ID); !ok {
+							kind[i] = 4 // ended
+							return
+						}
+					}
+					kind[i] = 3 // could not confirm it re-keyed within the budget
+					return
+				}
+				time.Sleep(rekeyRetryEvery)
 			}
-			switch {
-			case err != nil:
-				kind[i] = 3
-			case reply == "" || reply == "restarting":
-				kind[i] = 1
-			case reply == "current":
-				kind[i] = 2
-			default:
-				kind[i] = 3
-			}
-		}(i, r.PID)
+		}(i, r)
 	}
 	wg.Wait()
 	for i, r := range recs {
@@ -311,6 +354,9 @@ func RekeySessions() RekeyResult {
 			res.Current = append(res.Current, r)
 		case 3:
 			res.Unreached = append(res.Unreached, r)
+			res.UnreachedWhy = append(res.UnreachedWhy, why[i])
+		case 4:
+			res.Ended = append(res.Ended, r)
 		}
 	}
 	return res
@@ -319,6 +365,17 @@ func RekeySessions() RekeyResult {
 // rekeyAtOnce is how many sessions RekeySessions asks at the same time (as
 // many as ReadAllActive asks for PINs).
 const rekeyAtOnce = session.AskAtOnce
+
+// rekeyConfirmWithin is how long RekeySessions keeps trying a session that did
+// not answer or confirm at once — one mid a hot restart, its control socket
+// briefly down — before reporting it unreached. Comfortably covers the
+// re-exec settle plus the session's own re-key restart, and stays well inside
+// the caller's time limit. rekeyRetryEvery is the pause between tries. A var so
+// a test can shorten it.
+var (
+	rekeyConfirmWithin = 8 * time.Second
+	rekeyRetryEvery    = 300 * time.Millisecond
+)
 
 // tokenBucket is a leaky-bucket limiter: burst up to max, refilling perSec.
 type tokenBucket struct {
