@@ -80,13 +80,31 @@ func viewerPage() (viewerbuild.Page, error) {
 // which is what blob: is for in script-src, worker-src and connect-src.
 const voiceCSP = "default-src 'none'; frame-ancestors 'self'; base-uri 'none'; object-src 'none'; form-action 'none'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'unsafe-inline'; connect-src 'self' blob:; worker-src 'self' blob:; img-src 'self' data:"
 
+// crossOriginIsolation makes a top-level viewer document cross-origin
+// isolated, which is what the voice runtime needs: onnxruntime-web's threaded
+// build shares a WebAssembly.Memory with its worker threads, and a browser
+// only allows that sharing on an isolated page. iPad Safari enforces this
+// strictly, so without it voice cannot start there at all. COOP same-origin
+// keeps the page in its own browsing-context group; COEP require-corp is the
+// isolation mode WebKit honours (it does not honour credentialless). Applied
+// only to the viewer's own page and the voice frame, both of which load
+// nothing cross-origin; a page that embeds cross-origin resources must not get
+// it. The Worker serves the hosted viewer with the same pair
+// (cloudflare/public/_headers).
+var crossOriginIsolation = map[string]string{
+	"Cross-Origin-Opener-Policy":   "same-origin",
+	"Cross-Origin-Embedder-Policy": "require-corp",
+}
+
 // voiceHeaders are the voice frame's: its own policy, framable by the viewer
-// only, and never cached across a rebuild.
+// only, isolated so its runtime can share memory with its worker threads, and
+// never cached across a rebuild.
 var voiceHeaders = map[string]string{
-	"Content-Security-Policy": voiceCSP,
-	"X-Frame-Options":         "SAMEORIGIN",
-	"Referrer-Policy":         "no-referrer",
-	"Cache-Control":           "no-cache",
+	"Content-Security-Policy":      voiceCSP,
+	"X-Frame-Options":              "SAMEORIGIN",
+	"Referrer-Policy":              "no-referrer",
+	"Cross-Origin-Embedder-Policy": "require-corp",
+	"Cache-Control":                "no-cache",
 }
 
 // copiedHeaders are the headers of a file build.json copies, beyond its type,
@@ -252,9 +270,16 @@ func relayMux() *http.ServeMux {
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Content-Security-Policy", viewerCSP)
-		// A page this one opens on another origin (a forwarded app) gets no
-		// handle back on it (the Worker's _headers says the same).
-		h.Set("Cross-Origin-Opener-Policy", "same-origin-allow-popups")
+		// Cross-origin isolated, so the voice frame it embeds can share memory
+		// with its worker threads (see crossOriginIsolation). COOP same-origin
+		// also means a page this one opens on another origin gets no handle back
+		// on it; the viewer only keeps a live reference to same-origin windows it
+		// opens (pop-out, spawn-in-new-tab) and uses noopener for every
+		// cross-origin one, so isolation severs nothing. The Worker's _headers
+		// serves the hosted viewer the same way.
+		for k, v := range crossOriginIsolation {
+			h.Set(k, v)
+		}
 		// Dev relay: never let a browser cache the page across rebuilds —
 		// the embedded HTML changes on every `go build`, and a stale cached
 		// copy silently masks fixes during local testing.

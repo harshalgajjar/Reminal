@@ -61,9 +61,35 @@ func TestEveryVoiceFileHasTheFramesHeaders(t *testing.T) {
 		if got := resp.Header.Get("X-Frame-Options"); got != "SAMEORIGIN" {
 			t.Errorf("/%s X-Frame-Options %q", name, got)
 		}
+		// Isolated, so a worker it starts can share memory with the page.
+		if got := resp.Header.Get("Cross-Origin-Embedder-Policy"); got != "require-corp" {
+			t.Errorf("/%s Cross-Origin-Embedder-Policy %q, want require-corp", name, got)
+		}
 	}
 	if !strings.Contains(voiceCSP, "frame-ancestors 'self'") {
 		t.Error("the voice frame can be framed by other sites")
+	}
+}
+
+// The viewer page is served cross-origin isolated, so the voice frame it
+// embeds can share a WebAssembly.Memory with its worker threads; without this
+// voice cannot start on iPad Safari at all. require-corp is the isolation mode
+// WebKit honours (it ignores credentialless).
+func TestTheViewerPageIsCrossOriginIsolated(t *testing.T) {
+	srv := httptest.NewServer(relayMux())
+	defer srv.Close()
+	resp, err := http.Get(srv.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	for h, want := range map[string]string{
+		"Cross-Origin-Opener-Policy":   "same-origin",
+		"Cross-Origin-Embedder-Policy": "require-corp",
+	} {
+		if got := resp.Header.Get(h); got != want {
+			t.Errorf("GET / %s = %q, want %q", h, got, want)
+		}
 	}
 }
 

@@ -78,6 +78,11 @@ function plainError(e) {
   const cut = /^cut short (.+)$/.exec(why);
   if (cut) return `A voice file kept ending early as it downloaded, so voice could not start (${cut[1]}). Check the connection, then Start again.`;
   if (bad) return `A voice file did not match the version this reminal expects, so it was not used (${bad[1]}).`;
+  // Voice needs a cross-origin isolated page to share memory with its worker
+  // threads; served without the isolation headers (an old cached viewer,
+  // mainly) the runtime cannot start, iOS most of all. Name that plainly
+  // rather than surface the raw wasm error it throws.
+  if (!self.crossOriginIsolated) return 'Voice needs the latest version of this page. Close voice, refresh reminal, then open voice again.';
   if (/Failed to fetch|NetworkError|Load failed|404|502/.test(why)) return 'Voice could not download its models. Its relay gets them from live.reminal.app (or the address in REMINAL_VOICE_ASSETS) and could not reach it.';
   if (/Permission|NotAllowed/i.test(why)) return 'The microphone was not allowed. Allow it for this site, then Start again.';
   return why;
