@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 )
 
 // Why a terminal stopped is named by its kind, for a log to say: a call
@@ -17,8 +18,11 @@ func TestCauseNamesWhyATerminalStopped(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer v.Close()
-	v.limit = 1 // every call runs past it
-	_, _ = v.Write([]byte("hello"))
+	// A write far longer than its limit, in a process spending CPU time as
+	// fast as the clock runs (cpulimit.go): it is stopped past its limit.
+	busy(t)
+	v.limit = time.Millisecond
+	_, _ = v.Write(long)
 	if got := Cause(v.Err()); got != "timeout" {
 		t.Errorf("a call past its limit: %q (%v), want timeout", got, v.Err())
 	}
