@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	uv "github.com/charmbracelet/ultraviolet"
 
@@ -388,6 +389,10 @@ func (a *Agent) unlockScreen() {
 
 // screenNotify gives a notice kept under screenMu; agentNotify, but for a test.
 var screenNotify = func(notice string) { agentNotify("%s", notice) }
+
+// screenNow is the time a copy of the screen is dropped and made again at;
+// time.Now, but for a test.
+var screenNow = time.Now
 
 // haveScreen says the session has a copy of its screen to join from.
 func (a *Agent) haveScreen() bool {
