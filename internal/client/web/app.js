@@ -6983,6 +6983,10 @@
         a2v: await frameKeyFrom(sessionKeyRaw, 'reminal-frame-v1 agent-to-viewer'),
         v2a: await frameKeyFrom(sessionKeyRaw, 'reminal-frame-v1 viewer-to-agent'),
         stream: dv.getUint32(0), inLast: Number(dv.getBigUint64(4)), outCtr: 0,
+        // Which session key this handshake is under (a digest, never the key):
+        // the same process tag under another key is a machine restarted in
+        // place, where frames on this stream no longer open (liveOrphansFlush).
+        kid: u8ToBase64(new Uint8Array(await crypto.subtle.digest('SHA-256', sessionKeyRaw))).slice(0, 16),
         // The agent's frame counter when it issued this handshake: a process
         // that restarted counts from 0 again (liveOrphansFlush).
         agentAt: Number(dv.getBigUint64(4)),
@@ -7298,8 +7302,8 @@
         // dropping here is cleaner.
         if (!authed || !cryptoKey) return false;
         if (msg.type === 'data') {
-          const plain = msg.data;
-          msg = { type: 'data', data: await encrypt(cryptoKey, Uint8Array.from(atob(msg.data), c => c.charCodeAt(0))) };
+          const plain = msg.data, key = cryptoKey;
+          msg = { type: 'data', data: await encrypt(key, Uint8Array.from(atob(msg.data), c => c.charCodeAt(0))) };
           // Still this session's socket after the await, before it is numbered:
           // a piece numbered and then not sent would be held again and numbered
           // anew, and its first number could still be typed on the channel.
@@ -7310,7 +7314,7 @@
           if (n) {
             msg.seq = n;
             termLastSt = st; termLastSid = sessionId; // stage 2: the count a reconnect links to
-            termRemember(st, n, msg.data, plain);
+            termRemember(st, n, msg.data, plain, key);
             if (direct) { try { rtcTerm.send(JSON.stringify({ s: st.stream, n, data: msg.data })); if (typeDiag) typeDiag.sent('direct'); } catch (_) {} }
           }
         } else {
@@ -13549,19 +13553,33 @@
     // order, the machine types from the first it has not, and drops the rest.
     // Then nothing waits on a relay that is slow at the moment the channel
     // comes up.
-    // (st.termSent: [{ n, data, plain, at }], n ascending: data as sent, under
-    // the session key; plain, what was typed, for typedLedger.) A piece is let
+    // (st.termSent: [{ n, data, plain, at, key }], n ascending: data as sent,
+    // under the session key key; plain, what was typed, for typedLedger and
+    // for termRekey.) A piece is let
     // go only once something has come back on its socket after it was sent
     // (st.inAt, noteInbound) and it is past TERM_RESEND_MS or TERM_RESEND_MAX:
     // one nothing has come back after is kept, however old, never dropped.
     const TERM_RESEND_MS = 15000, TERM_RESEND_MAX = 256;
-    function termRemember(st, n, data, plain) {
+    function termRemember(st, n, data, plain, key) {
       const termSent = st.termSent;
-      termSent.push({ n, data, plain, at: Date.now() });
+      termSent.push({ n, data, plain, at: Date.now(), key });
       // stage 2: with acks (st.acks), only an acked piece is let go (onTermAck).
       while (termSent.length && (st.acks ? termSent[0].acked : termSent[0].at < (st.inAt || 0)) &&
              (termSent.length > TERM_RESEND_MAX || Date.now() - termSent[0].at > TERM_RESEND_MS)) termSent.shift();
       typedLedgerChanged();
+    }
+    // termRekey puts kept pieces under the session key now, from what was
+    // typed. A machine restarted in place goes on as the same process (its
+    // tag, counts and streams carried over) with a new session key, so a
+    // piece sent again as it was first sent would not open there: it would
+    // be dropped unacked. A piece already under this key is left as it is.
+    async function termRekey(pieces) {
+      const key = cryptoKey;
+      if (!key) return;
+      for (const p of pieces) {
+        if (p.key === key || !p.plain) continue;
+        try { p.data = await encrypt(key, base64ToU8(p.plain)); p.key = key; } catch (_) {}
+      }
     }
     // A run that begins at the stream's piece 1 is not sent again: a machine
     // whose count was cleared (its table full) would take it all as new.
@@ -13647,6 +13665,17 @@
         if (s2) again = g.pieces.filter((p) => !p.acked);
         if (!again.length) { g.state = 'resent'; continue; }
         if (!s2 && (g.st.acks || !g.st.numbers || again[0].n === 1 || !liveSameProcess(g))) { g.state = 'undelivered'; continue; } // a machine that acks: its tag is the proof, never the channel
+        if (s2 && g.st.kid !== sealState.kid) {
+          // The same process tag under another session key: a machine restarted
+          // in place that carried its input over. A frame on the old stream
+          // cannot open there, so this stream is linked to the old count and
+          // the unacked pieces go again on it, under this key (termLinkOk).
+          // No link possible: they are said undelivered, never typed twice.
+          if (sealState.linkPending && sealState.linkPending.prev === g.st) continue; // its link is under way
+          if (termCapable() && !sealState.linkPending && !sealState.termSent && g.st.termN && g.st.stream) termLinkSend(sealState, g.st);
+          else g.state = 'undelivered';
+          continue;
+        }
         for (const p of again) sock.sendAs(JSON.stringify({ type: 'data', data: p.data, seq: p.n }), g.st);
         g.state = 'resent';
         sealState.relayFirst = true;
@@ -13834,10 +13863,12 @@
     // termSendWanted sends again, on the relay, the unacked pieces of these
     // counts from number w on: each on the stream it is numbered on (this
     // socket's own, or an older stream's with ws.sendAs).
-    function termSendWanted(counts, w) {
+    async function termSendWanted(counts, w) {
       if (!ws || ws.readyState !== WebSocket.OPEN || !sealState) return;
       for (const st of counts) {
         const again = (st.termSent || []).filter((p) => !p.acked && p.n >= w);
+        await termRekey(again);
+        if (!ws || ws.readyState !== WebSocket.OPEN || !sealState) return;
         if (!again.length) continue;
         const own = st === sealState || !!(st.countStreams && st.countStreams.has(sealState.stream));
         for (const p of again) {
@@ -13899,7 +13930,13 @@
       const st = sealState;
       termProcTag(o && o.e);
       if (!o || !st || !st.linkPending || st.linkPending.draining || Number(o.stream) !== st.stream || !termEpochOK(o.e)) return;
-      if (o.ok === true && Number(o.from) === st.linkPending.prev.stream) termLinkOk(st); else termLinkFail(st);
+      if (o.ok === true && Number(o.from) === st.linkPending.prev.stream) {
+        // Under this handshake's key before they go again (termRekey); what is
+        // typed meanwhile waits behind the link (termLinkHold).
+        await termRekey((st.linkPending.prev.termSent || []).filter((p) => !p.acked));
+        if (st !== sealState || !st.linkPending || st.linkPending.draining) return;
+        termLinkOk(st);
+      } else termLinkFail(st);
     }
     function termLinkOk(st) {
       const { prev, timer } = st.linkPending;
@@ -13974,11 +14011,14 @@
     }
     // The term channel open again: a lost socket's unacked pieces go again on
     // it, each to the stream it was numbered on (dropped there if typed).
-    function termResendOld() {
+    async function termResendOld() {
       if (!rtcTerm || rtcTerm.readyState !== 'open') return;
       for (const g of liveOrphans) {
         if (!termSameProcess(g) || (g.state !== 'pending' && g.state !== 'undelivered')) continue;
-        for (const p of g.pieces) if (!p.acked) { try { rtcTerm.send(JSON.stringify({ s: g.st.stream, n: p.n, data: p.data })); } catch (_) { return; } }
+        const again = g.pieces.filter((p) => !p.acked);
+        await termRekey(again);
+        if (!rtcTerm || rtcTerm.readyState !== 'open') return;
+        for (const p of again) { try { rtcTerm.send(JSON.stringify({ s: g.st.stream, n: p.n, data: p.data })); } catch (_) { return; } }
       }
     }
     // (data, n: deliverInput's.) Held as any key that cannot go yet is

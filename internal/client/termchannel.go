@@ -92,6 +92,9 @@ type termOrder struct {
 	// holdGen is, by count, which hold this is: a release armed for an
 	// earlier one (its gap since filled) leaves a later one alone.
 	holdGen map[uint32]uint64
+	// handedOver: a hot restart has handed this process's input to the next
+	// (handOverTermInput): nothing more is typed or acknowledged here.
+	handedOver bool
 }
 
 // termPlace is what to do with a piece of input: drop it (its other copy is
@@ -369,6 +372,12 @@ func (a *Agent) typeTermInput(stream uint32, n uint64, enc string, from termAckP
 	}
 	a.termIn.mu.Lock()
 	defer a.termIn.mu.Unlock()
+	if a.termIn.handedOver {
+		// A hot restart handed this process's input to the next: what it
+		// carries says what is typed, so nothing is typed or acknowledged
+		// here any more. The viewer keeps the piece for the next process.
+		return nil
+	}
 	count := a.termIn.count(stream)
 	before, had := a.termIn.last[count]
 	switch a.termIn.place(stream, n, from.peer != nil) {
@@ -454,6 +463,12 @@ func (a *Agent) releaseTermHeld(count uint32, gen uint64) {
 	if a.termIn.holdGen[count] != gen {
 		return // that hold is over; this is a later one, with its own release
 	}
+	if a.termIn.handedOver {
+		// Handed over: typed by the next process, from its viewer's copies.
+		// Armed again for a restart that does not happen (resumeTermInput).
+		a.armTermRelease(count)
+		return
+	}
 	if ps := a.termIn.releaseHeld(count); len(ps) > 0 {
 		log.Printf("typed %d piece(s) of input past a gap that did not fill (from %d)", len(ps), ps[0].n)
 		a.typeTermPieces(count, ps)
@@ -482,7 +497,7 @@ func (a *Agent) typeTermPieces(count uint32, ps []heldIn) {
 // typeTermPiece types one held piece and owes its ack; false when it could
 // not be typed. termIn.mu held.
 func (a *Agent) typeTermPiece(p heldIn) bool {
-	if a.asleep() {
+	if a.asleep() || a.termIn.handedOver {
 		return false
 	}
 	data, err := a.box.Decrypt(p.enc)
