@@ -83,6 +83,7 @@ func failScreen(a *Agent) {
 // handed to the successor, and the copy is dropped as every other reader
 // drops it.
 func TestADumpFromAFailedScreenCarriesNoHistory(t *testing.T) {
+	t.Setenv("HOME", t.TempDir()) // a dropped copy is logged under the home
 	key, _ := crypto.NewSessionKey()
 	box, _ := crypto.NewBox(key)
 	a := handoverAgent(t, box)
@@ -110,13 +111,22 @@ func TestADumpFromAFailedScreenCarriesNoHistory(t *testing.T) {
 	}
 }
 
-// The notice that the copy of the screen has failed is given once screenMu is
-// let go, not under it: a write to the terminal can wait, and the session's
-// output and every join wait on that lock.
+// The notice that a copy of the screen made again has failed too (the first
+// is made good without one) is given once screenMu is let go, not under it:
+// a write to the terminal can wait, and the session's output and every join
+// wait on that lock.
 func TestAFailedScreensNoticeIsGivenAfterItsLockIsLetGo(t *testing.T) {
+	t.Setenv("HOME", t.TempDir()) // a dropped copy is logged under the home
 	key, _ := crypto.NewSessionKey()
 	box, _ := crypto.NewBox(key)
 	a := handoverAgent(t, box)
+	t.Cleanup(a.closeScreen)
+	failScreen(a)
+	a.record([]byte("hello\r\n"))
+	a.record([]byte("made again\r\n"))
+	if !a.haveScreen() {
+		t.Fatal("the copy was not made again")
+	}
 	var notices []string
 	lockFree := true
 	saved := screenNotify
@@ -130,9 +140,9 @@ func TestAFailedScreensNoticeIsGivenAfterItsLockIsLetGo(t *testing.T) {
 	}
 	defer func() { screenNotify = saved }()
 	failScreen(a)
-	a.record([]byte("hello\r\n"))
-	if len(notices) != 1 || !strings.Contains(notices[0], "stopped working") {
-		t.Fatalf("notices given: %q; want the one that the copy stopped working", notices)
+	a.record([]byte("hello again\r\n"))
+	if len(notices) != 1 || !strings.Contains(notices[0], "rebuilding this session's screen") {
+		t.Fatalf("notices given: %q; want the one that the screen is being rebuilt", notices)
 	}
 	if !lockFree {
 		t.Error("the notice was given with screenMu held")
