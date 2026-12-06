@@ -27,7 +27,8 @@ export type Attachment = {
   // another session (a "park" frame). It is sent nothing of the agent's and
   // is not counted as a viewer until it unparks.
   parked?: boolean;
-  // at, on a viewer socket: when the room took it (ms).
+  // at, on a viewer socket: when the room took it (ms); on an agent socket,
+  // when it authenticated (the machine's return).
   // proven, on a viewer socket: the machine said an exchange it began has
   // completed (viewer_proven: its first sealed frame opened, so it had the
   // PIN; or own_resp: it is an owner). The room checks no PIN itself, so

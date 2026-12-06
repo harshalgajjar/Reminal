@@ -230,3 +230,33 @@ console.log(out.join("\n"));
 		}
 	}
 }
+
+// Sockets that waited through the machine's absence have had no chance to
+// do a handshake: their time counts from its return, so the first newcomer
+// after a long absence does not let them all go. A socket that has sat past
+// the deadline with the machine here still goes.
+func TestTheDeadlineCountsFromTheMachinesReturn(t *testing.T) {
+	got := runWorkerTS(t, placesRig+`
+const long = Date.now() - 3 * S.UNPROVEN_VIEWER_MS;
+const waiting = () => ["w1", "w2", "w3"].map((src) => v({ src, at: long }));
+{ // the machine is just back
+  const ws = waiting();
+  const r = room([sock({ role: "agent", authed: true, at: Date.now() }), ...ws]);
+  out.push("just back: newcomer " + (await accept(r, "198.51.100.9")) + " waiting kept " + ws.filter(open).length);
+}
+{ // the machine has been here all along
+  const ws = waiting();
+  const r = room([sock({ role: "agent", authed: true, at: long }), ...ws]);
+  out.push("here all along: newcomer " + (await accept(r, "198.51.100.9")) + " waiting kept " + ws.filter(open).length);
+}
+console.log(out.join("\n"));
+`)
+	for _, want := range []string{
+		"just back: newcomer 101 waiting kept 3",
+		"here all along: newcomer 101 waiting kept 0",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("want %q in:\n%s", want, got)
+		}
+	}
+}

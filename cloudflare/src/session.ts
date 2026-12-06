@@ -134,19 +134,16 @@ export const UNPROVEN_GRACE_MS = 2000;
 // else the oldest from the address holding the most, when that is more than
 // one; else the oldest that came before `before`. null: none should.
 //
-// The bound this gives, for sockets with no handshake (before = now minus
-// UNPROVEN_GRACE_MS): a new socket is never let go within the grace unless
-// its address holds more than its share or the most. A caller with at least
-// MAX_UNPROVEN_VIEWERS addresses, one socket each, reopened within the grace
-// (about 4 sockets a second in all), can keep every place young: a newcomer
-// is then refused and dials again, and nobody already in is let go. It ends
-// when the sender stops, and never touches a socket the machine confirmed.
-// Taking the oldest regardless would instead let such a sender push out a
-// real viewer before its handshake, which is worse.
+// Why the grace (before = now minus UNPROVEN_GRACE_MS): a socket that has
+// only just come in is kept, unless its address holds more than its share
+// or the most, so a burst of new sockets cannot push out a real viewer
+// before it has had time to send its handshake. While every place is young,
+// a newcomer is refused and dials again; nobody already in is let go, and a
+// socket the machine confirmed is never touched. Taking the oldest
+// regardless would let a burst push out a real viewer, which is worse.
 //
-// Likewise, for sockets with only a paced handshake when the session is
-// full: a caller with many addresses, one socket each, makes "the address
-// holding the most" a real user's with two tabs. With a machine that says
+// For sockets with only a paced handshake, "the address holding the most"
+// can be a real user's with two tabs; with a machine that says
 // viewer_proven, a real viewer is confirmed and out of reach.
 export function pickToLetGo(socks: WebSocket[], src: string, share: number, before: number): WebSocket | null {
   const info = (v: WebSocket) => (v.deserializeAttachment() as Attachment) ?? ({} as Attachment);
@@ -760,6 +757,7 @@ export class SessionRoom {
       );
       await this.state.storage.put({ ownerHash: owner[0], ownerUntil: Date.now() + this.ownerKeep });
       ws.serializeAttachment({ role: attachment.role, authed: true,
+        ...(attachment.role === "agent" ? { at: Date.now() } : {}),
         ...(attachment.role === "tunnel" ? { tunnelId: crypto.randomUUID() } : {}) } satisfies Attachment);
       // The agent is told where the session is served (place.ts).
       const relay = attachment.role === "agent" ? await this.relayPlace(attachment.edge) : null;
@@ -1836,11 +1834,16 @@ export class SessionRoom {
     // has none, and devices behind one address must not take turns pushing
     // each other out. So the deadline and the per-address share of these
     // places hold only while it is here.
-    const here = this.agentPresent();
-    if (here) {
+    // The deadline counts from the later of the socket's arrival and the
+    // machine's return: one that waited through its absence has had no
+    // chance to do a handshake yet.
+    const agent = this.authedAgent();
+    const here = agent !== null;
+    if (agent) {
+      const back = att(agent).at ?? 0;
       for (const v of unproven) {
         const at = att(v).at ?? 0;
-        if (at > 0 && at < now - UNPROVEN_VIEWER_MS) letGo(v);
+        if (at > 0 && Math.max(at, back) < now - UNPROVEN_VIEWER_MS) letGo(v);
       }
     }
     const share = here ? ADDRESS_UNPROVEN : Infinity;
