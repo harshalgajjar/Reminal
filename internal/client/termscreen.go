@@ -365,11 +365,13 @@ func (s *sessionScreen) Cause() string {
 // empty, and a join would be painted a blank screen with no history, the
 // attention and login readers would read nothing. Without it, viewers are
 // given the raw output instead, as with REMINAL_SNAPSHOT=0, until one is
-// made again (rebuildScreenLocked). The person at the terminal is told the
-// first time; each drop leaves a line in the session's events log, with its
-// cause and nothing of what was on the screen. Caller holds screenMu, and
-// lets it go with unlockScreen, which gives the notice and the line; true
-// when it was dropped.
+// made again (rebuildScreenLocked). Each drop leaves a line in the session's
+// events log, with its cause and nothing of what was on the screen. The
+// person at the terminal is told nothing of the first, made good at the next
+// output, which would only land in the middle of their work; once, when a
+// copy made again fails too, that viewers may see it look off for a while.
+// Caller holds screenMu, and lets it go with unlockScreen, which gives the
+// notice and the line; true when it was dropped.
 func (a *Agent) dropFailedScreenLocked() bool {
 	if a.screen == nil {
 		return false
@@ -379,8 +381,8 @@ func (a *Agent) dropFailedScreenLocked() bool {
 		return false
 	}
 	l := &a.screenLost
-	if l.drops == 0 {
-		a.notifyLocked("  reminal: the copy of this session's screen stopped working (%v); viewers that join are sent its output instead.\n", err)
+	if l.drops == 1 {
+		a.notifyLocked("  reminal: rebuilding this session's screen for viewers. Until something new appears here, anyone who opens it may see it look a little off.\n")
 	}
 	// Failing again soon after the last was made: the output may be what
 	// breaks it, so wait before the next, longer each time.
