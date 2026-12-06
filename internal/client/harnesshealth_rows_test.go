@@ -268,6 +268,11 @@ var loginRowCases = []loginRowCase{
 	{prog: "gemini", row: " Waiting for authentication...", bottom: true},
 	{prog: "goose", row: "Waiting for authentication callback...", bottom: true},
 	{prog: "gemini", row: "Please set an Auth method in your ~/.gemini/settings.json or specify one of the following environment variables before running: GEMINI_API_KEY, GOOGLE_GENAI_USE_VERTEXAI, GOOGLE_GENAI_USE_GCA", bottom: true},
+	// Droid run non-interactively ("droid exec") with no login prints one red
+	// line and exits: the auth error, wrapped at run time in "Error during
+	// droid execution: " (the notice also stands without that wrapper).
+	// Recorded signed out in Docker.
+	{prog: "droid", row: "Error during droid execution: Authentication failed. Please log in using /login or set a valid FACTORY_API_KEY environment variable."},
 }
 
 // loginRowFrame is what sits under a row in these screens: an input box,

@@ -355,7 +355,12 @@ var harnessLoginScreens = map[string][]loginRow{
 		loginParagraphs("", "thissessionbelongsto",
 			`thissessionbelongstoanotherorganizationoraccountthantheoneyou.?resignedinto,soyourmessagewasnotsent\.`+
 				`switchbacktothatorganizationoraccounttocontinuethissession`,
-		)),
+		),
+		// Droid run non-interactively ("droid exec") with no login prints one
+		// red line and exits: its auth error, wrapped at run time in "Error
+		// during droid execution: ", so the notice also stands without that
+		// wrapper. (Recorded signed out in Docker.)
+		loginRows(`(?:errorduringdroidexecution:)?authenticationfailed\.pleaseloginusing/loginorsetavalidfactory_api_keyenvironmentvariable`)),
 	// Qwen Code: its provider menu (0.24: "Connect a Provider", a dialog
 	// taller than the rows read, so by its last choice), the steps of
 	// setting one up, and a login that lapsed.
