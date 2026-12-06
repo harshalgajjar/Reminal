@@ -103,6 +103,7 @@ func LoadResumeState() (*ResumeState, error) {
 		Name:      name,
 		Headless:  os.Getenv(envResumeHeadless) == "1",
 		Dump:      dump,
+		Term:      os.Getenv(envResumeTerm),
 		// The old agent set up a loopback handshake (prepareHandshake put the
 		// address on our argv); report registration back so it knows it may
 		// exit. Empty when nothing was passed — then nobody is waiting.
@@ -113,7 +114,7 @@ func LoadResumeState() (*ResumeState, error) {
 func scrubWindowsResumeEnv() {
 	for _, k := range []string{envResume, envResumeSessionID, envResumePIN,
 		envResumePinHash, envResumeToken, envResumeStartedAt, envResumeStartedAtNanos, envResumePTYSock,
-		envResumeName, envResumeHeadless, envResumeScrollback, envResumeScrollbackKey, envResumeRevoked} {
+		envResumeName, envResumeHeadless, envResumeScrollback, envResumeScrollbackKey, envResumeRevoked, envResumeTerm} {
 		_ = os.Unsetenv(k)
 	}
 }
@@ -197,17 +198,22 @@ func (a *Agent) executeRestart() error {
 	cmd.Env = append(cmd.Env, a.restartRevokedEnv()...)
 	dumpPath, dumpEnv := a.dumpScrollbackForRestart()
 	cmd.Env = append(cmd.Env, dumpEnv...)
+	// Numbered input stops here and goes with the session (restart_term.go);
+	// every way back to serving undoes it (resumeTermInput).
+	cmd.Env = append(cmd.Env, a.handOverTermInput()...)
 	// prepareHandshake appends --handshake-addr to argv (ignored by the
 	// resume path except for ParseHandshakeAddr) and sets the detach attrs.
 	recv, afterStart, err := prepareHandshake(cmd)
 	if err != nil {
 		a.restarting.Store(false) // nothing spawned — we remain sole owner
+		a.resumeTermInput()
 		removeScrollbackDump(dumpPath)
 		return err
 	}
 	if err := cmd.Start(); err != nil {
 		afterStart()
 		a.restarting.Store(false) // successor never existed — we remain sole owner
+		a.resumeTermInput()
 		removeScrollbackDump(dumpPath)
 		return fmt.Errorf("start successor: %w", err)
 	}
@@ -233,6 +239,7 @@ func (a *Agent) executeRestart() error {
 			// The successor never adopted the holder — we still own the
 			// shell, so reclaim sole ownership and keep serving.
 			a.restarting.Store(false)
+			a.resumeTermInput()
 			removeScrollbackDump(dumpPath)
 			session.LogRestore(a.sessionID, "restart onto %s did not happen: %v (pid %d)", exe, err, os.Getpid())
 			return fmt.Errorf("successor didn't come up (still serving on the old binary): %w", err)

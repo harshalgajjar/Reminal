@@ -127,6 +127,9 @@ jobs:
       - name: A restart just after typing
         if: always()
         run: SCRIPT=restart.mjs scripts/typing-stall-test/run.sh
+      - name: A line typed while the session restarts runs whole and once
+        if: always()
+        run: SCRIPT=restart.mjs CASES=during scripts/typing-stall-test/run.sh
       - name: Typed keys confirmed by the machine across a reconnect, never typed twice or out of order
         if: always()
         run: SCRIPT=stage2.mjs CASES=a,b,c,d,e,f,g,h,i scripts/typing-stall-test/run.sh
@@ -147,7 +150,8 @@ jobs:
       - name: Another tab's acks in the wait never confirm the old process's keys
         if: always()
         # Alone: it proves something only when the two tabs' stream numbers meet, and the cases before it in
-        # one run move them (its line says both numbers).
+        # one run move them (its line says both numbers). A machine that carries its stream numbers across
+        # a restart issues none again, so they no longer meet: the case then proves the chip alone.
         run: SCRIPT=stage2.mjs CASES=n scripts/typing-stall-test/run.sh
       - name: What was typed for one session is never sent to another, nor dropped on a switch
         if: always()

@@ -791,7 +791,7 @@ func NewAgentWith(version string, opts AgentOptions) (*Agent, error) {
 			}
 			migrate = true
 		}
-		return &Agent{
+		ag := &Agent{
 			sessionID:      r.SessionID,
 			pin:            r.PIN,
 			pinHash:        r.PinHash,
@@ -820,7 +820,10 @@ func NewAgentWith(version string, opts AgentOptions) (*Agent, error) {
 			handshakeAddr:  opts.HandshakeAddr,
 			name:           strings.TrimSpace(r.Name),
 			cwd:            currentCwd(),
-		}, nil
+		}
+		// Typed input the process before handed over (restart_term.go).
+		ag.takeTermInput(r.Term)
+		return ag, nil
 	}
 	id, err := session.NewID(8)
 	if err != nil {

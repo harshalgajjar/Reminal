@@ -133,6 +133,7 @@ func LoadResumeState() (*ResumeState, error) {
 		Headless:  os.Getenv(envResumeHeadless) == "1",
 		PTY:       pty.Attach(ptyFile, shellPid),
 		Dump:      dump,
+		Term:      os.Getenv(envResumeTerm),
 	}, nil
 }
 
@@ -140,7 +141,7 @@ func scrubUnixResumeEnv() {
 	for _, k := range []string{
 		envResume, envResumeSessionID, envResumePIN, envResumePinHash,
 		envResumeToken, envResumePTYFD, envResumeStartedAt, envResumeStartedAtNanos, envResumeHeadless,
-		envResumeScrollback, envResumeScrollbackKey, envResumeShellPID, envResumeRevoked,
+		envResumeScrollback, envResumeScrollbackKey, envResumeShellPID, envResumeRevoked, envResumeTerm,
 	} {
 		_ = os.Unsetenv(k)
 	}
@@ -172,6 +173,9 @@ func (a *Agent) executeRestart() error {
 	// after the fd dance (phase 2) would allocate megabytes and take buf's
 	// mutex with the netpoller already in a fragile state.
 	dumpPath, dumpEnv := a.dumpScrollbackForRestart()
+	// Numbered input stops here and goes with the session (restart_term.go);
+	// a restart that does not happen undoes it (resumeTermInput).
+	termEnv := a.handOverTermInput()
 
 	// Restore the host terminal to cooked mode so the new agent can
 	// re-enter raw mode and capture the correct "previous" state for
@@ -206,6 +210,7 @@ func (a *Agent) executeRestart() error {
 	// gets to see it. Default on most Go-opened fds is to set it.
 	if _, _, errno := syscall.Syscall(syscall.SYS_FCNTL, uintptr(ptyFD), uintptr(syscall.F_SETFD), 0); errno != 0 {
 		removeScrollbackDump(dumpPath)
+		a.resumeTermInput()
 		return fmt.Errorf("clear cloexec on pty fd %d: %w", ptyFD, errno)
 	}
 
@@ -231,9 +236,11 @@ func (a *Agent) executeRestart() error {
 	// (restart_revoked.go).
 	env = append(env, a.restartRevokedEnv()...)
 	env = append(env, dumpEnv...)
+	env = append(env, termEnv...)
 
 	if err := syscall.Exec(exe, []string{exe}, env); err != nil {
 		removeScrollbackDump(dumpPath)
+		a.resumeTermInput()
 		session.LogRestore(a.sessionID, "restart onto %s did not happen: %v (pid %d)", exe, err, os.Getpid())
 		return fmt.Errorf("exec %s: %w", exe, err)
 	}
