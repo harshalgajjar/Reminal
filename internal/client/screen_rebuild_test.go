@@ -36,11 +36,16 @@ func TestADroppedScreenIsRebuiltAndBacksOff(t *testing.T) {
 	box, _ := crypto.NewBox(key)
 	a := handoverAgent(t, box)
 	t.Cleanup(a.closeScreen)
-	shows := func(what string) bool {
-		t.Helper()
-		frame, _ := a.snapshotFrame()
-		return strings.Contains(stripANSI(frame), what)
+	// What a join is made from: the copy's history and its screen.
+	copyText := func() string {
+		a.screenMu.Lock()
+		defer a.screenMu.Unlock()
+		if a.screen == nil {
+			return ""
+		}
+		return stripANSI(strings.Join(a.screen.History(), "\n") + "\n" + a.screen.Render())
 	}
+	shows := func(what string) bool { return strings.Contains(copyText(), what) }
 	fail := func() {
 		t.Helper()
 		failScreen(a)
@@ -52,12 +57,18 @@ func TestADroppedScreenIsRebuiltAndBacksOff(t *testing.T) {
 
 	a.record([]byte("MARKOLD\r\n"))
 	fail()
+	if frame, _ := a.snapshotFrame(); frame != "" {
+		t.Fatal("a join was painted from a dropped copy")
+	}
 	a.record([]byte("after\r\n"))
 	if !a.haveScreen() {
 		t.Fatal("no copy of the screen was made again after the first failure")
 	}
 	if !shows("after") || shows("MARKOLD") {
-		t.Error("the copy made again is not of the output from then on alone")
+		t.Errorf("the copy made again is not of the output from then on alone: %q", copyText())
+	}
+	if frame, _ := a.snapshotFrame(); frame == "" {
+		t.Error("a join is not painted from the copy made again")
 	}
 
 	// Failing again soon after: none until a wait, longer each time.
