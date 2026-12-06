@@ -1,6 +1,7 @@
 import { closeBack } from "./closeback";
 import { placeCode, placeFromTrace } from "./place";
 import type { Attachment, TunnelMeta } from "./types";
+import { FORWARDABLE_TYPES } from "./forwardable";
 import { ALARM_ARMS, armAlarm, type AlarmArms } from "./alarm";
 import { BodyBudget, readBody } from "./body";
 import {
@@ -110,6 +111,16 @@ type PendingTunnelReq = {
 // every viewer-tagged socket. A person has a few; refused before accepting,
 // so nobody can open sockets on a session without end.
 export const MAX_VIEWER_SOCKETS = 64;
+// Of those, how many may be sockets that have not done a handshake (see
+// Attachment.proven). The room checks no PIN, so such a socket is anyone who
+// knows the session id: they are held to a few places of their own, and a new
+// socket takes the place of the oldest of them, so they can never keep a
+// viewer out. A real viewer does its handshake as soon as it is let in.
+export const MAX_UNPROVEN_VIEWERS = 8;
+// And while the machine is here, an unproven socket is let go after this
+// long: past HANDSHAKE_REFILL_MS, so a viewer told to wait (pake_busy) has
+// had its turn first.
+export const UNPROVEN_VIEWER_MS = 90 * 1000;
 
 // Largest request body we'll relay. Matches the agent's assembled-body ceiling
 // (maxTunnelResponse), so anything bigger would be truncated into garbage
@@ -250,7 +261,7 @@ export class SessionRoom {
 
     // Refused before accepting, as a visitor past its cap is: no socket, and
     // no accept-then-close churn to pay for.
-    if (role === "viewer" && this.getSockets("viewer").length >= MAX_VIEWER_SOCKETS) {
+    if (role === "viewer" && !this.roomForViewer()) {
       return new Response("reminal: too many viewers on this session\n", { status: 503 });
     }
 
@@ -290,7 +301,8 @@ export class SessionRoom {
     // Where this socket came in: an agent is told it with where the session
     // is served (relayPlace); a viewer is told its own, and nothing more.
     const edge = placeCode(request.headers.get("x-reminal-edge"));
-    server.serializeAttachment({ role, authed: false, src, ...(edge ? { edge } : {}) } satisfies Attachment);
+    server.serializeAttachment({ role, authed: false, src, ...(edge ? { edge } : {}),
+      ...(role === "viewer" ? { at: Date.now() } : {}) } satisfies Attachment);
     this.state.acceptWebSocket(server);
 
     // The expiry alarm is pushed out to LIVE_EXPIRY_MS once this connection
@@ -342,6 +354,8 @@ export class SessionRoom {
       } catch {
         // not JSON — fall through (no encrypted-binary path for tunnel)
       }
+      // Nor is text from a viewer that is not a message.
+      if (attachment.role === "viewer" && attachment.authed && (!parsed || typeof parsed !== "object")) return;
 
       if (parsed) {
         if (!attachment.authed) {
@@ -370,11 +384,18 @@ export class SessionRoom {
           // as "src": the agent reads field names without regard to case (and
           // the last spelling wins), and this room acts by the exact ones.
           if (Object.keys(parsed).some((k) => (k !== "type" && k.toLowerCase() === "type") || (k !== "src" && /^[sSſ][rR][cC]$/.test(k)))) return;
+          // And only what the Go relay would pass on (forwardable.ts).
+          if (typeof parsed.type !== "string" || !FORWARDABLE_TYPES.has(parsed.type)) return;
           // The source tag is this room's to set, never the client's: set on
           // the handshakes that carry one, removed from everything else.
           if (parsed.type === "own_init") {
             parsed.src = attachment.src ?? "";
             message = JSON.stringify(parsed);
+            // Proven when the machine answers it (own_resp, below), which it
+            // does only for one of its owners.
+            if (!attachment.proven && typeof parsed.ex_id === "string" && this.agentPresent()) {
+              ws.serializeAttachment({ ...attachment, owning: [...(attachment.owning ?? []).slice(-3), parsed.ex_id] } satisfies Attachment);
+            }
           } else if (parsed.type !== "pake_init" && parsed.type !== "kex_init" && parsed.src !== undefined) {
             delete parsed.src;
             message = JSON.stringify(parsed);
@@ -387,6 +408,9 @@ export class SessionRoom {
                 ws.send(JSON.stringify({ type: "pake_busy", ex_id: parsed.ex_id, retry_ms: retry }));
                 return;
               }
+              // A handshake let through, paced per address: this socket is
+              // a viewer, not one held open to take a place.
+              if (!attachment.proven) ws.serializeAttachment({ ...attachment, proven: true } satisfies Attachment);
             }
             message = JSON.stringify(parsed);
           }
@@ -427,8 +451,12 @@ export class SessionRoom {
     }
 
     if (attachment.role === "agent") {
+      const owned = this.ownerAnswered(message);
       for (const v of this.getSockets("viewer")) {
         const att = v.deserializeAttachment() as Attachment;
+        if (owned && !att?.proven && att?.owning?.includes(owned)) {
+          v.serializeAttachment({ ...att, proven: true, owning: undefined } satisfies Attachment);
+        }
         if (att?.authed && !att.parked && v.readyState === WebSocket.OPEN) {
           v.send(message);
         }
@@ -709,7 +737,8 @@ export class SessionRoom {
     const agentAuthed = (await this.state.storage.get<boolean>("agentAuthed")) ?? false;
     if (!agentAuthed) return "session not ready";
     await this.state.storage.put("viewerAuthed", true);
-    ws.serializeAttachment({ role: "viewer", authed: true, src: attachment.src } satisfies Attachment);
+    ws.serializeAttachment({ role: "viewer", authed: true, src: attachment.src,
+      ...(attachment.at ? { at: attachment.at } : {}) } satisfies Attachment);
     // A viewer is told where its OWN socket came in, which it could find out
     // for itself, and never where the session is served (place.ts).
     ws.send(JSON.stringify(attachment.edge ? { type: "auth_ok", relay: { edge: attachment.edge } } : { type: "auth_ok" }));
@@ -1697,6 +1726,36 @@ export class SessionRoom {
       if (att?.role === role && !att.rejected) return ws;
     }
     return null;
+  }
+
+  // ownerAnswered is the exchange id of an agent's own_resp (the machine let
+  // an owner in), or "".
+  private ownerAnswered(message: string | ArrayBuffer): string {
+    if (typeof message !== "string" || !message.includes('"own_resp"')) return "";
+    try {
+      const m = JSON.parse(message);
+      return m?.type === "own_resp" && typeof m.ex_id === "string" ? m.ex_id : "";
+    } catch {
+      return "";
+    }
+  }
+
+  // roomForViewer makes a place for one more viewer socket, if it can: an
+  // unproven socket past UNPROVEN_VIEWER_MS (while the machine is here) is let
+  // go, and then the oldest unproven ones until both caps have room. False
+  // only when every place is held by a proven socket.
+  private roomForViewer(): boolean {
+    const live = this.getSockets("viewer").filter((v) => v.readyState !== WebSocket.CLOSING && v.readyState !== WebSocket.CLOSED);
+    const at = (v: WebSocket) => (v.deserializeAttachment() as Attachment)?.at ?? 0;
+    const unproven = live.filter((v) => !(v.deserializeAttachment() as Attachment)?.proven).sort((a, b) => at(a) - at(b));
+    let total = live.length;
+    const stale = this.agentPresent() ? Date.now() - UNPROVEN_VIEWER_MS : -Infinity;
+    while (unproven.length > 0 && (unproven.length >= MAX_UNPROVEN_VIEWERS || total >= MAX_VIEWER_SOCKETS || (at(unproven[0]) > 0 && at(unproven[0]) < stale))) {
+      const v = unproven.shift()!;
+      total--;
+      try { v.close(4008, "made way for another viewer"); } catch { /* already closing */ }
+    }
+    return total < MAX_VIEWER_SOCKETS;
   }
 
   private getSockets(role: string): WebSocket[] {
