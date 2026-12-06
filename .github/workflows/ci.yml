@@ -60,6 +60,22 @@ jobs:
         working-directory: third_party/ultraviolet
         run: go vet ./... && go test -race ./...
 
+  # The relay Worker's TypeScript, checked the way it is deployed. The Go
+  # tests above never compile it, so a type error in cloudflare/src could
+  # merge with everything else green.
+  worker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Worker (tsc)
+        working-directory: cloudflare
+        run: |
+          npm ci --silent
+          npx tsc --noEmit -p .
+
   # reminal upgraded in place, in a browser (scripts/browser-test, MODE=upgrade):
   # the release before this commit is used in a browser profile, the browser
   # is closed, this commit's reminal takes its place at the same paths, and

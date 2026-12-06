@@ -37,8 +37,9 @@ var (
 )
 
 // compile builds the module once for every Terminal. A call into an instance
-// is bounded in time (callLimit): past it, the instance is closed and the
-// call gives an error, so a module that spins never holds its caller.
+// is bounded in CPU time (callLimit, cpulimit.go): past it, the instance is
+// closed and the call gives an error, so a module that spins never holds its
+// caller.
 func compile() (wazero.Runtime, wazero.CompiledModule, error) {
 	compileOnce.Do(func() {
 		ctx := context.Background()
@@ -50,7 +51,9 @@ func compile() (wazero.Runtime, wazero.CompiledModule, error) {
 
 // callLimit bounds one call into the instance: a write of what a program
 // wrote, a resize, a read of one value. formatLimit bounds one into the
-// formatter, which reads the whole scrollback. Variables for the tests.
+// formatter, which reads the whole scrollback. Both are CPU time the
+// process spends while the call runs (cpuLimit), never the clock's.
+// Variables for the tests.
 var (
 	callLimit   = 2 * time.Second
 	formatLimit = 10 * time.Second
@@ -620,9 +623,11 @@ func (v *Terminal) call(name string, args ...uint64) uint64 {
 	if limit == 0 {
 		limit = callLimit
 	}
-	ctx, cancel := context.WithTimeout(v.ctx, limit)
-	defer cancel()
+	// Bounded by the CPU time it spends, not the clock's (cpulimit.go).
+	ctx := newOverCPU(v.ctx)
+	stop := cpuLimit(limit, ctx.end)
 	r, err := f.Call(ctx, args...)
+	stop()
 	if err != nil {
 		v.err = fmt.Errorf("vtwasm: %s: %w", name, err)
 		return 0

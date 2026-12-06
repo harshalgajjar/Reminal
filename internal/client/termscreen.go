@@ -11,9 +11,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	uv "github.com/charmbracelet/ultraviolet"
 
+	"reminal/internal/session"
 	"reminal/internal/vtwasm"
 )
 
@@ -343,13 +345,33 @@ func splitRows(out string) []string {
 // sgrReset turns every colour and style off.
 const sgrReset = "\x1b[0m"
 
+// Cause is why it can no longer be used (Err), named for a log: its
+// terminal's own failure (vtwasm.Cause), else a write it refused, with that
+// write's kind; "" while it can be used.
+func (s *sessionScreen) Cause() string {
+	if err := s.t.Err(); err != nil {
+		return vtwasm.Cause(err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failed != nil {
+		return "write refused: " + vtwasm.Cause(s.failed)
+	}
+	return ""
+}
+
 // dropFailedScreenLocked stops using the session's screen once its terminal
-// has failed (sessionScreen.Err), and says so once: every read of it would
-// be empty, and a join would be painted a blank screen with no history, the
+// has failed (sessionScreen.Err), and says so: every read of it would be
+// empty, and a join would be painted a blank screen with no history, the
 // attention and login readers would read nothing. Without it, viewers are
-// given the raw output instead, as with REMINAL_SNAPSHOT=0. Caller holds
-// screenMu, and lets it go with unlockScreen, which gives the notice; true
-// when it was dropped.
+// given the raw output instead, as with REMINAL_SNAPSHOT=0, until one is
+// made again (rebuildScreenLocked). Each drop leaves a line in the session's
+// events log, with its cause and nothing of what was on the screen. The
+// person at the terminal is told nothing of the first, made good at the next
+// output, which would only land in the middle of their work; once, when a
+// copy made again fails too, that viewers may see it look off for a while.
+// Caller holds screenMu, and lets it go with unlockScreen, which gives the
+// notice and the line; true when it was dropped.
 func (a *Agent) dropFailedScreenLocked() bool {
 	if a.screen == nil {
 		return false
@@ -358,12 +380,80 @@ func (a *Agent) dropFailedScreenLocked() bool {
 	if err == nil {
 		return false
 	}
-	a.notifyLocked("  reminal: the copy of this session's screen stopped working (%v); viewers that join are sent its output instead.\n", err)
+	l := &a.screenLost
+	if l.drops == 1 {
+		a.notifyLocked("  reminal: rebuilding this session's screen for viewers. Until something new appears here, anyone who opens it may see it look a little off.\n")
+	}
+	// Failing again soon after the last was made: the output may be what
+	// breaks it, so wait before the next, longer each time.
+	now := screenNow()
+	if l.drops > 0 && now.Sub(l.builtAt) < screenRebuildCalm {
+		l.wait = min(max(2*l.wait, screenRebuildFirst), screenRebuildMax)
+	} else {
+		l.wait = 0
+	}
+	l.drops++
+	l.retryAt = now.Add(l.wait)
+	why, _, _ := strings.Cut(err.Error(), "\n") // not wazero's stack trace
+	next := "at the next output"
+	if l.wait > 0 {
+		next = "at the next output after " + l.wait.String()
+	}
+	a.screenLogs = append(a.screenLogs, fmt.Sprintf("copy of the screen dropped (%d this session): %s (%s); made again %s",
+		l.drops, a.screen.Cause(), why, next))
 	a.screen.Close()
 	a.screen = nil
 	a.resizeSegs = nil
 	a.segsGen++
 	return true
+}
+
+// screenLoss is what a session keeps of its copies of the screen that
+// failed: how many, and when one may be made again.
+type screenLoss struct {
+	drops   int
+	builtAt time.Time     // when one was last made again
+	wait    time.Duration // the last drop's wait before the next
+	retryAt time.Time     // one is made again from then on; zero, none dropped
+}
+
+// A copy that fails within screenRebuildCalm of being made again waits
+// before the next: screenRebuildFirst, then twice the last wait, at most
+// screenRebuildMax. One that fails later than that is made again at once.
+const (
+	screenRebuildCalm  = 10 * time.Minute
+	screenRebuildFirst = time.Minute
+	screenRebuildMax   = time.Hour
+)
+
+// rebuildScreenLocked makes the session's copy of its screen again once one
+// was dropped (dropFailedScreenLocked) and its wait is over: fresh, at the
+// terminal's size and with the session's bound on its scrollback, so joins,
+// the login and limit reads and transcripts come back. Called as output is
+// recorded, before it is written, so the copy is of the output from then
+// on: what came before is not replayed into it, as it may be what broke the
+// last one, and a copy made on a read alone would be blank where the raw
+// output shows something. Caller holds screenMu.
+func (a *Agent) rebuildScreenLocked() {
+	l := &a.screenLost
+	if a.screen != nil || l.retryAt.IsZero() {
+		return
+	}
+	now := screenNow()
+	if now.Before(l.retryAt) {
+		return
+	}
+	cols, rows := a.screenGeometry()
+	scr, err := newSessionScreen(int(cols), int(rows), a.scrollbackLines)
+	if err != nil {
+		l.retryAt = now.Add(max(l.wait, screenRebuildFirst))
+		a.screenLogs = append(a.screenLogs, fmt.Sprintf("copy of the screen not made again: %v", err))
+		return
+	}
+	a.screen = scr
+	a.sbLen = 0 // fresh emulator: the shrink watch starts from empty
+	l.builtAt, l.retryAt = now, time.Time{}
+	a.screenLogs = append(a.screenLogs, fmt.Sprintf("copy of the screen made again at %dx%d", cols, rows))
 }
 
 // notifyLocked keeps a notice for the person at the terminal until screenMu
@@ -376,18 +466,26 @@ func (a *Agent) notifyLocked(format string, args ...interface{}) {
 }
 
 // unlockScreen lets screenMu go and gives the notices kept under it
-// (notifyLocked), in order, now that nothing waits on the lock.
+// (notifyLocked), in order, and keeps its lines for the events log, now
+// that nothing waits on the lock.
 func (a *Agent) unlockScreen() {
-	notices := a.screenNotices
-	a.screenNotices = nil
+	notices, logs := a.screenNotices, a.screenLogs
+	a.screenNotices, a.screenLogs = nil, nil
 	a.screenMu.Unlock()
 	for _, n := range notices {
 		screenNotify(n)
+	}
+	for _, l := range logs {
+		session.LogRestore(a.sessionID, "%s", l)
 	}
 }
 
 // screenNotify gives a notice kept under screenMu; agentNotify, but for a test.
 var screenNotify = func(notice string) { agentNotify("%s", notice) }
+
+// screenNow is the time a copy of the screen is dropped and made again at;
+// time.Now, but for a test.
+var screenNow = time.Now
 
 // haveScreen says the session has a copy of its screen to join from.
 func (a *Agent) haveScreen() bool {
