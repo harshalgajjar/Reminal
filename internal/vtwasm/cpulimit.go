@@ -19,11 +19,22 @@ import (
 // closed, and the session's copy of its screen was gone for good. Two
 // sessions on one loaded machine lost theirs minutes apart.
 //
-// The process's CPU time, not the calling thread's: each session runs in a
-// process of its own, and what else its process does while a call runs (a
-// viewer's frames, its scrollback's encryption) is little beside the call.
-// Where the process's CPU time cannot be read (cpuTime's fallback), the
-// clock's time stands in, as before.
+// The process's CPU time, not the calling thread's. What else the process
+// does while a call runs (a viewer's frames, its scrollback's encryption)
+// counts toward the call, and that is safe both ways:
+//   - It never stops a call sooner than the clock's limit did. The limit is
+//     first looked at once it has passed on the clock, so the most the rest
+//     of the process can do is stop a call at the time the old limit would
+//     have.
+//   - It never hides a module that spins. The process's CPU time is never
+//     less than the calling thread's, so a spin reaches the limit at least
+//     as soon as the thread's own count would.
+// The thread's own count would be exact only on a machine that is both
+// starved and busy in this same process. Reading another thread's CPU time
+// is not open to a build without cgo on darwin (it needs mach's
+// thread_info) and is a different call on each system, so one rule
+// everywhere is kept. Where the process's CPU time cannot be read
+// (cpuTime's fallback), the clock's time stands in, as before.
 
 // processCPU is the CPU time the process has spent; a variable for the tests.
 var processCPU = cpuTime

@@ -12,6 +12,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -348,6 +349,35 @@ func TestABusyMachineSlowsACallButNeverClosesTheTerminal(t *testing.T) {
 	}
 	if _, err := v.Write([]byte("after\r\n")); err != nil {
 		t.Fatalf("the terminal after: %v", err)
+	}
+}
+
+// The limit counts the whole process's CPU time, so the rest of the process
+// working while a call runs counts toward the call. That never stops a call
+// sooner than the clock's limit did: the limit is first looked at once it
+// has passed on the clock. Here a process whose other work spends an hour of
+// CPU time at once: the call is stopped, but not before its limit's time on
+// the clock.
+func TestTheRestOfTheProcessNeverStopsACallBeforeItsLimitOnTheClock(t *testing.T) {
+	var reads atomic.Int32
+	cpuAs(t, func() time.Duration {
+		if reads.Add(1) == 1 {
+			return 0 // when the call starts
+		}
+		return time.Hour
+	})
+	const limit = 50 * time.Millisecond
+	t0 := time.Now()
+	stopped := make(chan time.Duration, 1)
+	stop := cpuLimit(limit, func() { stopped <- time.Since(t0) })
+	defer stop()
+	select {
+	case d := <-stopped:
+		if d < limit {
+			t.Fatalf("stopped after %v, before its limit (%v) on the clock", d, limit)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a call past its limit of CPU time was never stopped")
 	}
 }
 
