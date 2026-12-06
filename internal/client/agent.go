@@ -243,7 +243,14 @@ type Agent struct {
 	conhostClear conhostClearFilter
 	// screenNotices are notices for the terminal kept while screenMu is held
 	// (notifyLocked), given as it is let go (unlockScreen). Guarded by screenMu.
-	screenNotices   []string
+	screenNotices []string
+	// screenLogs are lines for the session's events log kept the same way,
+	// kept as it is let go. Guarded by screenMu.
+	screenLogs []string
+	// screenLost is what this session keeps of its copies of the screen
+	// that failed, and when one is made again (rebuildScreenLocked).
+	// Guarded by screenMu.
+	screenLost      screenLoss
 	scrollbackBytes int // byte cap on a snapshot's history (0 = no cap)
 
 	writeMu sync.Mutex // serializes WS writes; safe across sender/reader goroutines
@@ -784,7 +791,7 @@ func NewAgentWith(version string, opts AgentOptions) (*Agent, error) {
 			}
 			migrate = true
 		}
-		return &Agent{
+		ag := &Agent{
 			sessionID:      r.SessionID,
 			pin:            r.PIN,
 			pinHash:        r.PinHash,
@@ -813,7 +820,10 @@ func NewAgentWith(version string, opts AgentOptions) (*Agent, error) {
 			handshakeAddr:  opts.HandshakeAddr,
 			name:           strings.TrimSpace(r.Name),
 			cwd:            currentCwd(),
-		}, nil
+		}
+		// Typed input the process before handed over (restart_term.go).
+		ag.takeTermInput(r.Term)
+		return ag, nil
 	}
 	id, err := session.NewID(8)
 	if err != nil {
@@ -2557,8 +2567,7 @@ func (a *Agent) initScreen() {
 	if a.term != nil {
 		ptySize = a.term.Getsize
 	}
-	applied := a.sizeBook.lastApplied()
-	cols, rows := resolveSeedGeometry(applied.cols, applied.rows, ptySize)
+	cols, rows := a.screenGeometry()
 	// A session started in the background has no size at all until someone
 	// opens it: no host terminal gave it one and no viewer has. Programs that
 	// size themselves to the terminal then draw NOTHING — Codex and the
@@ -2593,6 +2602,17 @@ func (a *Agent) initScreen() {
 	a.startAttention()
 }
 
+// screenGeometry is the size a copy of the screen is made at: the size last
+// applied to the terminal, else the terminal's own (resolveSeedGeometry).
+func (a *Agent) screenGeometry() (cols, rows uint16) {
+	var ptySize func() (uint16, uint16, error)
+	if a.term != nil {
+		ptySize = a.term.Getsize
+	}
+	applied := a.sizeBook.lastApplied()
+	return resolveSeedGeometry(applied.cols, applied.rows, ptySize)
+}
+
 // record is the single path that commits a chunk of plaintext output to both
 // the emulator and the scrollback buffer, under screenMu. Doing both under one
 // lock keeps the invariant the snapshot relies on: the emulator's state always
@@ -2601,6 +2621,7 @@ func (a *Agent) initScreen() {
 func (a *Agent) record(p []byte) {
 	a.screenMu.Lock()
 	p = a.conhostClear.feed(p)
+	a.rebuildScreenLocked()
 	if a.screen != nil {
 		_, _ = a.screen.Write(p)
 		a.dropFailedScreenLocked()

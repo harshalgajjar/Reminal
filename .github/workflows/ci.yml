@@ -60,6 +60,22 @@ jobs:
         working-directory: third_party/ultraviolet
         run: go vet ./... && go test -race ./...
 
+  # The relay Worker's TypeScript, checked the way it is deployed. The Go
+  # tests above never compile it, so a type error in cloudflare/src could
+  # merge with everything else green.
+  worker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Worker (tsc)
+        working-directory: cloudflare
+        run: |
+          npm ci --silent
+          npx tsc --noEmit -p .
+
   # reminal upgraded in place, in a browser (scripts/browser-test, MODE=upgrade):
   # the release before this commit is used in a browser profile, the browser
   # is closed, this commit's reminal takes its place at the same paths, and
@@ -111,6 +127,9 @@ jobs:
       - name: A restart just after typing
         if: always()
         run: SCRIPT=restart.mjs scripts/typing-stall-test/run.sh
+      - name: A line typed while the session restarts runs whole and once
+        if: always()
+        run: SCRIPT=restart.mjs CASES=during scripts/typing-stall-test/run.sh
       - name: Typed keys confirmed by the machine across a reconnect, never typed twice or out of order
         if: always()
         run: SCRIPT=stage2.mjs CASES=a,b,c,d,e,f,g,h,i scripts/typing-stall-test/run.sh
@@ -131,7 +150,8 @@ jobs:
       - name: Another tab's acks in the wait never confirm the old process's keys
         if: always()
         # Alone: it proves something only when the two tabs' stream numbers meet, and the cases before it in
-        # one run move them (its line says both numbers).
+        # one run move them (its line says both numbers). A machine that carries its stream numbers across
+        # a restart issues none again, so they no longer meet: the case then proves the chip alone.
         run: SCRIPT=stage2.mjs CASES=n scripts/typing-stall-test/run.sh
       - name: What was typed for one session is never sent to another, nor dropped on a switch
         if: always()

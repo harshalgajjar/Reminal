@@ -17,7 +17,8 @@
 #   KEYS       how many keys mbb.mjs types (default 90)
 # mbb.mjs: every key on screen once and in order in every case; with the
 # direct channel healthy, no key over 1 s and no socket opened anew.
-# restart.mjs: a line typed just before the session is restarted runs once.
+# restart.mjs: a line typed just before the session is restarted runs once;
+#   with CASES=during, a line typed while it restarts runs whole and once.
 # Nothing here touches the host's reminal.
 set -euo pipefail
 cd "$(dirname "$0")"

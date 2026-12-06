@@ -73,7 +73,7 @@ func (a *Agent) hostInfoMsg(withPIN bool) (protocol.Message, bool) {
 	info.Name = a.name
 	info.Voice = true
 	a.metaMu.Unlock()
-	info.TermLink, info.TermAck, info.TermEpoch = true, true, termEpoch // as the offer says them
+	info.TermLink, info.TermAck, info.TermEpoch, info.TermFrom = true, true, termEpoch, termFrom // as the offer says them
 	// Owners connect PIN-free, so the browser never typed the PIN. The share
 	// menu still needs it to mint a Join link / `reminal connect` line, and
 	// asks for it (handleHostInfo); the viewer holds it in memory for that
@@ -208,9 +208,10 @@ type HostInfo struct {
 	// never connects) asks for acknowledgements as well: then what it typed is
 	// confirmed by the machine, not guessed from an echo, and only what was
 	// truly not typed is offered to send again.
-	TermLink  bool   `json:"termLink,omitempty"`
-	TermAck   bool   `json:"termAck,omitempty"`
-	TermEpoch string `json:"termEpoch,omitempty"`
+	TermLink  bool     `json:"termLink,omitempty"`
+	TermAck   bool     `json:"termAck,omitempty"`
+	TermEpoch string   `json:"termEpoch,omitempty"`
+	TermFrom  []string `json:"termFrom,omitempty"`
 }
 
 // gatherHostInfo collects the cross-platform basics, then lets the per-OS hook

@@ -440,8 +440,8 @@
       // the known one; another tag is for the offer, an ack or agent_online
       // to say.
       if (info.termLink || info.termAck) {
-        if (termProcWaiting()) termProcTag(info.termEpoch);
-        else if (termCaps.sid !== sessionId || !termCaps.epoch || info.termEpoch === termCaps.epoch) termCapsSeen(info);
+        if (termProcWaiting()) termProcTag(info.termEpoch, info.termFrom);
+        else if (termCaps.sid !== sessionId || !termCaps.epoch || info.termEpoch === termCaps.epoch || (Array.isArray(info.termFrom) && info.termFrom.includes(termCaps.epoch))) termCapsSeen(info);
       }
       // The panel was opened before the host had told us anything; now that it
       // has, ask the one question the panel exists to answer.
@@ -6983,6 +6983,10 @@
         a2v: await frameKeyFrom(sessionKeyRaw, 'reminal-frame-v1 agent-to-viewer'),
         v2a: await frameKeyFrom(sessionKeyRaw, 'reminal-frame-v1 viewer-to-agent'),
         stream: dv.getUint32(0), inLast: Number(dv.getBigUint64(4)), outCtr: 0,
+        // Which session key this handshake is under (a digest, never the key):
+        // the same process tag under another key is a machine restarted in
+        // place, where frames on this stream no longer open (liveOrphansFlush).
+        kid: u8ToBase64(new Uint8Array(await crypto.subtle.digest('SHA-256', sessionKeyRaw))).slice(0, 16),
         // The agent's frame counter when it issued this handshake: a process
         // that restarted counts from 0 again (liveOrphansFlush).
         agentAt: Number(dv.getBigUint64(4)),
@@ -7298,8 +7302,8 @@
         // dropping here is cleaner.
         if (!authed || !cryptoKey) return false;
         if (msg.type === 'data') {
-          const plain = msg.data;
-          msg = { type: 'data', data: await encrypt(cryptoKey, Uint8Array.from(atob(msg.data), c => c.charCodeAt(0))) };
+          const plain = msg.data, key = cryptoKey;
+          msg = { type: 'data', data: await encrypt(key, Uint8Array.from(atob(msg.data), c => c.charCodeAt(0))) };
           // Still this session's socket after the await, before it is numbered:
           // a piece numbered and then not sent would be held again and numbered
           // anew, and its first number could still be typed on the channel.
@@ -7310,7 +7314,7 @@
           if (n) {
             msg.seq = n;
             termLastSt = st; termLastSid = sessionId; // stage 2: the count a reconnect links to
-            termRemember(st, n, msg.data, plain);
+            termRemember(st, n, msg.data, plain, key);
             if (direct) { try { rtcTerm.send(JSON.stringify({ s: st.stream, n, data: msg.data })); if (typeDiag) typeDiag.sent('direct'); } catch (_) {} }
           }
         } else {
@@ -13549,19 +13553,33 @@
     // order, the machine types from the first it has not, and drops the rest.
     // Then nothing waits on a relay that is slow at the moment the channel
     // comes up.
-    // (st.termSent: [{ n, data, plain, at }], n ascending: data as sent, under
-    // the session key; plain, what was typed, for typedLedger.) A piece is let
+    // (st.termSent: [{ n, data, plain, at, key }], n ascending: data as sent,
+    // under the session key key; plain, what was typed, for typedLedger and
+    // for termRekey.) A piece is let
     // go only once something has come back on its socket after it was sent
     // (st.inAt, noteInbound) and it is past TERM_RESEND_MS or TERM_RESEND_MAX:
     // one nothing has come back after is kept, however old, never dropped.
     const TERM_RESEND_MS = 15000, TERM_RESEND_MAX = 256;
-    function termRemember(st, n, data, plain) {
+    function termRemember(st, n, data, plain, key) {
       const termSent = st.termSent;
-      termSent.push({ n, data, plain, at: Date.now() });
+      termSent.push({ n, data, plain, at: Date.now(), key });
       // stage 2: with acks (st.acks), only an acked piece is let go (onTermAck).
       while (termSent.length && (st.acks ? termSent[0].acked : termSent[0].at < (st.inAt || 0)) &&
              (termSent.length > TERM_RESEND_MAX || Date.now() - termSent[0].at > TERM_RESEND_MS)) termSent.shift();
       typedLedgerChanged();
+    }
+    // termRekey puts kept pieces under the session key now, from what was
+    // typed. A machine restarted in place goes on as the same process (its
+    // tag, counts and streams carried over) with a new session key, so a
+    // piece sent again as it was first sent would not open there: it would
+    // be dropped unacked. A piece already under this key is left as it is.
+    async function termRekey(pieces) {
+      const key = cryptoKey;
+      if (!key) return;
+      for (const p of pieces) {
+        if (p.key === key || !p.plain) continue;
+        try { p.data = await encrypt(key, base64ToU8(p.plain)); p.key = key; } catch (_) {}
+      }
     }
     // A run that begins at the stream's piece 1 is not sent again: a machine
     // whose count was cleared (its table full) would take it all as new.
@@ -13647,6 +13665,17 @@
         if (s2) again = g.pieces.filter((p) => !p.acked);
         if (!again.length) { g.state = 'resent'; continue; }
         if (!s2 && (g.st.acks || !g.st.numbers || again[0].n === 1 || !liveSameProcess(g))) { g.state = 'undelivered'; continue; } // a machine that acks: its tag is the proof, never the channel
+        if (s2 && g.st.kid !== sealState.kid) {
+          // The same process tag under another session key: a machine restarted
+          // in place that carried its input over. A frame on the old stream
+          // cannot open there, so this stream is linked to the old count and
+          // the unacked pieces go again on it, under this key (termLinkOk).
+          // No link possible: they are said undelivered, never typed twice.
+          if (sealState.linkPending && sealState.linkPending.prev === g.st) continue; // its link is under way
+          if (termCapable() && !sealState.linkPending && !sealState.termSent && g.st.termN && g.st.stream) termLinkSend(sealState, g.st);
+          else g.state = 'undelivered';
+          continue;
+        }
         for (const p of again) sock.sendAs(JSON.stringify({ type: 'data', data: p.data, seq: p.n }), g.st);
         g.state = 'resent';
         sealState.relayFirst = true;
@@ -13739,28 +13768,46 @@
     // termCaps: the session whose machine process takes term_link (link) and
     // acks (acks: the offer's termAck, or termLink on builds before it), and
     // that process's tag (epoch: the offer's termEpoch, or the first ack's e).
-    let termCaps = { sid: '', link: false, acks: false, epoch: '' };
+    let termCaps = { sid: '', link: false, acks: false, epoch: '', from: [] };
     let termLastSt = null, termLastSid = '';  // the handshake state that last numbered input, and its session
     const termCapable = () => !!(termCaps.link && termCaps.sid === sessionId);
     const termAcking = () => !!(termCaps.acks && termCaps.sid === sessionId);
     // The offer: what this machine takes, and its process's tag. Another tag
     // for the same session is another process: as agent_online (termProcGone).
+    // A process that carries on from another (a machine restarted in place
+    // hands its typed input over) says that one's tag in termFrom: a count of
+    // the old tag goes on as the new one's (termRetag), not taken as gone.
     function termCapsSeen(payload) {
       const epoch = typeof payload.termEpoch === 'string' ? payload.termEpoch : '';
-      if (termCaps.sid === sessionId && termCaps.epoch && epoch && epoch !== termCaps.epoch) { termProcGone(); termCapsForget(); }
-      termCaps = { sid: sessionId, link: !!payload.termLink, acks: !!(payload.termAck || payload.termLink), epoch: epoch || (termCaps.sid === sessionId ? termCaps.epoch : '') };
+      const from = Array.isArray(payload.termFrom) ? payload.termFrom.filter((x) => typeof x === 'string' && x) : [];
+      if (termCaps.sid === sessionId && termCaps.epoch && epoch && epoch !== termCaps.epoch) {
+        if (from.includes(termCaps.epoch)) termRetag(termCaps.epoch, epoch);
+        else { termProcGone(); termCapsForget(); }
+      }
+      termCaps = { sid: sessionId, link: !!payload.termLink, acks: !!(payload.termAck || payload.termLink), epoch: epoch || (termCaps.sid === sessionId ? termCaps.epoch : ''), from };
       if (sealState && !sealState.termEpoch) sealState.termEpoch = termCaps.epoch;
       termAskAcks(sealState);
-      // Waiting since agent_online: this tag says whether it was the same process.
-      if (termProcWaiting()) termProcWaitEnd(!!epoch && epoch === termProcWait.epoch);
+      // Waiting since agent_online: this tag says whether it was the same
+      // process, or one that carries on from it.
+      if (termProcWaiting()) {
+        const was = termProcWait.epoch, carried = !!epoch && epoch !== was && from.includes(was);
+        if (carried) termRetag(was, epoch);
+        termProcWaitEnd(!!epoch && (epoch === was || carried));
+      }
     }
-    function termCapsForget() { termCaps = { sid: '', link: false, acks: false, epoch: '' }; termLastSt = null; termLastSid = ''; }
+    function termCapsForget() { termCaps = { sid: '', link: false, acks: false, epoch: '', from: [] }; termLastSt = null; termLastSid = ''; }
+    // termRetag moves what this page holds under the tag was to now: the
+    // process now carries on from it, with its counts and streams.
+    function termRetag(was, now) {
+      for (const st of [sealState, termLastSt, ...liveOrphans.map((g) => g.st)]) if (st && st.termEpoch === was) st.termEpoch = now;
+    }
     // A message's e against the process this page knows: false (ignored) when
-    // it is another's; a first e seen is taken as this session's.
+    // it is another's; a first e seen is taken as this session's. One it
+    // carries on from (termFrom) is its own too: what that one acked, it has.
     function termEpochOK(e) {
       if (typeof e !== 'string' || !e) return true; // a build before epochs
       if (!termCaps.epoch) { if (termCaps.sid === sessionId) termCaps.epoch = e; return true; }
-      return e === termCaps.epoch;
+      return e === termCaps.epoch || (termCaps.from || []).includes(e);
     }
     // A lost socket's group proven to belong to the machine process there now,
     // the stage-2 way: the machine acks, and the group's count carries the same
@@ -13789,10 +13836,10 @@
     // An ack {s, n, e}: input of stream s is typed up to n (its count's). The
     // current handshake's own stream acked (the machine answers the request at
     // once) proves this relay carries what is new to it: term_link included.
-    function onTermAck(s, n, e, w) {
+    function onTermAck(s, n, e, w, f) {
       s = Number(s); n = Number(n);
       if (!s || !(n >= 0)) return;
-      termProcTag(e);
+      termProcTag(e, f);
       if (!termEpochOK(e)) {
         // Another process: what this page holds is the old one's (A6).
         if (termCaps.sid === sessionId && termCaps.epoch) { termProcGone(); termCapsForget(); }
@@ -13834,10 +13881,12 @@
     // termSendWanted sends again, on the relay, the unacked pieces of these
     // counts from number w on: each on the stream it is numbered on (this
     // socket's own, or an older stream's with ws.sendAs).
-    function termSendWanted(counts, w) {
+    async function termSendWanted(counts, w) {
       if (!ws || ws.readyState !== WebSocket.OPEN || !sealState) return;
       for (const st of counts) {
         const again = (st.termSent || []).filter((p) => !p.acked && p.n >= w);
+        await termRekey(again);
+        if (!ws || ws.readyState !== WebSocket.OPEN || !sealState) return;
         if (!again.length) continue;
         const own = st === sealState || !!(st.countStreams && st.countStreams.has(sealState.stream));
         for (const p of again) {
@@ -13849,7 +13898,7 @@
     async function onTermAckRelay(msg) {
       let o;
       try { o = JSON.parse(new TextDecoder().decode(await decrypt(cryptoKey, msg.data))); } catch (_) { return; }
-      if (o) onTermAck(o.s, o.n, o.e, o.w);
+      if (o) onTermAck(o.s, o.n, o.e, o.w, o.f);
     }
     function termOnHandshake(st) {
       if (!st || !st.stream) return;
@@ -13897,9 +13946,15 @@
       let o;
       try { o = JSON.parse(new TextDecoder().decode(await decrypt(cryptoKey, msg.data))); } catch (_) { return; }
       const st = sealState;
-      termProcTag(o && o.e);
+      termProcTag(o && o.e, o && o.f);
       if (!o || !st || !st.linkPending || st.linkPending.draining || Number(o.stream) !== st.stream || !termEpochOK(o.e)) return;
-      if (o.ok === true && Number(o.from) === st.linkPending.prev.stream) termLinkOk(st); else termLinkFail(st);
+      if (o.ok === true && Number(o.from) === st.linkPending.prev.stream) {
+        // Under this handshake's key before they go again (termRekey); what is
+        // typed meanwhile waits behind the link (termLinkHold).
+        await termRekey((st.linkPending.prev.termSent || []).filter((p) => !p.acked));
+        if (st !== sealState || !st.linkPending || st.linkPending.draining) return;
+        termLinkOk(st);
+      } else termLinkFail(st);
     }
     function termLinkOk(st) {
       const { prev, timer } = st.linkPending;
@@ -13974,11 +14029,14 @@
     }
     // The term channel open again: a lost socket's unacked pieces go again on
     // it, each to the stream it was numbered on (dropped there if typed).
-    function termResendOld() {
+    async function termResendOld() {
       if (!rtcTerm || rtcTerm.readyState !== 'open') return;
       for (const g of liveOrphans) {
         if (!termSameProcess(g) || (g.state !== 'pending' && g.state !== 'undelivered')) continue;
-        for (const p of g.pieces) if (!p.acked) { try { rtcTerm.send(JSON.stringify({ s: g.st.stream, n: p.n, data: p.data })); } catch (_) { return; } }
+        const again = g.pieces.filter((p) => !p.acked);
+        await termRekey(again);
+        if (!rtcTerm || rtcTerm.readyState !== 'open') return;
+        for (const p of again) { try { rtcTerm.send(JSON.stringify({ s: g.st.stream, n: p.n, data: p.data })); } catch (_) { return; } }
       }
     }
     // (data, n: deliverInput's.) Held as any key that cannot go yet is
@@ -14040,9 +14098,12 @@
     // another, so an old process's ack sent before agent_online can be read
     // after it. Only the next offer says "the same" (termCapsSeen): it answers
     // the peer this page asked for after agent_online (retryWebRTC, a new peer
-    // id), so it comes from the process on the relay now.
-    function termProcTag(e) {
+    // id), so it comes from the process on the relay now. A new tag that says
+    // it carries on from the one waited for (f, termFrom) is not another
+    // process either: the offer says so too, and ends the wait.
+    function termProcTag(e, f) {
       if (!termProcWaiting() || typeof e !== 'string' || !e || e === termProcWait.epoch) return;
+      if (Array.isArray(f) && f.includes(termProcWait.epoch)) return;
       termProcWaitEnd(false);
     }
     function termProcWaitEnd(same) {
@@ -14252,7 +14313,7 @@
             termInAt = Date.now();
             try {
               const o = JSON.parse(typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data));
-              if (o && o.ack) onTermAck(o.ack.s, o.ack.n, o.ack.e, o.ack.w); // stage 2: an ack, not output
+              if (o && o.ack) onTermAck(o.ack.s, o.ack.n, o.ack.e, o.ack.w, o.ack.f); // stage 2: an ack, not output
               else onTermData(o, ch);
             } catch (_) {}
           };

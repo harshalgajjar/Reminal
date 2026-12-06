@@ -50,6 +50,9 @@ type sealState struct {
 	streams    map[uint32]*streamUse
 	tick       uint64
 	nextStream uint32
+	// carried: streams a hot restart handed over (restart_term.go), put in
+	// the table when it is made (frameKeys).
+	carried []termCarryStream
 
 	legacy atomic.Bool // a viewer that predates sealed frames is attached
 	// legacyProven: an earlier-form message that needed the session key has
@@ -82,6 +85,10 @@ type streamUse struct {
 	// wantAck: its viewer asked for acknowledgements of its typed input on
 	// the relay (TypeTermAck). Kept with the stream, never cleared for room.
 	wantAck bool
+	// carried: handed over by the process before (restart_term.go), for
+	// linking and counting its input only. A frame on it is refused: it was
+	// sealed under that process's key.
+	carried bool
 }
 
 // noteStreamViewer records the tab tag a sealed message on stream carried,
@@ -143,6 +150,7 @@ func (a *Agent) frameKeys() *crypto.FrameKeys {
 		a.seal.keys = k
 		a.seal.streams = map[uint32]*streamUse{}
 		a.seal.seen = map[[12]byte]struct{}{}
+		a.takeCarriedStreams()
 	})
 	return a.seal.keys
 }
@@ -356,11 +364,12 @@ func (a *Agent) openSealed(k *crypto.FrameKeys, msg protocol.Message) (protocol.
 	a.seal.mu.Lock()
 	u, known := a.seal.streams[msg.Stream]
 	var last uint64
+	carried := false
 	if known {
-		last = u.last
+		last, carried = u.last, u.carried
 	}
 	a.seal.mu.Unlock()
-	if !known || msg.Ctr <= last {
+	if !known || carried || msg.Ctr <= last {
 		return msg, false
 	}
 	kind, payload, err := k.Open(crypto.FromViewer, string(msg.Inner), msg.Stream, msg.Ctr, msg.Seq, msg.Data)

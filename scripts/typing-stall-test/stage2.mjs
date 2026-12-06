@@ -181,7 +181,9 @@ async function caseC() {
   report('c: typing in a 6 s relay gap, channel in grace', ok, r, s);
   await ctx.close();
 }
-// d: the machine restarted with three keys not delivered (dropped on both paths).
+// d: the machine restarted in place with three keys not delivered (dropped on
+// both paths): the next process carries the input over (restart_term.go),
+// so they are sent again to it and typed once, in order, with no chip.
 async function caseD() {
   const { ctx, page, ready } = await open();
   const typeKeys = (s) => page.evaluate(async (s) => { for (const c of s) { window.__term.input(c, true); await new Promise((r) => setTimeout(r, 120)); } }, s);
@@ -201,8 +203,8 @@ async function caseD() {
     return { printed: rows.filter((x) => x === 'QX7').length, zq9: rows.filter((x) => x.includes('zq9')).length, online: window.__td.log.some((x) => x.k === 'ws-in' && x.type === 'agent_online'), tail: rows.filter((x) => x).slice(-6), once: 1 };
   });
   const s = await state(page);
-  const ok = ready && r.online && r.printed === 1 && r.zq9 === 0 && /^3 characters (typed may not have reached the session|may not have been delivered)$/.test(s.chip);
-  report('d: machine restart, keys undelivered', ok, r, s, ` | QX7 ran ${r.printed}x (want 1), zq9 typed ${r.zq9}x (want 0 before Send) | restart seen: ${r.online}`);
+  const ok = ready && r.online && r.printed === 1 && r.zq9 === 1 && !s.chip && s.undelivered === 0;
+  report('d: machine restart, keys typed once', ok, r, s, ` | QX7 ran ${r.printed}x (want 1), zq9 typed ${r.zq9}x (want 1) | restart seen: ${r.online}`);
   await ctx.close();
 }
 
@@ -399,7 +401,9 @@ async function caseM() {
 // machine restarts with A's offers held back (A re-handshakes: stream 1 of the
 // new process), and a new tab types on stream 2 of the new process: its acks
 // (to every tab, the new process's tag) must not confirm A's old keys. They
-// are typed 0x and said in A's chip.
+// are typed 0x and said in A's chip. A machine that carries its stream
+// numbers across the restart issues none again: then the new tab's stream is
+// past A's, and the case proves the chip alone.
 async function caseN() {
   const b = await open();
   const a = await open();
@@ -427,8 +431,12 @@ async function caseN() {
     return { zn6: rows.filter((x) => x.includes('zn6')).length, tail: rows.filter((x) => x).slice(-6), once: 1 };
   });
   const s = await state(a.page);
-  const ok = a.ready && typedIn < 15000 && oldStream === newStream && r.zn6 === 0 && /^3 characters may not have been delivered$/.test(s.chip);
-  report('n: true restart, another tab acks in the wait', ok, r, s, ` | A's old stream ${oldStream}, the new tab's ${newStream} (want equal) | the new tab typed ${typedIn} ms after agent_online (want < 15000) | zn6 typed ${r.zn6}x (want 0)`);
+  // Equal: the new tab's acks meet A's old count's numbers, and must not
+  // confirm them. Greater: the machine carried its stream numbers across the
+  // restart (restart_term.go), so none is issued again and they cannot meet.
+  const met = oldStream === newStream, carried = newStream > oldStream;
+  const ok = a.ready && typedIn < 15000 && (met || carried) && r.zn6 === 0 && /^3 characters may not have been delivered$/.test(s.chip);
+  report('n: true restart, another tab acks in the wait', ok, r, s, ` | A's old stream ${oldStream}, the new tab's ${newStream} (${met ? 'equal: the acks meet' : carried ? 'greater: carried, none issued again' : 'NEITHER'}) | the new tab typed ${typedIn} ms after agent_online (want < 15000) | zn6 typed ${r.zn6}x (want 0)`);
   await c.ctx.close();
   await a.ctx.close();
 }
@@ -560,11 +568,11 @@ async function chipCount(freeze) {
 
 // q: what was typed for one session stays that session's, when the tab
 // switches between two sessions of the machine. (1) Keys left undelivered in
-// A (its machine restarted, as d) are not B's: B's chip says nothing of them
-// and Send there types none of them; back in A they are there, to send or
-// discard. (2) Keys held for B while its socket is down, when the person
-// switches to A, are not dropped unsaid: kept as undelivered for B, and said
-// there on coming back.
+// A (its machine restarted, its offer held past the wait, as n) are not B's:
+// B's chip says nothing of them and Send there types none of them; back in A
+// they are there, to send or discard. (2) Keys held for B while its socket is
+// down, when the person switches to A, are not dropped unsaid: kept as
+// undelivered for B, and said there on coming back.
 async function caseQ() {
   let B = '', BP = '';
   try {
@@ -590,6 +598,10 @@ async function caseQ() {
   await page.evaluate(() => { window.__dropInner.add('data'); window.__dropTerm = true; });
   await typeKeys('zq7');
   await page.waitForTimeout(500);
+  // Its new process's offer held back past the page's wait for it (as n): a
+  // restarted machine that carries its input would have them typed (d), so
+  // only an unknown process leaves them undelivered.
+  await page.evaluate(() => { window.__dropInSet = new Set(['webrtc_offer', 'host_info']); window.__dropInUntil = Date.now() + 18000; });
   try { execSync(`${BIN} restart ${A}`, { stdio: 'ignore', timeout: 20000 }); } catch (_) {}
   await page.waitForFunction(() => window.__td.log.some((x) => x.k === 'ws-in' && x.type === 'agent_online'), null, { timeout: 30000 }).catch(() => {});
   await page.evaluate(() => { window.__dropInner.clear(); window.__dropTerm = false; });
