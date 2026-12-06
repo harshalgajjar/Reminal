@@ -241,19 +241,38 @@ func TestGapsComeBackAsSpaces(t *testing.T) {
 	}
 }
 
-// A call that runs past its time limit closes the instance and is an error,
-// never a caller held for good: the terminal is then unusable (Err), every
-// call after it returns at once, and nothing panics.
+// cpuAs makes the process's CPU time, as calls' limits read it, f's for
+// the rest of the test.
+func cpuAs(t *testing.T, f func() time.Duration) {
+	saved := processCPU
+	processCPU = f
+	t.Cleanup(func() { processCPU = saved })
+}
+
+// busy is a process doing nothing but its call: it spends CPU time as fast
+// as the clock runs, as a module that spins does.
+func busy(t *testing.T) {
+	start := time.Now()
+	cpuAs(t, func() time.Duration { return time.Since(start) })
+}
+
+// long is output that takes far longer than a millisecond to write.
+var long = []byte(strings.Repeat(strings.Repeat("alpha beta ", 17)+"\r\n", 20000))
+
+// A call that spends more than its limit of CPU time closes the instance and
+// is an error, never a caller held for good: the terminal is then unusable
+// (Err), every call after it returns at once, and nothing panics.
 func TestACallPastItsTimeLimitIsAnError(t *testing.T) {
 	v, err := New(80, 24, 1000)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer v.Close()
+	busy(t)
 	saved := callLimit
-	callLimit = time.Nanosecond
+	callLimit = time.Millisecond
 	defer func() { callLimit = saved }()
-	_, werr := v.Write([]byte("hello\r\n"))
+	_, werr := v.Write(long)
 	if werr == nil || v.Err() == nil {
 		t.Fatalf("a write past its limit: %v, Err %v; want errors", werr, v.Err())
 	}
@@ -292,9 +311,43 @@ func TestAResizeIsBoundedAsAFormatIsNotAsOneCall(t *testing.T) {
 		t.Fatalf("the terminal after the resize: %v", err)
 	}
 	// The limit it is under still holds.
-	formatLimit = time.Nanosecond
+	busy(t)
+	formatLimit = time.Millisecond
 	if err := v.Resize(160, 50); !errors.Is(err, context.DeadlineExceeded) && !errors.Is(v.Err(), context.DeadlineExceeded) {
 		t.Fatalf("a resize past formatLimit: %v (Err %v); want the deadline", err, v.Err())
+	}
+}
+
+// A busy machine slows a call; it never closes the instance. A call's limit
+// is CPU time its process spent, and a process kept waiting for a CPU spends
+// little while the clock runs on: counted on the clock, a re-wrap of a full
+// scrollback for a narrow viewer, about a second's work, passed its 10 s at
+// a tenth of a CPU, and the session's copy of its screen was gone for good
+// (two sessions on one loaded machine, 2026-12-05). Here a process given no
+// CPU at all: a write and a resize far longer than their limits on the clock
+// both finish, and the terminal goes on.
+func TestABusyMachineSlowsACallButNeverClosesTheTerminal(t *testing.T) {
+	v, err := New(200, 50, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	cpuAs(t, func() time.Duration { return 0 }) // starved: no CPU spent, whatever the clock says
+	savedCall, savedFormat := callLimit, formatLimit
+	defer func() { callLimit, formatLimit = savedCall, savedFormat }()
+	callLimit, formatLimit = time.Millisecond, time.Millisecond
+	t0 := time.Now()
+	if _, err := v.Write(long); err != nil || v.Err() != nil {
+		t.Fatalf("a write on a busy machine: %v (Err %v)", err, v.Err())
+	}
+	if d := time.Since(t0); d < 10*time.Millisecond {
+		t.Fatalf("set-up: the write took %v, not far past its limit on the clock", d)
+	}
+	if err := v.Resize(60, 50); err != nil || v.Err() != nil {
+		t.Fatalf("a re-wrap for a narrow viewer on a busy machine: %v (Err %v)", err, v.Err())
+	}
+	if _, err := v.Write([]byte("after\r\n")); err != nil {
+		t.Fatalf("the terminal after: %v", err)
 	}
 }
 
