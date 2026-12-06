@@ -568,11 +568,11 @@ async function chipCount(freeze) {
 
 // q: what was typed for one session stays that session's, when the tab
 // switches between two sessions of the machine. (1) Keys left undelivered in
-// A (its machine restarted, as d) are not B's: B's chip says nothing of them
-// and Send there types none of them; back in A they are there, to send or
-// discard. (2) Keys held for B while its socket is down, when the person
-// switches to A, are not dropped unsaid: kept as undelivered for B, and said
-// there on coming back.
+// A (its machine restarted, its offer held past the wait, as n) are not B's:
+// B's chip says nothing of them and Send there types none of them; back in A
+// they are there, to send or discard. (2) Keys held for B while its socket is
+// down, when the person switches to A, are not dropped unsaid: kept as
+// undelivered for B, and said there on coming back.
 async function caseQ() {
   let B = '', BP = '';
   try {
@@ -598,6 +598,10 @@ async function caseQ() {
   await page.evaluate(() => { window.__dropInner.add('data'); window.__dropTerm = true; });
   await typeKeys('zq7');
   await page.waitForTimeout(500);
+  // Its new process's offer held back past the page's wait for it (as n): a
+  // restarted machine that carries its input would have them typed (d), so
+  // only an unknown process leaves them undelivered.
+  await page.evaluate(() => { window.__dropInSet = new Set(['webrtc_offer', 'host_info']); window.__dropInUntil = Date.now() + 18000; });
   try { execSync(`${BIN} restart ${A}`, { stdio: 'ignore', timeout: 20000 }); } catch (_) {}
   await page.waitForFunction(() => window.__td.log.some((x) => x.k === 'ws-in' && x.type === 'agent_online'), null, { timeout: 30000 }).catch(() => {});
   await page.evaluate(() => { window.__dropInner.clear(); window.__dropTerm = false; });
