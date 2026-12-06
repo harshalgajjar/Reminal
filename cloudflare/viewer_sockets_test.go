@@ -159,6 +159,17 @@ const agent = sock({ role: "agent", authed: true });
   await r.webSocketMessage(agent, JSON.stringify({ type: "own_resp", ex_id: "ee11", data: "y" }));
   out.push("own after " + !!o.att.proven);
 }
+{ // A confirmed viewer begins another exchange (as a page does when the
+  // machine comes back); a second socket naming the same id after it is not
+  // confirmed by the machine's word for it.
+  const real = v({ src: "real", proven: true, at: Date.now() });
+  const other = v({ src: "other", at: Date.now() });
+  const r = room([agent, real, other]);
+  await r.webSocketMessage(real, JSON.stringify({ type: "pake_init", ex_id: "cc33", data: "x" }));
+  await r.webSocketMessage(other, JSON.stringify({ type: "pake_init", ex_id: "cc33", data: "x" }));
+  await r.webSocketMessage(agent, JSON.stringify({ type: "viewer_proven", ex_id: "cc33" }));
+  out.push("again: other proven " + !!other.att.proven + " real still proven " + !!real.att.proven + " real paced " + !!real.att.paced);
+}
 { // A paced-out handshake does not even make a socket paced.
   const busy = v({ src: "spent", at: Date.now() });
   store.set("hs:spent", { t: 0, at: Date.now() });
@@ -177,6 +188,7 @@ console.log(out.join("\n"));
 		"own before false",
 		"own after true",
 		`busy paced false told ["pake_busy"]`,
+		"again: other proven false real still proven true real paced false",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("want %q in:\n%s", want, got)
@@ -197,6 +209,11 @@ await accept(r, "198.51.100.7");
 const viewer = made.at(-1);
 for (let i = 0; i < 40; i++) await accept(r, "203.0.113." + (1 + (i % 10)));
 out.push("flood: viewer open " + open(viewer) + " unproven " + unprovenOpen().length);
+// While the machine is away nobody can do a handshake: several devices
+// behind one address, all waiting for it, keep their places.
+const home = room([]);
+for (let i = 0; i < 3; i++) await accept(home, "198.51.100.20");
+out.push("machine away: one address keeps " + viewersOpen().length);
 // Idle sockets from seven addresses fill the places; a viewer comes.
 const idle = Array.from({ length: S.MAX_UNPROVEN_VIEWERS }, (_, i) => v({ src: "i" + i, at: Date.now() - 10000 }));
 const r2 = room([agent, ...idle]);
@@ -206,6 +223,7 @@ console.log(out.join("\n"));
 	for _, want := range []string{
 		"flood: viewer open true unproven 8",
 		"idle: viewer gets in 101 one idle let go true",
+		"machine away: one address keeps 3",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("want %q in:\n%s", want, got)

@@ -133,6 +133,21 @@ export const UNPROVEN_GRACE_MS = 2000;
 // way for a new socket from src: src's own oldest when it holds its share;
 // else the oldest from the address holding the most, when that is more than
 // one; else the oldest that came before `before`. null: none should.
+//
+// The bound this gives, for sockets with no handshake (before = now minus
+// UNPROVEN_GRACE_MS): a new socket is never let go within the grace unless
+// its address holds more than its share or the most. A caller with at least
+// MAX_UNPROVEN_VIEWERS addresses, one socket each, reopened within the grace
+// (about 4 sockets a second in all), can keep every place young: a newcomer
+// is then refused and dials again, and nobody already in is let go. It ends
+// when the sender stops, and never touches a socket the machine confirmed.
+// Taking the oldest regardless would instead let such a sender push out a
+// real viewer before its handshake, which is worse.
+//
+// Likewise, for sockets with only a paced handshake when the session is
+// full: a caller with many addresses, one socket each, makes "the address
+// holding the most" a real user's with two tabs. With a machine that says
+// viewer_proven, a real viewer is confirmed and out of reach.
 export function pickToLetGo(socks: WebSocket[], src: string, share: number, before: number): WebSocket | null {
   const info = (v: WebSocket) => (v.deserializeAttachment() as Attachment) ?? ({} as Attachment);
   const oldest = (vs: WebSocket[]) => vs.reduce<WebSocket | null>((o, v) => (o === null || (info(v).at ?? 0) < (info(o).at ?? 0) ? v : o), null);
@@ -1780,10 +1795,11 @@ export class SessionRoom {
   // startedExchange notes on a viewer socket an exchange it began, so the
   // agent's word that it completed (completedExchange) proves that socket:
   // only the first socket to begin it, since the agent's answers, ex_id and
-  // all, go to every viewer. paced: its handshake was let through.
+  // all, go to every viewer. Noted on a proven socket too (a page begins one
+  // again when the machine comes back), so no other socket can name it
+  // first. paced: its handshake was let through (meaningless once proven).
   private startedExchange(ws: WebSocket, attachment: Attachment, ex: unknown, paced: boolean) {
-    if (attachment.proven) return;
-    const next: Attachment = { ...attachment, ...(paced ? { paced: true } : {}) };
+    const next: Attachment = { ...attachment, ...(paced && !attachment.proven ? { paced: true } : {}) };
     if (typeof ex === "string" && ex && ex.length <= 64) {
       const id = ex.toLowerCase();
       const taken = this.getSockets("viewer").some((v) => v !== ws && (v.deserializeAttachment() as Attachment)?.exes?.includes(id));
@@ -1816,14 +1832,20 @@ export class SessionRoom {
       total--;
       try { v.close(4008, "made way for another viewer"); } catch { /* already closing */ }
     };
-    if (this.agentPresent()) {
+    // With the machine away nobody can do a handshake: every waiting socket
+    // has none, and devices behind one address must not take turns pushing
+    // each other out. So the deadline and the per-address share of these
+    // places hold only while it is here.
+    const here = this.agentPresent();
+    if (here) {
       for (const v of unproven) {
         const at = att(v).at ?? 0;
         if (at > 0 && at < now - UNPROVEN_VIEWER_MS) letGo(v);
       }
     }
-    while (unproven.length >= MAX_UNPROVEN_VIEWERS || unproven.filter((v) => att(v).src === src).length >= ADDRESS_UNPROVEN) {
-      const v = pickToLetGo(unproven, src, ADDRESS_UNPROVEN, now - UNPROVEN_GRACE_MS);
+    const share = here ? ADDRESS_UNPROVEN : Infinity;
+    while (unproven.length >= MAX_UNPROVEN_VIEWERS || unproven.filter((v) => att(v).src === src).length >= share) {
+      const v = pickToLetGo(unproven, src, share, now - UNPROVEN_GRACE_MS);
       if (!v) return false;
       letGo(v);
     }
