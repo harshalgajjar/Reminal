@@ -67,14 +67,9 @@ const (
 
 // startAttention launches the attention detector for this session. The detector
 // itself always runs (it's the feature); REMINAL_ATTENTION_PROBE only adds the
-// raw-sample log on top. Called from initScreen once a.screen is live.
+// raw-sample log on top. Called from initScreen, with or without a copy of
+// the screen: one that could not be made reads as one dropped later does.
 func (a *Agent) startAttention() {
-	a.screenMu.Lock()
-	have := a.screen != nil
-	a.screenMu.Unlock()
-	if !have {
-		return
-	}
 	a.attnMu.Lock()
 	if a.attnStop == nil {
 		a.attnStop = make(chan struct{})
@@ -220,16 +215,26 @@ func (a *Agent) runAttention(logPath string, stop <-chan struct{}) {
 		if attnReadHook != nil {
 			attnReadHook()
 		}
+		// With no copy of the screen (its terminal failed and it was
+		// dropped, dropFailedScreenLocked) the read goes on without one:
+		// the hook, the foreground and the output still say what the
+		// session is doing. Only stop ends the detector; ended with the
+		// copy, it left the state at its last read for the rest of the
+		// session.
+		var alt, haveScreen bool
+		var render string
 		a.screenMu.Lock()
-		scr := a.screen
-		if scr == nil { // snapshot disabled / torn down — nothing to read
-			a.screenMu.Unlock()
-			return
+		if scr := a.screen; scr != nil {
+			haveScreen = true
+			alt = scr.IsAltScreen()
+			render = scr.Render()
 		}
-		alt := scr.IsAltScreen()
-		render := scr.Render()
 		resizedAt := a.resizedAt
 		a.screenMu.Unlock()
+
+		a.metaMu.Lock()
+		last := a.lastActivity
+		a.metaMu.Unlock()
 
 		now := time.Now()
 		tail := attentionProbeTail(render, attnTailRows)
@@ -242,11 +247,11 @@ func (a *Agent) runAttention(logPath string, stop <-chan struct{}) {
 				lastChange = now
 			}
 		}
+		if !haveScreen && last.After(lastChange) {
+			// No screen to see change on: its output is the change.
+			lastChange = last
+		}
 		settledMs := now.Sub(lastChange).Milliseconds()
-
-		a.metaMu.Lock()
-		last := a.lastActivity
-		a.metaMu.Unlock()
 		var idleMs int64
 		if !last.IsZero() {
 			idleMs = now.Sub(last).Milliseconds()

@@ -207,3 +207,48 @@ func TestMemoryIsReleasedOnceAfterABurst(t *testing.T) {
 		t.Fatalf("released again with no new output (%d)", n)
 	}
 }
+
+// The detector outlives the session's copy of its screen. A copy whose
+// terminal fails is dropped (dropFailedScreenLocked), and what the hook and
+// the output say must still reach the session's state: a detector that ended
+// with the copy left the state at its last read for the rest of the session,
+// "working" over an agent at rest and its mail held.
+func TestAttentionOutlivesADroppedScreen(t *testing.T) {
+	was := screenNotify
+	screenNotify = func(string) {}
+	t.Cleanup(func() { screenNotify = was })
+	a, log := attnTestAgent(t)
+	waitReads(t, log, 0)
+	state := func() string {
+		a.metaMu.Lock()
+		defer a.metaMu.Unlock()
+		return a.attnState
+	}
+	waitState := func(want string) {
+		t.Helper()
+		end := time.Now().Add(5 * time.Second) // the test's own abort cap
+		for state() != want {
+			if time.Now().After(end) {
+				t.Fatalf("state %q, want %q", state(), want)
+			}
+			a.kickAttention()
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	if err := session.WriteHookState(a.sessionID, "working"); err != nil {
+		t.Fatal(err)
+	}
+	waitState("working")
+
+	failScreen(a)
+	a.screenMu.Lock()
+	dropped := a.dropFailedScreenLocked()
+	a.unlockScreen()
+	if !dropped {
+		t.Fatal("the failed screen was kept")
+	}
+	if err := session.WriteHookState(a.sessionID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	waitState("done")
+}

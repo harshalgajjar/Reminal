@@ -133,6 +133,8 @@ export const UNPROVEN_GRACE_MS = 2000;
 // way for a new socket from src: src's own oldest when it holds its share;
 // else the oldest from the address holding the most, when that is more than
 // one; else the oldest that came before `before`. null: none should.
+// src is undefined for a request that came with no address, as the
+// socket's own src then is: such sockets count as one address.
 //
 // Why the grace (before = now minus UNPROVEN_GRACE_MS): a socket that has
 // only just come in is kept, unless its address holds more than its share
@@ -145,7 +147,7 @@ export const UNPROVEN_GRACE_MS = 2000;
 // For sockets with only a paced handshake, "the address holding the most"
 // can be a real user's with two tabs; with a machine that says
 // viewer_proven, a real viewer is confirmed and out of reach.
-export function pickToLetGo(socks: WebSocket[], src: string, share: number, before: number): WebSocket | null {
+export function pickToLetGo(socks: WebSocket[], src: string | undefined, share: number, before: number): WebSocket | null {
   const info = (v: WebSocket) => (v.deserializeAttachment() as Attachment) ?? ({} as Attachment);
   const oldest = (vs: WebSocket[]) => vs.reduce<WebSocket | null>((o, v) => (o === null || (info(v).at ?? 0) < (info(o).at ?? 0) ? v : o), null);
   const own = socks.filter((v) => info(v).src === src);
@@ -1817,7 +1819,7 @@ export class SessionRoom {
   //   - when all MAX_VIEWER_SOCKETS are taken, one without a handshake
   //     makes way, else one with only a paced handshake.
   // False when no place can be made: then the socket is refused.
-  private roomForViewer(src: string): boolean {
+  private roomForViewer(src: string | undefined): boolean {
     const now = Date.now();
     const att = (v: WebSocket) => (v.deserializeAttachment() as Attachment) ?? ({} as Attachment);
     const live = this.getSockets("viewer").filter((v) => v.readyState !== WebSocket.CLOSING && v.readyState !== WebSocket.CLOSED);
