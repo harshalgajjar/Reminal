@@ -19,13 +19,15 @@ import (
 // came before is not replayed into it (it may be what broke the last one).
 // One that fails again soon after waits, longer each time, before the next,
 // so an output that breaks every copy cannot keep making them. Each drop
-// leaves one line, with its cause, in the session's events log.
+// leaves one line, with its cause, in the session's events log. The person
+// at the terminal is told nothing of a copy made good at once, and once,
+// in words of theirs, when a copy made again fails too.
 func TestADroppedScreenIsRebuiltAndBacksOff(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	was := screenNotify
-	notices := 0
-	screenNotify = func(string) { notices++ }
+	var notices []string
+	screenNotify = func(n string) { notices = append(notices, n) }
 	t.Cleanup(func() { screenNotify = was })
 	now := time.Now()
 	wasNow := screenNow
@@ -71,6 +73,10 @@ func TestADroppedScreenIsRebuiltAndBacksOff(t *testing.T) {
 		t.Error("a join is not painted from the copy made again")
 	}
 
+	if len(notices) != 0 {
+		t.Errorf("the person at the terminal was told of a copy made good at once: %q", notices)
+	}
+
 	// Failing again soon after: none until a wait, longer each time.
 	for i, wait := range []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute} {
 		fail()
@@ -98,8 +104,8 @@ func TestADroppedScreenIsRebuiltAndBacksOff(t *testing.T) {
 		t.Fatal("a failure long after the last was not made good at once")
 	}
 
-	if notices != 1 {
-		t.Errorf("the person at the terminal was told %d times; once is enough", notices)
+	if len(notices) != 1 || !strings.Contains(notices[0], "rebuilding this session's screen for viewers") || strings.Contains(notices[0], "test:") {
+		t.Errorf("the person at the terminal was told %q; want once, when a copy made again failed too, without the error", notices)
 	}
 	b, _ := os.ReadFile(filepath.Join(home, ".reminal", "restore", "events.log"))
 	var drops []string
