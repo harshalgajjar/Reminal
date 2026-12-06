@@ -36,6 +36,7 @@ var exemptFromSessionForwarding = map[protocol.MessageType]string{
 	protocol.TypeParked:       "relay-generated: reply to park",
 	protocol.TypeUnparked:     "relay-generated: reply to unpark",
 	protocol.TypeParkRefused:  "relay-generated: park or unpark refused",
+	protocol.TypeViewerProven: "relay-handled: the agent tells the room a handshake completed",
 
 	// The copy/paste rendezvous is a different endpoint with its own room, so
 	// its handshake never reaches this switch.

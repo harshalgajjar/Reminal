@@ -81,6 +81,12 @@ const (
 	// viewer that predates it ignores it and retries on its own timer.
 	TypePakeBusy MessageType = "pake_busy"
 
+	// TypeViewerProven is the agent's to its relay, never forwarded: the
+	// handshake ExID has completed (its first sealed frame opened on the
+	// stream it was given, so whoever sent it had the PIN or is an owner).
+	// The relay counts the socket that sent that handshake as a viewer.
+	TypeViewerProven MessageType = "viewer_proven"
+
 	// TypePark and TypeUnpark are a viewer's to its relay, never forwarded: a
 	// viewer that has switched to another session keeps this one's socket
 	// warm — parked — so switching back skips the connect and handshake.
@@ -519,7 +525,7 @@ var unsealed = map[MessageType]bool{
 	TypeClosed: true, TypeResume: true, TypeAgentOnline: true, TypeAgentOffline: true,
 	TypeKexInit: true, TypeKexResp: true, TypePakeInit: true, TypePakeResp: true,
 	TypeOwnerInit: true, TypeOwnerResp: true, TypeOwnerBusy: true,
-	TypePakeBusy: true, TypeSealed: true,
+	TypePakeBusy: true, TypeSealed: true, TypeViewerProven: true,
 }
 
 // ReadOnlyRequest reports whether a message of type t, sent with no payload,

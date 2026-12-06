@@ -28,15 +28,17 @@ export type Attachment = {
   // is not counted as a viewer until it unparks.
   parked?: boolean;
   // at, on a viewer socket: when the room took it (ms).
-  // proven, on a viewer socket: it has done a handshake the room let through
-  // (pake_init or kex_init, paced per address), or the machine answered its
-  // own_init (only an owner's is). The room checks no PIN, so until then the
-  // socket is anyone who knows the session id, and it is held to the few
-  // places MAX_UNPROVEN_VIEWERS gives such sockets.
-  // owning: the exchange ids of its own_init messages not yet answered.
+  // proven, on a viewer socket: the machine said an exchange it began has
+  // completed (viewer_proven: its first sealed frame opened, so it had the
+  // PIN; or own_resp: it is an owner). The room checks no PIN itself, so
+  // until then the socket is anyone who knows the session id.
+  // paced: it sent a handshake the room let through (paced per address),
+  // which proves nothing about the PIN: its place is given up when needed.
+  // exes: the exchange ids it began, not yet completed (the last four).
   at?: number;
   proven?: boolean;
-  owning?: string[];
+  paced?: boolean;
+  exes?: string[];
 };
 
 // TunnelMeta is persisted in DO storage once the tunnel agent registers

@@ -4,8 +4,12 @@
 package client
 
 import (
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -147,5 +151,62 @@ func TestBareReadOnlyRequestsAreAnsweredAtAPace(t *testing.T) {
 	}
 	if n < 2 {
 		t.Errorf("only %d answer to a burst: the requests after the first were dropped, not answered after the pace", n)
+	}
+}
+
+// When a viewer's handshake has really completed (its first sealed frame
+// opens on the stream that handshake was given: it had the PIN, or is an
+// owner), the agent tells the relay which exchange it was, so the relay can
+// tell a viewer from a socket that only sent a handshake. Once per stream,
+// and never for a frame that does not open.
+func TestTheAgentTellsTheRelayWhichHandshakeCompleted(t *testing.T) {
+	a, v := sealedPair(t)
+	relaySide, far := wsPair(t)
+	a.currentConn = relaySide
+	forged := fromViewer(t, v, protocol.Message{Type: protocol.TypeResize, Cols: 80, Rows: 24})
+	forged.Ctr++
+	forged.Data = "AAAA" + forged.Data[4:]
+	if _, ok, _ := a.admit(forged); ok {
+		t.Fatal("a frame that does not open was admitted: this test proves nothing")
+	}
+	for range 2 {
+		if _, ok, _ := a.admit(fromViewer(t, v, protocol.Message{Type: protocol.TypeResize, Cols: 80, Rows: 24})); !ok {
+			t.Fatal("the viewer's sealed frame was refused")
+		}
+	}
+	var told []protocol.Message
+	_ = far.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+	for {
+		var m protocol.Message
+		if err := far.ReadJSON(&m); err != nil {
+			break
+		}
+		told = append(told, m)
+	}
+	if len(told) != 1 || told[0].Type != protocol.TypeViewerProven || told[0].ExID != hex.EncodeToString([]byte("0123456789abcdef")) {
+		t.Fatalf("the relay was told %+v, want one viewer_proven for the handshake's exchange", told)
+	}
+}
+
+// Every error text a relay sends, on any path that may print it (the agent,
+// a terminal viewer, a forwarded port, a directory lookup, a transcript
+// read), goes through relayError. Read from the source, so a new path that
+// prints one as it came fails here.
+func TestEveryRelayErrorGoesThroughRelayError(t *testing.T) {
+	raw := regexp.MustCompile(`fmt\.Errorf\("%s", *(msg\.Error|resp\.Error|text)\)|errors\.New\((msg|resp)\.Error\)`)
+	files, _ := filepath.Glob("*.go")
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, line := range strings.Split(string(src), "\n") {
+			if raw.MatchString(line) {
+				t.Errorf("%s:%d prints a relay's error text as it came: %s", f, i+1, strings.TrimSpace(line))
+			}
+		}
 	}
 }

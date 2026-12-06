@@ -427,7 +427,7 @@ func spawnOnMachineOnce(machinePub ed25519.PublicKey, name, cwd string, timeout 
 			return nil, busyAfter(resp.RetryMS)
 		}
 		if resp.Error != "" {
-			return nil, fmt.Errorf("%s", resp.Error)
+			return nil, relayError(resp.Error)
 		}
 		if resp.ID == "" {
 			return nil, fmt.Errorf("the machine did not start a session")

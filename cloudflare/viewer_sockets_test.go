@@ -35,8 +35,8 @@ const room = (list) => {
       delete: async (k) => store.delete(k), list: async ({ prefix }) => new Map([...store].filter(([k]) => k.startsWith(prefix))), getAlarm: async () => null, setAlarm: async () => {} } };
   return new SessionRoom(state, {});
 };
-const accept = async (r) => {
-  const res = await r.fetch(new Request("https://do/ws/ABC123/viewer", { headers: { Upgrade: "websocket", "cf-connecting-ip": "203.0.113.9" } }));
+const accept = async (r, ip = "203.0.113.9") => {
+  const res = await r.fetch(new Request("https://do/ws/ABC123/viewer", { headers: { Upgrade: "websocket", "cf-connecting-ip": ip } }));
   return res.code;
 };
 const types = (ws) => ws.sent.map((m) => { try { return JSON.parse(m).type; } catch { return "<raw>"; } });
@@ -71,64 +71,144 @@ console.log("allowed reached " + JSON.stringify(types(agent)));
 	}
 }
 
-// Sockets that never did a handshake cannot hold a session's viewer places:
-// they are counted apart, and a new socket takes the place of the oldest of
-// them. A socket whose handshake the room let through (paced per address),
-// or that the machine answered as one of its owners, keeps its place.
-func TestSocketsThatNeverHandshakeCannotFillASession(t *testing.T) {
-	got := runWorkerTS(t, roomRig+`
-const agent = sock({ role: "agent", authed: true });
+// placesRig adds to roomRig: open(ws) is whether a socket is still open, and
+// by(src) the open viewer sockets one address tag holds.
+const placesRig = roomRig + `
+const S = await import("SRC/session.ts");
+const open = (s) => s.readyState === WebSocket.OPEN && s.closed === null;
+const viewersOpen = () => sockets.filter((s) => s.att.role === "viewer" && open(s));
+const unprovenOpen = () => viewersOpen().filter((s) => !s.att.proven && !s.att.paced);
+const v = (att) => sock({ role: "viewer", authed: true, ...att });
 const out = [];
-{ // 64 sockets that never did a handshake: the next one still gets in.
-  const idle = Array.from({ length: MAX_VIEWER_SOCKETS }, (_, i) => sock({ role: "viewer", authed: true, src: "x", at: Date.now() - 1000 + i }));
+`
+
+// Sockets that never do a handshake cannot hold a session's viewer places:
+// they have a few places of their own, one address only a share of those,
+// and a new socket takes the place of one that has sat there for a while.
+func TestSocketsThatNeverHandshakeCannotFillASession(t *testing.T) {
+	got := runWorkerTS(t, placesRig+`
+const agent = sock({ role: "agent", authed: true });
+{ // 64 that never did a handshake: the next one still gets in.
+  const idle = Array.from({ length: MAX_VIEWER_SOCKETS }, (_, i) => v({ src: "x" + (i % 32), at: Date.now() - 60000 + i }));
   const r = room([agent, ...idle]);
-  const code = await accept(r);
-  out.push("all idle: next " + code + " oldest closed " + (idle[0].closed !== null) + " newest open " + (idle.at(-1).closed === null));
-  out.push("all idle: at most " + sockets.filter((s) => s.att.role === "viewer" && !s.att.proven && s.readyState === WebSocket.OPEN).length + " unproven");
+  out.push("all idle: next " + (await accept(r)) + " oldest closed " + !open(idle[0]) + " unproven " + unprovenOpen().length);
 }
-{ // Every place held by a viewer that did its handshake: refused, as before.
-  const real = Array.from({ length: MAX_VIEWER_SOCKETS }, () => sock({ role: "viewer", authed: true, src: "x", proven: true, at: 1 }));
+{ // Every place held by a viewer the machine confirmed: refused, as before.
+  const real = Array.from({ length: MAX_VIEWER_SOCKETS }, (_, i) => v({ src: "r" + i, proven: true, at: 1 }));
   const r = room([agent, ...real]);
-  out.push("all proven: next " + (await accept(r)) + " none closed " + real.every((s) => s.closed === null));
+  out.push("all proven: next " + (await accept(r)) + " none closed " + real.every(open));
 }
-{ // A viewer's admitted handshake proves its socket; a paced-out one does not.
-  const v = sock({ role: "viewer", authed: true, src: "fresh", at: Date.now() });
-  const r = room([agent, v]);
-  await r.webSocketMessage(v, JSON.stringify({ type: "pake_init", ex_id: "e1", data: "x" }));
-  out.push("pake proven " + !!v.att.proven);
-  const busy = sock({ role: "viewer", authed: true, src: "spent", at: Date.now() });
-  store.set("hs:spent", { t: 0, at: Date.now() });
-  const r2 = room([agent, busy]);
-  await r2.webSocketMessage(busy, JSON.stringify({ type: "pake_init", ex_id: "e2", data: "x" }));
-  out.push("paced proven " + !!busy.att.proven + " told " + JSON.stringify(types(busy)));
-}
-{ // An owner's socket is proven when the machine answers its own_init, and
-  // only the socket that sent it.
-  const o = sock({ role: "viewer", authed: true, src: "o", at: Date.now() });
-  const other = sock({ role: "viewer", authed: true, src: "p", at: Date.now() });
-  const r = room([agent, o, other]);
-  await r.webSocketMessage(o, JSON.stringify({ type: "own_init", ex_id: "aa11", data: "x" }));
-  await r.webSocketMessage(other, JSON.stringify({ type: "own_init", ex_id: "bb22", data: "x" }));
-  out.push("own before answer " + !!o.att.proven);
-  await r.webSocketMessage(agent, JSON.stringify({ type: "own_resp", ex_id: "aa11", data: "y" }));
-  out.push("own after answer " + !!o.att.proven + " other " + !!other.att.proven);
+{ // One address opening socket after socket holds only its share.
+  const r = room([agent]);
+  for (let i = 0; i < 40; i++) await accept(r, "203.0.113.50");
+  out.push("one address holds " + viewersOpen().length);
 }
 console.log(out.join("\n"));
 `)
 	for _, want := range []string{
-		"all idle: next 101 oldest closed true newest open true",
-		"pake proven true",
-		`paced proven false told ["pake_busy"]`,
-		"own before answer false",
-		"own after answer true other false",
-		// The control: a session full of real viewers is still full.
+		"all idle: next 101 oldest closed true unproven 8",
+		"one address holds 2",
+		// The control: a session full of confirmed viewers is still full.
 		"all proven: next 503 none closed true",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("want %q in:\n%s", want, got)
 		}
 	}
-	if !strings.Contains(got, "all idle: at most 8 unproven") {
-		t.Errorf("unproven sockets are not held to their own small cap:\n%s", got)
+}
+
+// A handshake the room let through proves nothing about the PIN, so a
+// socket that only sent one keeps its place only until it is needed, and one
+// address holds only a share of the session. A socket the machine confirmed
+// (viewer_proven, or own_resp to an owner) keeps its place.
+func TestAHandshakeAloneDoesNotKeepAPlace(t *testing.T) {
+	got := runWorkerTS(t, placesRig+`
+const agent = sock({ role: "agent", authed: true });
+{ // All 64 held by sockets that only did a paced handshake.
+  const paced = Array.from({ length: MAX_VIEWER_SOCKETS }, (_, i) => v({ src: "p" + (i % 7), paced: true, at: 1000 + i }));
+  const r = room([agent, ...paced]);
+  out.push("all paced: next " + (await accept(r)) + " one let go " + (paced.filter((s) => !open(s)).length === 1));
+}
+{ // Half confirmed, half paced: only a paced one makes way.
+  const real = Array.from({ length: 32 }, (_, i) => v({ src: "r" + i, proven: true, at: 1 }));
+  const paced = Array.from({ length: 32 }, (_, i) => v({ src: "p" + i, paced: true, at: 2 + i }));
+  const r = room([agent, ...real, ...paced]);
+  out.push("mixed: next " + (await accept(r)) + " confirmed kept " + real.every(open) + " paced let go " + paced.filter((s) => !open(s)).length);
+}
+{ // One address, each socket doing a paced handshake: only its share.
+  const r = room([agent]);
+  for (let i = 0; i < MAX_VIEWER_SOCKETS; i++) { await accept(r, "203.0.113.60"); made.at(-1).att.paced = true; }
+  out.push("one address paced holds " + viewersOpen().length + " of " + S.ADDRESS_VIEWERS);
+}
+{ // The machine says which exchange completed: that socket, and only the
+  // first that sent it, is confirmed; a socket that only sent a handshake
+  // is paced; nobody is told the agent's word.
+  const a = v({ src: "a", at: Date.now() });
+  const copy = v({ src: "b", at: Date.now() });
+  const r = room([agent, a, copy]);
+  await r.webSocketMessage(a, JSON.stringify({ type: "pake_init", ex_id: "AB12cd", data: "x" }));
+  await r.webSocketMessage(copy, JSON.stringify({ type: "pake_init", ex_id: "ab12CD", data: "x" }));
+  out.push("after handshake proven " + !!a.att.proven + " paced " + !!a.att.paced);
+  await r.webSocketMessage(agent, JSON.stringify({ type: "viewer_proven", ex_id: "ab12cd" }));
+  out.push("after agent proven " + !!a.att.proven + " copy " + !!copy.att.proven + " told " + JSON.stringify(types(a).filter((t) => t === "viewer_proven")));
+  // An owner: confirmed when the machine answers its own_init.
+  const o = v({ src: "o", at: Date.now() });
+  room([agent, o]);
+  await r.webSocketMessage(o, JSON.stringify({ type: "own_init", ex_id: "ee11", data: "x" }));
+  out.push("own before " + !!o.att.proven);
+  await r.webSocketMessage(agent, JSON.stringify({ type: "own_resp", ex_id: "ee11", data: "y" }));
+  out.push("own after " + !!o.att.proven);
+}
+{ // A paced-out handshake does not even make a socket paced.
+  const busy = v({ src: "spent", at: Date.now() });
+  store.set("hs:spent", { t: 0, at: Date.now() });
+  const r = room([agent, busy]);
+  await r.webSocketMessage(busy, JSON.stringify({ type: "pake_init", ex_id: "e2", data: "x" }));
+  out.push("busy paced " + !!busy.att.paced + " told " + JSON.stringify(types(busy)));
+}
+console.log(out.join("\n"));
+`)
+	for _, want := range []string{
+		"all paced: next 101 one let go true",
+		"mixed: next 101 confirmed kept true paced let go 1",
+		"one address paced holds 16 of 16",
+		"after handshake proven false paced true",
+		`after agent proven true copy false told []`,
+		"own before false",
+		"own after true",
+		`busy paced false told ["pake_busy"]`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("want %q in:\n%s", want, got)
+		}
+	}
+}
+
+// A real viewer is not let go before it can do its handshake, however many
+// fresh sockets arrive from however many addresses: a socket is taken only
+// from an address holding more than its share, from the address holding
+// most, or once it has sat past a short grace. A socket that sat there idle
+// gives way to it.
+func TestARealViewerOutlastsAFloodOfFreshSockets(t *testing.T) {
+	got := runWorkerTS(t, placesRig+`
+const agent = sock({ role: "agent", authed: true });
+const r = room([agent]);
+await accept(r, "198.51.100.7");
+const viewer = made.at(-1);
+for (let i = 0; i < 40; i++) await accept(r, "203.0.113." + (1 + (i % 10)));
+out.push("flood: viewer open " + open(viewer) + " unproven " + unprovenOpen().length);
+// Idle sockets from seven addresses fill the places; a viewer comes.
+const idle = Array.from({ length: S.MAX_UNPROVEN_VIEWERS }, (_, i) => v({ src: "i" + i, at: Date.now() - 10000 }));
+const r2 = room([agent, ...idle]);
+out.push("idle: viewer gets in " + (await accept(r2, "198.51.100.8")) + " one idle let go " + (idle.filter((s) => !open(s)).length === 1));
+console.log(out.join("\n"));
+`)
+	for _, want := range []string{
+		"flood: viewer open true unproven 8",
+		"idle: viewer gets in 101 one idle let go true",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("want %q in:\n%s", want, got)
+		}
 	}
 }
