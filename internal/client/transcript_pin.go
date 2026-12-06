@@ -135,12 +135,12 @@ func (v *Viewer) readSnapshotOnce() (string, bool, error) {
 				text = "session ended"
 			}
 			if !gotData {
-				return "", false, fmt.Errorf("%s", text)
+				return "", false, relayError(text)
 			}
 			return finishPINTranscript(&buf)
 		case protocol.TypeError:
 			if !gotData {
-				return "", false, fmt.Errorf("%s", msg.Error)
+				return "", false, relayError(msg.Error)
 			}
 			return finishPINTranscript(&buf)
 		}

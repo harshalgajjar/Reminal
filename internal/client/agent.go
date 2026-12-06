@@ -248,6 +248,7 @@ type Agent struct {
 
 	writeMu sync.Mutex // serializes WS writes; safe across sender/reader goroutines
 	seal    sealState  // sealed session frames (sealedframes.go)
+	bare    barePacer  // bare read-only requests (barepace.go)
 	termIn  termOrder  // numbered terminal input typed (termchannel.go)
 
 	// PIN-handshake allowance. Each pake_init we answer is one online PIN
@@ -3376,7 +3377,7 @@ func (a *Agent) authenticate(conn *websocket.Conn) error {
 		return fmt.Errorf("auth response: %w", err)
 	}
 	if msg.Type == protocol.TypeError {
-		return fmt.Errorf("%s", msg.Error)
+		return relayError(msg.Error)
 	}
 	if msg.Type != protocol.TypeAuthOK {
 		return fmt.Errorf("unexpected auth response: %s", msg.Type)
@@ -3440,6 +3441,7 @@ func (a *Agent) runReader(conn *websocket.Conn, cursorCh chan uint64) error {
 		if err := json.Unmarshal(raw, &msg); err != nil {
 			continue
 		}
+		bare := msg.Type != protocol.TypeSealed && protocol.ReadOnlyRequest(msg.Type) && msg.Data == ""
 		msg, ok, legacyNow := a.admit(msg)
 		if !ok {
 			continue
@@ -3467,12 +3469,15 @@ func (a *Agent) runReader(conn *websocket.Conn, cursorCh chan uint64) error {
 			a.refuseUnsupported(conn, msg)
 			continue
 		}
+		if protocol.ReadOnlyRequest(msg.Type) {
+			// Bare (no session key behind it): at bareReadPace.
+			t, data := msg.Type, msg.Data
+			if !bare || a.bare.take(t, func() { a.serveReadOnly(conn, t, "") }) {
+				a.serveReadOnly(conn, t, data)
+			}
+			continue
+		}
 		switch msg.Type {
-		case protocol.TypeDirQuery:
-			// Own goroutine + panic guard: LocalDirectory can sample CPU (a
-			// ~200ms `top`), which must not stall the reader carrying window
-			// acks/keystrokes; writeMsg is mutex-guarded so the reply is safe.
-			a.goGuarded("dir query", func() { a.handleDirQuery(conn, msg.Data) })
 		case protocol.TypeDirRename:
 			a.goGuarded("dir rename", func() { a.handleDirRename(conn, msg.Data) })
 		case protocol.TypeDirRevokeSelf:
@@ -3599,8 +3604,6 @@ func (a *Agent) runReader(conn *websocket.Conn, cursorCh chan uint64) error {
 			go a.handleOwnerInit(conn, msg)
 		case protocol.TypeUpload:
 			a.handleUpload(msg.Data)
-		case protocol.TypeWindowList:
-			a.enqueueWinOp(func() { a.handleWindowList(conn) })
 		case protocol.TypeWindowNoteAct:
 			a.handleNoteAct(msg)
 		case protocol.TypeSpeechIn:
@@ -3618,19 +3621,8 @@ func (a *Agent) runReader(conn *websocket.Conn, cursorCh chan uint64) error {
 			// directly rather than via the serialized winOps queue so a pending
 			// capture/input op can't delay the ack that unblocks the next frame.
 			a.handleWindowAck(msg.Data)
-		case protocol.TypeHostInfo:
-			// On its own goroutine: gathering stats can sample CPU (a ~200ms
-			// `top` on macOS), which must not stall the reader that also carries
-			// viewer keystrokes. writeMsg is mutex-guarded, so concurrent replies
-			// are safe.
-			go a.handleHostInfo(conn, msg.Data)
 		case protocol.TypeNewSession:
 			go a.handleNewSession(conn, msg.Data)
-		case protocol.TypeChangelog:
-			// Network round trip to the release API — its own goroutine so a
-			// slow or rate-limited GitHub never stalls the reader carrying
-			// viewer keystrokes.
-			go a.handleChangelog(conn)
 		case protocol.TypeUpgrade:
 			// Long-running and ends by re-execing this very process, so it
 			// cannot run on the reader goroutine. The owner proof travels in
@@ -3639,8 +3631,6 @@ func (a *Agent) runReader(conn *websocket.Conn, cursorCh chan uint64) error {
 		case protocol.TypeSwitchChannel:
 			// As an upgrade: long-running, ends in a re-exec, owner-proven inside.
 			go a.handleSwitchChannel(conn, msg.Data)
-		case protocol.TypeAppList:
-			a.enqueueWinOp(func() { a.handleAppList(conn) })
 		case protocol.TypeAppOpen:
 			d := msg.Data
 			a.enqueueWinOp(func() { a.handleAppOpen(d) })
@@ -3787,11 +3777,45 @@ func (a *Agent) runReader(conn *websocket.Conn, cursorCh chan uint64) error {
 		case protocol.TypeAgentOffline, protocol.TypeAgentOnline:
 			// Informational only on the agent side.
 		case protocol.TypeError:
-			return fmt.Errorf("%s", msg.Error)
+			return relayError(msg.Error)
 		case protocol.TypePing:
 			_ = a.writeMsg(conn, protocol.Message{Type: protocol.TypePong})
 		}
 	}
+}
+
+// serveReadOnly answers a read-only request (protocol.ReadOnlyRequest): a
+// list or a status sent back, nothing changed.
+func (a *Agent) serveReadOnly(conn *websocket.Conn, t protocol.MessageType, data string) {
+	switch t {
+	case protocol.TypeDirQuery:
+		// Own goroutine + panic guard: LocalDirectory can sample CPU (a
+		// ~200ms `top`), which must not stall the reader carrying window
+		// acks/keystrokes; writeMsg is mutex-guarded so the reply is safe.
+		a.goGuarded("dir query", func() { a.handleDirQuery(conn, data) })
+	case protocol.TypeWindowList:
+		a.enqueueWinOp(func() { a.handleWindowList(conn) })
+	case protocol.TypeHostInfo:
+		// On its own goroutine: gathering stats can sample CPU (a ~200ms
+		// `top` on macOS), which must not stall the reader that also carries
+		// viewer keystrokes. writeMsg is mutex-guarded, so concurrent replies
+		// are safe.
+		go a.handleHostInfo(conn, data)
+	case protocol.TypeChangelog:
+		// Network round trip to the release API — its own goroutine so a
+		// slow or rate-limited GitHub never stalls the reader carrying
+		// viewer keystrokes.
+		go a.handleChangelog(conn)
+	case protocol.TypeAppList:
+		a.enqueueWinOp(func() { a.handleAppList(conn) })
+	}
+}
+
+// relayError is an error the relay sent, as the agent says it: plain text,
+// since it is printed on the host's terminal and the relay is not trusted
+// with that (no escape sequences, no line breaks, a bounded length).
+func relayError(text string) error {
+	return errors.New(plainText(text, 300))
 }
 
 // runSender waits for a resume from the viewer, then streams buffered output

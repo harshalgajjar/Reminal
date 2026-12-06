@@ -691,7 +691,7 @@ func (v *Viewer) negotiateSessionKey(conn *websocket.Conn) error {
 		}
 		switch msg.Type {
 		case protocol.TypeError:
-			return fmt.Errorf("%s", msg.Error)
+			return relayError(msg.Error)
 		case protocol.TypePakeBusy:
 			// The relay is pacing PIN handshakes from this network: wait as
 			// asked, then send the same handshake again.
@@ -803,7 +803,7 @@ func (v *Viewer) negotiateSessionKeyOwner(conn *websocket.Conn) error {
 		}
 		switch msg.Type {
 		case protocol.TypeError:
-			return fmt.Errorf("%s", msg.Error)
+			return relayError(msg.Error)
 		case protocol.TypeOwnerResp:
 			if msg.ExID != exIDHex {
 				continue // another viewer's handshake
@@ -889,7 +889,7 @@ func (v *Viewer) authenticate(conn *websocket.Conn) error {
 
 		switch msg.Type {
 		case protocol.TypeError:
-			return fmt.Errorf("%s", msg.Error)
+			return relayError(msg.Error)
 		case protocol.TypeAuthOK:
 			return nil
 		}
@@ -1011,9 +1011,9 @@ func (v *Viewer) runReader(conn *websocket.Conn, agentLive *atomic.Bool) (err er
 			if text == "" {
 				text = "session ended"
 			}
-			return &fatalErr{err: fmt.Errorf("%s", text)}
+			return &fatalErr{err: relayError(text)}
 		case protocol.TypeError:
-			return &fatalErr{err: fmt.Errorf("%s", msg.Error)}
+			return &fatalErr{err: relayError(msg.Error)}
 		case protocol.TypePing:
 			_ = v.writeMsg(conn, protocol.Message{Type: protocol.TypePong})
 		case protocol.TypeDownload:

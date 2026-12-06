@@ -225,7 +225,7 @@ func TestASessionTakesSoManyViewersAndRefusesTheNext(t *testing.T) {
 	got := runWorkerTS(t, `
 globalThis.WebSocketRequestResponsePair = class { constructor() {} };
 const { SessionRoom, MAX_VIEWER_SOCKETS } = await import("SRC/session.ts");
-const viewers = Array.from({ length: MAX_VIEWER_SOCKETS }, () => ({ deserializeAttachment: () => ({ role: "viewer" }) }));
+const viewers = Array.from({ length: MAX_VIEWER_SOCKETS }, () => ({ deserializeAttachment: () => ({ role: "viewer", proven: true }) }));
 let accepted = 0;
 const state = { setWebSocketAutoResponse() {}, getWebSockets: () => viewers, acceptWebSocket() { accepted++; },
   storage: { get: async () => undefined, put: async () => {}, getAlarm: async () => null, setAlarm: async () => {} } };

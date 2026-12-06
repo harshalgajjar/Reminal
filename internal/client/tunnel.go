@@ -659,7 +659,7 @@ func (t *Tunnel) runConnection(stop <-chan struct{}) (err error) {
 		return fmt.Errorf("auth parse: %w", err)
 	}
 	if msg.Type == protocol.TypeError {
-		return errors.New(msg.Error)
+		return relayError(msg.Error)
 	}
 	if msg.Type != protocol.TypeAuthOK {
 		return fmt.Errorf("unexpected auth response %q", msg.Type)

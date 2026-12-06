@@ -1,6 +1,7 @@
 import { closeBack } from "./closeback";
 import { placeCode, placeFromTrace } from "./place";
 import type { Attachment, TunnelMeta } from "./types";
+import { FORWARDABLE_TYPES } from "./forwardable";
 import { ALARM_ARMS, armAlarm, type AlarmArms } from "./alarm";
 import { BodyBudget, readBody } from "./body";
 import {
@@ -110,6 +111,51 @@ type PendingTunnelReq = {
 // every viewer-tagged socket. A person has a few; refused before accepting,
 // so nobody can open sockets on a session without end.
 export const MAX_VIEWER_SOCKETS = 64;
+// Of those, how many may be sockets that have not done a handshake (see
+// Attachment.proven). The room checks no PIN, so such a socket is anyone who
+// knows the session id: they are held to a few places of their own, which a
+// new socket can take (roomForViewer), so they can never keep a viewer out.
+// A real viewer does its handshake as soon as it is let in.
+export const MAX_UNPROVEN_VIEWERS = 8;
+// And while the machine is here, an unproven socket is let go after this
+// long: past HANDSHAKE_REFILL_MS, so a viewer told to wait (pake_busy) has
+// had its turn first.
+export const UNPROVEN_VIEWER_MS = 90 * 1000;
+// One address's share: of the places for sockets with no handshake, and of
+// the session's places held by sockets the machine has not confirmed.
+export const ADDRESS_UNPROVEN = 2;
+export const ADDRESS_VIEWERS = 16;
+// A socket with no handshake is safe from being let go this long: time for a
+// real viewer to be let in and send its handshake, which it does at once.
+export const UNPROVEN_GRACE_MS = 2000;
+
+// pickToLetGo chooses which of socks (none confirmed by the machine) makes
+// way for a new socket from src: src's own oldest when it holds its share;
+// else the oldest from the address holding the most, when that is more than
+// one; else the oldest that came before `before`. null: none should.
+//
+// Why the grace (before = now minus UNPROVEN_GRACE_MS): a socket that has
+// only just come in is kept, unless its address holds more than its share
+// or the most, so a burst of new sockets cannot push out a real viewer
+// before it has had time to send its handshake. While every place is young,
+// a newcomer is refused and dials again; nobody already in is let go, and a
+// socket the machine confirmed is never touched. Taking the oldest
+// regardless would let a burst push out a real viewer, which is worse.
+//
+// For sockets with only a paced handshake, "the address holding the most"
+// can be a real user's with two tabs; with a machine that says
+// viewer_proven, a real viewer is confirmed and out of reach.
+export function pickToLetGo(socks: WebSocket[], src: string, share: number, before: number): WebSocket | null {
+  const info = (v: WebSocket) => (v.deserializeAttachment() as Attachment) ?? ({} as Attachment);
+  const oldest = (vs: WebSocket[]) => vs.reduce<WebSocket | null>((o, v) => (o === null || (info(v).at ?? 0) < (info(o).at ?? 0) ? v : o), null);
+  const own = socks.filter((v) => info(v).src === src);
+  if (own.length >= share) return oldest(own);
+  const count = new Map<string, number>();
+  for (const v of socks) count.set(info(v).src ?? "", (count.get(info(v).src ?? "") ?? 0) + 1);
+  const most = Math.max(0, ...count.values());
+  if (most > 1) return oldest(socks.filter((v) => count.get(info(v).src ?? "") === most));
+  return oldest(socks.filter((v) => (info(v).at ?? 0) < before));
+}
 
 // Largest request body we'll relay. Matches the agent's assembled-body ceiling
 // (maxTunnelResponse), so anything bigger would be truncated into garbage
@@ -250,8 +296,14 @@ export class SessionRoom {
 
     // Refused before accepting, as a visitor past its cap is: no socket, and
     // no accept-then-close churn to pay for.
-    if (role === "viewer" && this.getSockets("viewer").length >= MAX_VIEWER_SOCKETS) {
-      return new Response("reminal: too many viewers on this session\n", { status: 503 });
+    // The address tag is worked out first only where there are viewers
+    // already (a room that is not ready gets nothing written for it).
+    let src: string | undefined;
+    if (role === "viewer" && this.getSockets("viewer").length > 0) {
+      src = await addressTag(request.headers.get("cf-connecting-ip") ?? "", await this.tagSalt());
+      if (!this.roomForViewer(src)) {
+        return new Response("reminal: too many viewers on this session\n", { status: 503 });
+      }
     }
 
     const meta = await this.loadMeta();
@@ -286,11 +338,12 @@ export class SessionRoom {
       return new Response(null, { status: 101, webSocket: client });
     }
 
-    const src = role === "viewer" ? await addressTag(request.headers.get("cf-connecting-ip") ?? "", await this.tagSalt()) : undefined;
+    if (role === "viewer" && src === undefined) src = await addressTag(request.headers.get("cf-connecting-ip") ?? "", await this.tagSalt());
     // Where this socket came in: an agent is told it with where the session
     // is served (relayPlace); a viewer is told its own, and nothing more.
     const edge = placeCode(request.headers.get("x-reminal-edge"));
-    server.serializeAttachment({ role, authed: false, src, ...(edge ? { edge } : {}) } satisfies Attachment);
+    server.serializeAttachment({ role, authed: false, src, ...(edge ? { edge } : {}),
+      ...(role === "viewer" ? { at: Date.now() } : {}) } satisfies Attachment);
     this.state.acceptWebSocket(server);
 
     // The expiry alarm is pushed out to LIVE_EXPIRY_MS once this connection
@@ -342,6 +395,8 @@ export class SessionRoom {
       } catch {
         // not JSON — fall through (no encrypted-binary path for tunnel)
       }
+      // Nor is text from a viewer that is not a message.
+      if (attachment.role === "viewer" && attachment.authed && (!parsed || typeof parsed !== "object")) return;
 
       if (parsed) {
         if (!attachment.authed) {
@@ -370,11 +425,16 @@ export class SessionRoom {
           // as "src": the agent reads field names without regard to case (and
           // the last spelling wins), and this room acts by the exact ones.
           if (Object.keys(parsed).some((k) => (k !== "type" && k.toLowerCase() === "type") || (k !== "src" && /^[sSſ][rR][cC]$/.test(k)))) return;
+          // And only what the Go relay would pass on (forwardable.ts).
+          if (typeof parsed.type !== "string" || !FORWARDABLE_TYPES.has(parsed.type)) return;
           // The source tag is this room's to set, never the client's: set on
           // the handshakes that carry one, removed from everything else.
           if (parsed.type === "own_init") {
             parsed.src = attachment.src ?? "";
             message = JSON.stringify(parsed);
+            // Proven when the machine answers it (own_resp, below), which it
+            // does only for one of its owners.
+            if (this.agentPresent()) this.startedExchange(ws, attachment, parsed.ex_id, false);
           } else if (parsed.type !== "pake_init" && parsed.type !== "kex_init" && parsed.src !== undefined) {
             delete parsed.src;
             message = JSON.stringify(parsed);
@@ -387,6 +447,11 @@ export class SessionRoom {
                 ws.send(JSON.stringify({ type: "pake_busy", ex_id: parsed.ex_id, retry_ms: retry }));
                 return;
               }
+              // A handshake let through, paced per address. That proves
+              // nothing about the PIN (the machine answers before it can
+              // know); it is proven when the machine says the exchange
+              // completed (viewer_proven, below).
+              this.startedExchange(ws, attachment, parsed.ex_id, true);
             }
             message = JSON.stringify(parsed);
           }
@@ -427,6 +492,16 @@ export class SessionRoom {
     }
 
     if (attachment.role === "agent") {
+      const done = this.completedExchange(message);
+      if (done) {
+        for (const v of this.getSockets("viewer")) {
+          const att = v.deserializeAttachment() as Attachment;
+          if (!att?.proven && att?.exes?.includes(done.ex)) {
+            v.serializeAttachment({ ...att, proven: true, exes: undefined } satisfies Attachment);
+          }
+        }
+        if (done.ownMessage) return; // the agent's word to this room, for nobody else
+      }
       for (const v of this.getSockets("viewer")) {
         const att = v.deserializeAttachment() as Attachment;
         if (att?.authed && !att.parked && v.readyState === WebSocket.OPEN) {
@@ -682,6 +757,7 @@ export class SessionRoom {
       );
       await this.state.storage.put({ ownerHash: owner[0], ownerUntil: Date.now() + this.ownerKeep });
       ws.serializeAttachment({ role: attachment.role, authed: true,
+        ...(attachment.role === "agent" ? { at: Date.now() } : {}),
         ...(attachment.role === "tunnel" ? { tunnelId: crypto.randomUUID() } : {}) } satisfies Attachment);
       // The agent is told where the session is served (place.ts).
       const relay = attachment.role === "agent" ? await this.relayPlace(attachment.edge) : null;
@@ -709,7 +785,8 @@ export class SessionRoom {
     const agentAuthed = (await this.state.storage.get<boolean>("agentAuthed")) ?? false;
     if (!agentAuthed) return "session not ready";
     await this.state.storage.put("viewerAuthed", true);
-    ws.serializeAttachment({ role: "viewer", authed: true, src: attachment.src } satisfies Attachment);
+    ws.serializeAttachment({ role: "viewer", authed: true, src: attachment.src,
+      ...(attachment.at ? { at: attachment.at } : {}) } satisfies Attachment);
     // A viewer is told where its OWN socket came in, which it could find out
     // for itself, and never where the session is served (place.ts).
     ws.send(JSON.stringify(attachment.edge ? { type: "auth_ok", relay: { edge: attachment.edge } } : { type: "auth_ok" }));
@@ -1697,6 +1774,95 @@ export class SessionRoom {
       if (att?.role === role && !att.rejected) return ws;
     }
     return null;
+  }
+
+  // completedExchange reads an agent's message for a viewer exchange it says
+  // has completed: own_resp (the machine let an owner in; also for the
+  // viewers) or viewer_proven (its word to this room alone: ownMessage).
+  private completedExchange(message: string | ArrayBuffer): { ex: string; ownMessage: boolean } | null {
+    if (typeof message !== "string" || !(message.includes('"own_resp"') || message.includes('"viewer_proven"'))) return null;
+    try {
+      const m = JSON.parse(message);
+      if (typeof m?.ex_id !== "string" || !m.ex_id) return null;
+      if (m.type === "own_resp") return { ex: m.ex_id.toLowerCase(), ownMessage: false };
+      if (m.type === "viewer_proven") return { ex: m.ex_id.toLowerCase(), ownMessage: true };
+    } catch { /* not a message */ }
+    return null;
+  }
+
+  // startedExchange notes on a viewer socket an exchange it began, so the
+  // agent's word that it completed (completedExchange) proves that socket:
+  // only the first socket to begin it, since the agent's answers, ex_id and
+  // all, go to every viewer. Noted on a proven socket too (a page begins one
+  // again when the machine comes back), so no other socket can name it
+  // first. paced: its handshake was let through (meaningless once proven).
+  private startedExchange(ws: WebSocket, attachment: Attachment, ex: unknown, paced: boolean) {
+    const next: Attachment = { ...attachment, ...(paced && !attachment.proven ? { paced: true } : {}) };
+    if (typeof ex === "string" && ex && ex.length <= 64) {
+      const id = ex.toLowerCase();
+      const taken = this.getSockets("viewer").some((v) => v !== ws && (v.deserializeAttachment() as Attachment)?.exes?.includes(id));
+      if (!taken) next.exes = [...(attachment.exes ?? []).slice(-3), id];
+    }
+    ws.serializeAttachment(next satisfies Attachment);
+  }
+
+  // roomForViewer makes a place for one more viewer socket from the address
+  // tag src, if it can. Sockets the machine confirmed are never let go. Of
+  // the rest:
+  //   - one with no handshake past UNPROVEN_VIEWER_MS (while the machine is
+  //     here) goes;
+  //   - those with no handshake keep MAX_UNPROVEN_VIEWERS places, one
+  //     address ADDRESS_UNPROVEN of them;
+  //   - one address holds ADDRESS_VIEWERS places in all;
+  //   - when all MAX_VIEWER_SOCKETS are taken, one without a handshake
+  //     makes way, else one with only a paced handshake.
+  // False when no place can be made: then the socket is refused.
+  private roomForViewer(src: string): boolean {
+    const now = Date.now();
+    const att = (v: WebSocket) => (v.deserializeAttachment() as Attachment) ?? ({} as Attachment);
+    const live = this.getSockets("viewer").filter((v) => v.readyState !== WebSocket.CLOSING && v.readyState !== WebSocket.CLOSED);
+    let total = live.length;
+    let unproven = live.filter((v) => !att(v).proven && !att(v).paced);
+    let paced = live.filter((v) => !att(v).proven && att(v).paced);
+    const letGo = (v: WebSocket) => {
+      unproven = unproven.filter((u) => u !== v);
+      paced = paced.filter((p) => p !== v);
+      total--;
+      try { v.close(4008, "made way for another viewer"); } catch { /* already closing */ }
+    };
+    // With the machine away nobody can do a handshake: every waiting socket
+    // has none, and devices behind one address must not take turns pushing
+    // each other out. So the deadline and the per-address share of these
+    // places hold only while it is here.
+    // The deadline counts from the later of the socket's arrival and the
+    // machine's return: one that waited through its absence has had no
+    // chance to do a handshake yet.
+    const agent = this.authedAgent();
+    const here = agent !== null;
+    if (agent) {
+      const back = att(agent).at ?? 0;
+      for (const v of unproven) {
+        const at = att(v).at ?? 0;
+        if (at > 0 && Math.max(at, back) < now - UNPROVEN_VIEWER_MS) letGo(v);
+      }
+    }
+    const share = here ? ADDRESS_UNPROVEN : Infinity;
+    while (unproven.length >= MAX_UNPROVEN_VIEWERS || unproven.filter((v) => att(v).src === src).length >= share) {
+      const v = pickToLetGo(unproven, src, share, now - UNPROVEN_GRACE_MS);
+      if (!v) return false;
+      letGo(v);
+    }
+    for (;;) {
+      const own = [...unproven, ...paced].filter((v) => att(v).src === src);
+      if (own.length >= ADDRESS_VIEWERS) {
+        letGo(own.sort((a, b) => (att(a).at ?? 0) - (att(b).at ?? 0))[0]);
+        continue;
+      }
+      if (total < MAX_VIEWER_SOCKETS) return true;
+      const v = pickToLetGo(unproven, src, ADDRESS_UNPROVEN, Infinity) ?? pickToLetGo(paced, src, ADDRESS_VIEWERS, Infinity);
+      if (!v) return false;
+      letGo(v);
+    }
   }
 
   private getSockets(role: string): WebSocket[] {

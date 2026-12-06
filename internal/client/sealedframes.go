@@ -4,6 +4,7 @@
 package client
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"log"
 	"sync"
@@ -69,6 +70,7 @@ type streamUse struct {
 	last   uint64 // last counter accepted
 	used   uint64 // tick of the last frame accepted, or of issue
 	src    string // source tag of the handshake that issued it (may be "")
+	ex     string // that handshake's exchange id, hex, told to the relay once proven
 	proven bool   // its source has been marked proven
 	// viewer is the per-tab tag the first sealed message naming one (a
 	// size, a WebRTC hello) carried on this stream: never changed after.
@@ -156,7 +158,7 @@ func (a *Agent) sealInfoFor(frames int, key, exID []byte, src string) string {
 	a.seal.nextStream++
 	stream := a.seal.nextStream
 	a.seal.tick++
-	a.seal.streams[stream] = &streamUse{used: a.seal.tick, src: src}
+	a.seal.streams[stream] = &streamUse{used: a.seal.tick, src: src, ex: hex.EncodeToString(exID)}
 	if len(a.seal.streams) > maxStreams {
 		var oldest uint32
 		var at uint64 = ^uint64(0)
@@ -330,6 +332,22 @@ func (a *Agent) admit(msg protocol.Message) (out protocol.Message, ok, legacyNow
 	return msg, true, !a.seal.legacy.Swap(true)
 }
 
+// tellRelayProven tells the relay that the handshake ex has completed, so it
+// counts the socket that sent it as a viewer (protocol.TypeViewerProven). It
+// says nothing the relay could use against the session: the relay already
+// sees that handshake answered and sealed frames following it.
+func (a *Agent) tellRelayProven(ex string) {
+	if ex == "" {
+		return
+	}
+	a.currentConnMu.Lock()
+	conn := a.currentConn
+	a.currentConnMu.Unlock()
+	if conn != nil {
+		_ = a.writeMsg(conn, protocol.Message{Type: protocol.TypeViewerProven, ExID: ex})
+	}
+}
+
 // openSealed checks a viewer's sealed frame against its stream and opens it.
 func (a *Agent) openSealed(k *crypto.FrameKeys, msg protocol.Message) (protocol.Message, bool) {
 	if !protocol.Sealable(msg.Inner) {
@@ -357,7 +375,7 @@ func (a *Agent) openSealed(k *crypto.FrameKeys, msg protocol.Message) (protocol.
 	}
 	a.seal.tick++
 	u.last, u.used = msg.Ctr, a.seal.tick
-	src, first := u.src, !u.proven
+	src, ex, first := u.src, u.ex, !u.proven
 	u.proven = true
 	a.seal.mu.Unlock()
 	// Opened on the stream its handshake was issued: whoever holds that
@@ -365,6 +383,7 @@ func (a *Agent) openSealed(k *crypto.FrameKeys, msg protocol.Message) (protocol.
 	// stream is enough.
 	if first {
 		a.markProvenSource(src)
+		a.tellRelayProven(ex)
 	}
 	out := protocol.Message{Type: msg.Inner, Seq: msg.Seq, Stream: msg.Stream}
 	switch kind {
