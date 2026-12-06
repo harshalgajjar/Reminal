@@ -333,11 +333,12 @@ func (a *Agent) linkTermInput(conn *websocket.Conn, stream uint32, data string) 
 		return
 	}
 	reply, err := json.Marshal(struct {
-		Stream uint32 `json:"stream"`
-		From   uint32 `json:"from"`
-		OK     bool   `json:"ok"`
-		Epoch  string `json:"e"`
-	}{stream, m.From, ok, termEpoch})
+		Stream uint32   `json:"stream"`
+		From   uint32   `json:"from"`
+		OK     bool     `json:"ok"`
+		Epoch  string   `json:"e"`
+		Prev   []string `json:"f,omitempty"`
+	}{stream, m.From, ok, termEpoch, termFrom})
 	if err != nil {
 		return
 	}
@@ -527,7 +528,7 @@ func (a *Agent) askTermGap(from termAckPath, stream uint32, n uint64) {
 	} else if from.conn == nil || !a.streamWantsAcks(stream) {
 		return
 	}
-	raw, err := json.Marshal(termAckMsg{Stream: stream, N: n, Epoch: termEpoch, Want: n + 1})
+	raw, err := json.Marshal(termAckMsg{Stream: stream, N: n, Epoch: termEpoch, From: termFrom, Want: n + 1})
 	if err != nil {
 		return
 	}
@@ -604,13 +605,21 @@ var termEpoch = func() string {
 	return hex.EncodeToString(b)
 }()
 
+// termFrom are the tags of the processes this one carries the typed input
+// of, newest first: those a hot restart handed it over from (restart_term.go),
+// at most termFromMax. Said with termEpoch, so a viewer that knew one of them
+// goes on with its count; one that knows nothing of this (a page from before
+// it) sees only a new tag, and takes it as another process, as it always has.
+var termFrom []string
+
 // termAckMsg is an acknowledgement, on the channel or (encrypted) on the
 // relay: input of stream s is typed up to n (its count's), said by the
-// process e (termEpoch).
+// process e (termEpoch), which carries the input of the processes f.
 type termAckMsg struct {
-	Stream uint32 `json:"s"`
-	N      uint64 `json:"n"`
-	Epoch  string `json:"e"`
+	Stream uint32   `json:"s"`
+	N      uint64   `json:"n"`
+	Epoch  string   `json:"e"`
+	From   []string `json:"f,omitempty"`
 	// Want, on an ack that asks for what is missing (askTermGap): the
 	// number of the piece wanted, after n. Zero on a plain ack.
 	Want uint64 `json:"w,omitempty"`
@@ -677,7 +686,7 @@ func (a *Agent) sendTermAcks() {
 		a.termIn.mu.Lock()
 		n := a.termIn.last[a.termIn.count(k.stream)]
 		a.termIn.mu.Unlock()
-		raw, err := json.Marshal(termAckMsg{Stream: k.stream, N: n, Epoch: termEpoch})
+		raw, err := json.Marshal(termAckMsg{Stream: k.stream, N: n, Epoch: termEpoch, From: termFrom})
 		if err != nil {
 			continue
 		}

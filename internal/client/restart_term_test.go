@@ -24,7 +24,7 @@ func nextProcess(t *testing.T, env []string) *Agent {
 	if err != nil {
 		t.Fatal(err)
 	}
-	termEpoch = "fresh-process"
+	termEpoch, termFrom = "fresh-process", nil
 	a := &Agent{sessionKey: key, box: box}
 	for _, kv := range env {
 		a.takeTermInput(strings.TrimPrefix(kv, envResumeTerm+"="))
@@ -56,14 +56,15 @@ func linkOn(t *testing.T, a *Agent, w *Viewer, from uint32) {
 	a.linkTermInput(nil, m.Stream, m.Data)
 }
 
-// A hot restart hands the typed input over: the next process says the same
-// tag, issues no stream number again, links the tab's new stream to its old
-// count, and so drops what was typed before the restart and types the rest
-// once. Without the hand-over (the control) the same pieces sent again
-// would be typed a second time, which is why the viewer used to send none.
+// A hot restart hands the typed input over: the next process has a tag of
+// its own and says the old one as the tag it carries on from, issues no
+// stream number again, links the tab's new stream to its old count, and so
+// drops what was typed before the restart and types the rest once. Without
+// the hand-over (the control) the same pieces sent again would be typed a
+// second time, which is why the viewer used to send none.
 func TestTypedInputGoesOnAcrossAHotRestart(t *testing.T) {
-	saved := termEpoch
-	t.Cleanup(func() { termEpoch = saved })
+	saved, savedFrom := termEpoch, termFrom
+	t.Cleanup(func() { termEpoch, termFrom = saved, savedFrom })
 	termEpoch = "old-process"
 
 	a, v := sealedPair(t)
@@ -86,8 +87,8 @@ func TestTypedInputGoesOnAcrossAHotRestart(t *testing.T) {
 		} else {
 			b = nextProcess(t, nil)
 		}
-		if got := termEpoch; carry != (got == "old-process") {
-			t.Fatalf("carry %v: the next process's tag is %q", carry, got)
+		if termEpoch != "fresh-process" || carry != (len(termFrom) == 1 && termFrom[0] == "old-process") {
+			t.Fatalf("carry %v: the next process says tag %q, carrying on from %q", carry, termEpoch, termFrom)
 		}
 		cur, w := handshake(t, b)
 		if carry && cur <= old {
@@ -110,8 +111,8 @@ func TestTypedInputGoesOnAcrossAHotRestart(t *testing.T) {
 // A stream handed over is for linking and counting only: a frame sealed on
 // it, under the process before's key, is refused by the next process.
 func TestAStreamHandedOverTakesNoFrames(t *testing.T) {
-	saved := termEpoch
-	t.Cleanup(func() { termEpoch = saved })
+	saved, savedFrom := termEpoch, termFrom
+	t.Cleanup(func() { termEpoch, termFrom = saved, savedFrom })
 	a, v := sealedPair(t)
 	old := v.seal.stream
 	a.noteStreamViewer(old, "tab-1")
@@ -129,8 +130,8 @@ func TestAStreamHandedOverTakesNoFrames(t *testing.T) {
 // numbered input, so the next process's counts stay right; a restart that
 // does not happen gives it back.
 func TestHandingOverStopsTypingUntilTheRestartFails(t *testing.T) {
-	saved := termEpoch
-	t.Cleanup(func() { termEpoch = saved })
+	saved, savedFrom := termEpoch, termFrom
+	t.Cleanup(func() { termEpoch, termFrom = saved, savedFrom })
 	a, v := sealedPair(t)
 	s := v.seal.stream
 	a.termIn.take(s, 1, false)
@@ -154,33 +155,88 @@ func TestHandingOverStopsTypingUntilTheRestartFails(t *testing.T) {
 	}
 }
 
-// What is handed over is bounded, the counts most recently used kept, and
-// nothing that does not parse is taken.
+// What is handed over fits the environment, the counts most recently used
+// kept and in their order, and nothing that does not parse is taken.
 func TestTheHandOverIsBounded(t *testing.T) {
-	saved := termEpoch
-	t.Cleanup(func() { termEpoch = saved })
+	saved, savedFrom := termEpoch, termFrom
+	t.Cleanup(func() { termEpoch, termFrom = saved, savedFrom })
 	a, _ := sealedPair(t)
+	var all []uint32
 	for i := 0; i < 1000; i++ {
 		s, _ := handshake(t, a)
 		a.noteStreamViewer(s, fmt.Sprintf("tab-%04d-%s", i, strings.Repeat("x", 24)))
 		a.termIn.take(s, 1, false)
+		all = append(all, s)
 	}
 	newest, _ := handshake(t, a)
 	a.termIn.take(newest, 7, false)
 	env := a.handOverTermInput()
-	if n := len(env[0]); n > 64<<10 {
-		t.Fatalf("the hand-over is %d bytes", n)
+	if n := len(env[0]); n > termCarryBytes {
+		t.Fatalf("the hand-over is %d bytes (bound %d)", n, termCarryBytes)
 	}
 	b := nextProcess(t, env)
-	if len(b.termIn.last) != termCarryMax || b.termIn.last[newest] != 7 {
-		t.Fatalf("carried %d counts (want %d), newest at %d (want 7)", len(b.termIn.last), termCarryMax, b.termIn.last[newest])
+	kept := len(b.termIn.last)
+	if kept < 64 || kept > termCarryMax || b.termIn.last[newest] != 7 {
+		t.Fatalf("carried %d counts (want 64 to %d), newest at %d (want 7)", kept, termCarryMax, b.termIn.last[newest])
+	}
+	// The most recently used: the last ones typed on, in that order.
+	for i := 1; i < kept-1; i++ {
+		older, newer := all[len(all)-1-i], all[len(all)-i]
+		if _, ok := b.termIn.last[older]; !ok || b.termIn.used[older] >= b.termIn.used[newer] {
+			t.Fatalf("count %d is not carried, or not older than %d", older, newer)
+		}
 	}
 	for _, junk := range []string{"", "not base64!", "e30"} {
-		termEpoch = "fresh-process"
+		termEpoch, termFrom = "fresh-process", nil
 		c := &Agent{}
 		c.takeTermInput(junk)
-		if termEpoch != "fresh-process" || len(c.termIn.last) != 0 {
+		if termFrom != nil || len(c.termIn.last) != 0 {
 			t.Fatalf("junk %q was taken", junk)
 		}
+	}
+}
+
+// One tab that reconnected many times has linked a stream to its count each
+// time: only the newest links are carried, so the hand-over stays bounded
+// and every later restart can still happen, and the newest stream still
+// links in the next process.
+func TestManyReconnectsOfOneTabStayBounded(t *testing.T) {
+	saved, savedFrom := termEpoch, termFrom
+	t.Cleanup(func() { termEpoch, termFrom = saved, savedFrom })
+	a, v := sealedPair(t)
+	first := v.seal.stream
+	tag := "tab-" + strings.Repeat("y", 40)
+	a.noteStreamViewer(first, tag)
+	a.termIn.take(first, 1, false)
+	last := first
+	for i := 0; i < 3000; i++ {
+		s, _ := handshake(t, a)
+		a.noteStreamViewer(s, tag)
+		a.termIn.mu.Lock()
+		ok := a.termIn.link(s, last)
+		a.termIn.mu.Unlock()
+		if !ok {
+			t.Fatalf("reconnect %d was not linked", i)
+		}
+		last = s
+	}
+	a.termIn.take(last, 2, false)
+	env := a.handOverTermInput()
+	if n := len(env[0]); n > termCarryBytes {
+		t.Fatalf("the hand-over is %d bytes after 3000 reconnects (bound %d)", n, termCarryBytes)
+	}
+	b := nextProcess(t, env)
+	if len(b.termIn.root) > termCarryLinks {
+		t.Fatalf("carried %d links (want at most %d)", len(b.termIn.root), termCarryLinks)
+	}
+	cur, w := handshake(t, b)
+	b.noteStreamViewer(cur, tag)
+	linkOn(t, b, w, last)
+	if b.termIn.take(cur, 2, false) || !b.termIn.take(cur, 3, false) {
+		t.Fatal("the newest stream did not link to the count in the next process")
+	}
+	// And the next restart carries on: the hand-over again fits.
+	if n := len(b.handOverTermInput()[0]); n > termCarryBytes {
+		t.Fatalf("the next hand-over is %d bytes", n)
 	}
 }

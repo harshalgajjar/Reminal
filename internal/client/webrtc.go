@@ -473,6 +473,9 @@ type rtcSDPMsg struct {
 	// TermEpoch, on the offer: this process's tag (termEpoch), the same one
 	// its acknowledgements and link answers carry.
 	TermEpoch string `json:"termEpoch,omitempty"`
+	// TermFrom, on the offer: the tags whose typed input this process
+	// carries (termFrom), after a hot restart.
+	TermFrom []string `json:"termFrom,omitempty"`
 }
 type rtcICEMsg struct {
 	Peer      string  `json:"peer"`
@@ -638,7 +641,7 @@ func (a *Agent) handleWebRTCHello(conn *websocket.Conn, encData string, stream u
 		}
 	})
 
-	a.sendWindowMsg(conn, protocol.TypeWebRTCOffer, rtcSDPMsg{Peer: hello.Peer, SDP: offer.SDP, ICE: viewerICE, TermLink: true, TermAck: true, TermEpoch: termEpoch})
+	a.sendWindowMsg(conn, protocol.TypeWebRTCOffer, rtcSDPMsg{Peer: hello.Peer, SDP: offer.SDP, ICE: viewerICE, TermLink: true, TermAck: true, TermEpoch: termEpoch, TermFrom: termFrom})
 }
 
 // handleWebRTCAnswer applies the viewer's answer to the matching connection and

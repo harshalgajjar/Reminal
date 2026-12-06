@@ -39,8 +39,11 @@ if (process.env.CASES === 'during') {
       trace: L.filter((x) => (x.k === "ws-out" && (/data|term_link|term_ack/.test(x.inner || x.type || "") || /kex_init|pake/.test(x.type || ""))) || (x.k === "dc-out" && x.label === "term") || (x.k === "ws-in" && (/term_ack|term_link/.test(x.inner || "") || /agent_|auth_ok|pake_resp|kex/.test(x.type || ""))) || x.k === "ws-new" || x.k === "ws-close" || (x.k === "dc-open" && x.label === "term")).map((x) => Math.round(x.t) + " " + x.k + " " + (x.inner || x.type || x.label || "") + (x.seq !== undefined ? " s" + x.seq : "") + (x.n !== undefined ? " n" + x.n : "")).slice(-160) };
   }, word);
   const restarted = /agent_online/.test(r.agentEvents) && r.handshakes >= 2;
-  const ok = r.whole === 1 && r.near.length === 0 && restarted;
-  console.log(`${label} | keys typed during a hot restart | the line ran whole ${r.whole}x (want 1) ${ok ? 'OK' : !restarted ? 'NO RESTART SEEN' : r.whole > 1 ? 'TYPED TWICE' : 'KEYS LOST'} | broken copies ${JSON.stringify(r.near)} | pieces said undelivered ${r.undelivered} | agent events ${r.agentEvents || '-'} | handshakes ${r.handshakes}`);
+  // OLDPAGE=1: a page from before restarts carried input over. It takes the
+  // next process as another one, so what it held may not run, but it must be
+  // said undelivered, never dropped unsaid, and never typed twice.
+  const ok = restarted && (process.env.OLDPAGE ? r.whole === 1 || (r.whole === 0 && r.undelivered > 0) : r.whole === 1 && r.near.length === 0);
+  console.log(`${label} | keys typed during a hot restart | the line ran whole ${r.whole}x (want 1) ${process.env.OLDPAGE ? '(page from before: lost keys must be said undelivered) ' : ''}${ok ? 'OK' : !restarted ? 'NO RESTART SEEN' : r.whole > 1 ? 'TYPED TWICE' : r.undelivered > 0 ? 'KEYS LOST, SAID' : 'KEYS LOST UNSAID'} | broken copies ${JSON.stringify(r.near)} | pieces said undelivered ${r.undelivered} | agent events ${r.agentEvents || '-'} | handshakes ${r.handshakes}`);
   if (!ok) console.log('     the screen ended: ' + JSON.stringify(r.tail)); if (!ok && process.env.TRACE) console.log(r.trace.join('\n'));
   await browser.close();
   process.exit(ok ? 0 : 1);
