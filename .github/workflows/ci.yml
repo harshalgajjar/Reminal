@@ -133,6 +133,15 @@ jobs:
       - name: A line typed while the session restarts runs whole and once
         if: always()
         run: SCRIPT=restart.mjs CASES=during scripts/typing-stall-test/run.sh
+      - name: A page from the last release says what it lost in a restart, never drops it
+        if: always()
+        # That release's viewer script served by this tree's reminal: a page
+        # opened before an upgrade meets the upgraded machine.
+        run: |
+          T=$(git ls-remote --tags --refs origin 'v*' | sed 's|.*refs/tags/||' | grep -v -- '-rc' | sort -V | tail -1)
+          git fetch -q --depth=1 origin "refs/tags/$T:refs/tags/$T"
+          echo "the page from $T"
+          OLDPAGE_REF="$T" SCRIPT=restart.mjs CASES=during scripts/typing-stall-test/run.sh
       - name: Typed keys confirmed by the machine across a reconnect, never typed twice or out of order
         if: always()
         run: SCRIPT=stage2.mjs CASES=a,b,c,d,e,f,g,h,i scripts/typing-stall-test/run.sh
