@@ -4,5 +4,5 @@ package relay
 
 // A throwaway file for checking that main requires CI; not for merging.
 func bpCheck() int {
-  return 1
+	return 1
 }
