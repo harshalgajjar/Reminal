@@ -280,8 +280,14 @@ func TestASessionServesWhileTheServiceIsDown(t *testing.T) {
 	for {
 		r, qerr := QueryDirectory(machinePub, DirectoryTimeout)
 		if qerr == nil {
-			if !r.ServiceDown {
+			// As root the answer never says so (ServiceNotRunning is not
+			// asked as root: the person's daemon does not answer in root's
+			// home), so a run as root, a container's default, is not a fail.
+			if !r.ServiceDown && os.Geteuid() != 0 {
 				t.Fatal("served with the service down, and the answer does not say so")
+			}
+			if r.ServiceDown && os.Geteuid() == 0 {
+				t.Fatal("served as root, and the answer says the service is down")
 			}
 			return
 		}
