@@ -269,7 +269,11 @@ async function micA(ms, speaking, w) {
   while (clock + FRAME_MS <= end) {
     advanceTo(clock + FRAME_MS);
     talk.onFrame({ isSpeech: speaking ? 0.95 : 0.02 }, speaking ? speech() : hush);
-    await new Promise((r) => setImmediate(r));
+    // Let the turn model's promise settle between frames. It resolves on the
+    // microtask queue, so draining microtasks is enough; a macrotask yield is
+    // not needed and is far costlier here (about 1100 frames), and on a busy
+    // runner each one is a point the process can be descheduled at.
+    await Promise.resolve();
   }
   advanceTo(end);
 }
