@@ -180,6 +180,19 @@ func chromeExtensionDir(home string) string {
 	return filepath.Join(home, "reminal-extension")
 }
 
+// chromeUnpackShown is the extension folder as the "Load unpacked" step shows
+// it. On macOS and Linux a leading ~ is shorter and the file picker expands it,
+// so that reads best. Windows Explorer's folder picker does not understand ~
+// (it opens on the C: drive), so there the full path is shown instead, which a
+// user can paste into the picker's address or folder field and reach at once.
+func chromeUnpackShown(home, goos string) string {
+	dir := chromeExtensionDir(home)
+	if goos == "windows" {
+		return dir
+	}
+	return tildePath(home, dir)
+}
+
 // chromeExtensionOldDir is where they were written until 3.22.2. A browser
 // that loaded the extension from there goes on reading that folder, so it is
 // kept up to date for as long as it is there; no setup makes it anew.
@@ -281,7 +294,7 @@ func printChromeSteps(home string, browsers []chromeBrowser) {
 	for i, step := range []string{
 		"Open " + chromeExtensionsPage(home, browsers),
 		"Turn on Developer mode",
-		"Load unpacked: " + noBreak(tildePath(home, chromeExtensionDir(home))),
+		"Load unpacked: " + noBreak(chromeUnpackShown(home, runtime.GOOS)),
 	} {
 		o.para(fmt.Sprintf("  %d. ", i+1), "     ", step, plain)
 	}

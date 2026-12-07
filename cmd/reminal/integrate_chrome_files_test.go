@@ -159,3 +159,24 @@ func TestIntegrateCheckSaysTheExtensionsFilesAreGone(t *testing.T) {
 	runIntegrateIn(t, home, "-y")
 	check("after integrate again", was, saysWas)
 }
+
+// The "Load unpacked" step shows a ~ path on macOS and Linux (the picker
+// expands it) but the full path on Windows, where the picker does not know ~
+// and opens on the C: drive.
+func TestChromeUnpackShownPerOS(t *testing.T) {
+	home := filepath.Join("home", "sam")
+	full := chromeExtensionDir(home)
+
+	if got := chromeUnpackShown(home, "windows"); got != full {
+		t.Errorf("windows: got %q, want the full path %q (~ is not expanded by Explorer)", got, full)
+	}
+	for _, goos := range []string{"darwin", "linux"} {
+		got := chromeUnpackShown(home, goos)
+		if !strings.HasPrefix(got, "~"+string(filepath.Separator)) {
+			t.Errorf("%s: got %q, want a ~ path", goos, got)
+		}
+		if strings.Contains(got, home) {
+			t.Errorf("%s: got %q, still carries the home prefix %q", goos, got, home)
+		}
+	}
+}
