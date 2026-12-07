@@ -259,7 +259,7 @@ var harnessLoginScreens = map[string][]loginRow{
 		`wouldyouliketologintoamp\?\[\(y\)es,\(n\)o\]:?`,
 		`noapikeyfound\.(?:startingloginflow|run.?amplogin.?first)`,
 		`authenticationfailed\.run.?amplogin.?andtryagain`,
-		`apikeyrequired(?:for(?:--no-tui|headlessmode))?\.pleaserun.?amplogin.?first`,
+		`(?:error:)?apikeyrequired(?:for(?:--no-tui|headlessmode))?\.pleaserun.?amplogin.?first`,
 		`sessionexpiredandcouldnotberefreshed\.run.?amplogin.?toauthenticate`,
 		`accesstokenexpired\.run.?amplogin.?torefresh`,
 		`invalidormissingapikey\.run.?amplogin.?toauthenticate`,
