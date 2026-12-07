@@ -208,15 +208,25 @@ let latest = null;      // the newest final of the current utterance
 let settled = null;     // {id, len, text}: the start of the utterance already transcribed
 
 // Only the audio after what is settled is transcribed again, so a long
-// thought with pauses costs no more at its end than its last part.
-function unsettled(audio, id) {
-  return settled && settled.id === id && audio.length > settled.len ? { audio: audio.subarray(settled.len), before: settled.text } : { audio, before: '' };
+// thought with pauses costs no more at its end than its last part. It joins
+// just the frames that unsettled part needs — not the whole utterance each
+// time — so a long talk's partials don't re-join an ever-growing buffer
+// (O(n^2); unnoticed spread over real time, but it timed the frame-driven
+// test out on a busy runner). {audio, before} are the same
+// bytes the whole-buffer join gave; total is the utterance's sample length.
+function unsettledJoin(id) {
+  let total = 0;
+  for (const f of frames) total += f.length;
+  if (!(settled && settled.id === id && total > settled.len)) return { audio: joinFrames(frames), before: '', total };
+  let i = 0, off = 0;
+  while (i < frames.length && off + frames[i].length <= settled.len) { off += frames[i].length; i++; }
+  return { audio: joinFrames(frames.slice(i)).subarray(settled.len - off), before: settled.text, total };
 }
 function latestFinal() { return latest && latest.id === uttId && latest.voiced === voicedMs ? latest : null; }
 
 function requestFinal() {
-  const audio = joinFrames(frames), id = uttId, rest = unsettled(audio, id);
-  const f = { id, voiced: voicedMs, text: null, ms: 0, waiting: [], before: rest.before, len: audio.length };
+  const id = uttId, rest = unsettledJoin(id);
+  const f = { id, voiced: voicedMs, text: null, ms: 0, waiting: [], before: rest.before, len: rest.total };
   latest = f;
   finals.set(id + ':' + voicedMs, f);
   stt.postMessage({ type: 'transcribe', id: 'f' + id + ':' + voicedMs, final: true, audio: rest.audio });
@@ -227,7 +237,7 @@ function maybeTranscribeLive(t) {
   const every = ducked ? T.partialEveryMsOverlap : T.partialEveryMs;
   if (you !== 'talking' || silenceMs !== 0 || partialBusy || t - lastPartialT < every || frames.length <= 8) return;
   partialBusy = true; lastPartialT = t;
-  const rest = unsettled(joinFrames(frames), uttId);
+  const rest = unsettledJoin(uttId);
   liveBefore = rest.before;
   const a = rest.audio.length > T.partialMaxSamples ? rest.audio.subarray(rest.audio.length - T.partialMaxSamples) : rest.audio;
   stt.postMessage({ type: 'transcribe', id: 'p' + uttId, voiced: voicedMs, final: false, audio: a });
