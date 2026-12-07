@@ -19,12 +19,18 @@
 # direct channel healthy, no key over 1 s and no socket opened anew.
 # restart.mjs: a line typed just before the session is restarted runs once;
 #   with CASES=during, a line typed while it restarts runs whole and once.
+#   OLDPAGE_REF  the viewer script (app.js) from that ref, served by this
+#              tree's reminal: with CASES=during, what a page from before loses
+#              in the restart it says undelivered.
 # Nothing here touches the host's reminal.
 set -euo pipefail
 cd "$(dirname "$0")"
 ROOT=$(cd ../.. && pwd)
 OUT=$(mktemp -d)
 trap '"$ROOT/scripts/rm-tmp.sh" "$OUT"' EXIT
+# A page from before (OLDPAGE_REF: its viewer script from that ref) served by
+# this tree's reminal: what that page does with this machine.
+if [ -n "${OLDPAGE_REF:-}" ]; then git -C "$ROOT" show "$OLDPAGE_REF:internal/client/web/app.js" > "$OUT/oldapp.js"; fi
 docker run --rm --cpus 2 -v "$ROOT":/src:ro -v "$OUT":/out -v reminal-gocache:/root/.cache/go-build -v reminal-gomod:/go/pkg/mod -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false golang:1.26-bookworm \
-  sh -c 'mkdir -p /w && cp -r /src/. /w/ && cd /w && go build -o /out/reminal ./cmd/reminal'
-docker run --rm --cpus 2 --shm-size=1g -v "$OUT":/out:ro -v "$PWD":/s:ro -e LABEL="${LABEL:-this tree}" -e DELAY="${DELAY:-}" -e EVERY="${EVERY:-}" -e FOR="${FOR:-}" -e PM="${PM:-}" -e DROP="${DROP:-}" -e SCRIPT="${SCRIPT:-}" -e CASES="${CASES:-}" -e KEYS="${KEYS:-}" -w /e2e mcr.microsoft.com/playwright:v1.56.0-noble bash /s/inside.sh
+  sh -c 'mkdir -p /w && cp -r /src/. /w/ && cd /w && { [ ! -f /out/oldapp.js ] || cp /out/oldapp.js internal/client/web/app.js; } && go build -o /out/reminal ./cmd/reminal'
+docker run --rm --cpus 2 --shm-size=1g -v "$OUT":/out:ro -v "$PWD":/s:ro -e LABEL="${LABEL:-this tree}" -e DELAY="${DELAY:-}" -e EVERY="${EVERY:-}" -e FOR="${FOR:-}" -e PM="${PM:-}" -e DROP="${DROP:-}" -e SCRIPT="${SCRIPT:-}" -e CASES="${CASES:-}" -e KEYS="${KEYS:-}" -e OLDPAGE="${OLDPAGE_REF:+1}" -w /e2e mcr.microsoft.com/playwright:v1.56.0-noble bash /s/inside.sh
