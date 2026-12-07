@@ -98,6 +98,9 @@ var loginRowCases = []loginRowCase{
 	{prog: "amp", row: "Authentication failed. Run `amp login` and try again."},
 	{prog: "amp", row: "API key required. Please run `amp login` first."},
 	{prog: "amp", row: "API key required for headless mode. Please run `amp login` first."},
+	// amp --no-tui signed out prints this with an "Error: " lead; read
+	// wherever it lands (above the box, the bottom rows, or a shell screen).
+	{prog: "amp", row: "Error: API key required for --no-tui. Please run `amp login` first."},
 	{prog: "amp", row: "Session expired and could not be refreshed. Run 'amp login' to authenticate."},
 	{prog: "amp", row: "Your session has expired. You need to log in again.", bottom: true},
 	{prog: "amp", row: "Access token expired. Run 'amp login' to refresh."},
