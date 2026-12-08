@@ -688,6 +688,13 @@ func applyBundleChecked(tr *tar.Reader, appRoot string, accept func(bin string) 
 	if hadOld {
 		_ = os.RemoveAll(backup)
 	}
+	// Registered with LaunchServices now, before anything is started from it:
+	// the background service is started from this bundle as soon as this
+	// returns, and a process started from a bundle LaunchServices does not
+	// know yet is taken by macOS for a bare executable, its screen recording
+	// asked for (and refused) as a second "reminal" with no icon while the
+	// app's own grant goes unused.
+	registerBundle(appRoot)
 	return nil
 }
 
@@ -726,8 +733,8 @@ func migrateBareToBundleChecked(tr *tar.Reader, bareBin string, accept func(bin 
 	// from the old bare install so it can't shadow the bundle's copy.
 	_ = os.Remove(filepath.Join(filepath.Dir(bareBin), "reminal-capture"))
 	_ = os.Remove(filepath.Join(filepath.Dir(bareBin), "reminal-overlay"))
-	// Best-effort: register icon/identity with LaunchServices, strip quarantine.
-	lsregister(appRoot)
+	// The bundle was registered with LaunchServices as it went in
+	// (applyBundleChecked). Strip quarantine.
 	_ = exec.Command("/usr/bin/xattr", "-dr", "com.apple.quarantine", appRoot).Run()
 	fmt.Fprintln(os.Stderr,
 		"Installed reminal.app. Run `reminal permissions` once to grant screen recording, accessibility, and automation.")
@@ -749,6 +756,8 @@ func appDir() string {
 
 // lsregister registers the bundle with LaunchServices so Finder/Settings show its
 // icon and identity. Best-effort.
+var registerBundle = lsregister
+
 func lsregister(app string) {
 	const lsr = "/System/Library/Frameworks/CoreServices.framework/Frameworks/" +
 		"LaunchServices.framework/Support/lsregister"
