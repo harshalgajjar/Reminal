@@ -34,11 +34,7 @@ func standIn(t *testing.T, file, run, argv0 string) *exec.Cmd {
 		cmd.Args[0] = argv0
 	}
 	cmd.Env = append(os.Environ(), "REMINAL_TEST_STAND_IN=1")
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-	time.Sleep(50 * time.Millisecond) // its exec done
+	standInUp(t, cmd) // its exec done: what /proc says of it is its own
 	return cmd
 }
 

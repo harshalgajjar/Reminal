@@ -158,7 +158,10 @@ func TestASessionStandsByOnlyForARunningDaemon(t *testing.T) {
 		t.Cleanup(func() { _ = c.Process.Kill(); _ = c.Wait() })
 		return c
 	}
-	daemon := run(os.Args[0], "reminal", "daemon")
+	// The daemon's stand-in, up before daemon.pid names it (standInUp): a
+	// daemon names itself there from its own code, long after its exec.
+	daemon := &exec.Cmd{Path: os.Args[0], Args: []string{"reminal", "daemon"}, Env: append(os.Environ(), "REMINAL_TEST_STAND_IN=1")}
+	standInUp(t, daemon)
 	other := run("/bin/sleep", "sleep", "300")
 	for _, c := range []struct {
 		pid  int
