@@ -88,3 +88,38 @@ func TestHarnessRetryExtraReadsGeminisTryingToReach(t *testing.T) {
 		}
 	}
 }
+
+// Kiro draws its organization-gateway wait/retry as a full sentence, which
+// the generic rule rules out as prose; harnessRetryExtra["kiro"] reads it.
+func TestHarnessRetryExtraReadsKirosGatewayStatus(t *testing.T) {
+	for _, c := range []struct {
+		row  string
+		prog string
+		want retryKind
+	}{
+		{"Your organization’s gateway is limiting requests. Retrying in 5 seconds.", "kiro", harnessRetryOwn},
+		{"Your organization’s gateway is limiting requests. Retrying in 1 second.", "kiro", harnessRetryOwn},
+		{"Your organization’s gateway returned an error. Retrying in 12 seconds.", "kiro", harnessRetryOwn},
+		// The first, waiting form drops the "Retrying in …" tail.
+		{"Your organization’s gateway is limiting requests.", "kiro", harnessRetryOwn},
+		// A straight apostrophe, or leading whitespace, is still it.
+		{"Your organization's gateway returned an error. Retrying in 3 seconds.", "kiro", harnessRetryOwn},
+		{"   Your organization’s gateway is limiting requests. Retrying in 5 seconds.", "kiro", harnessRetryOwn},
+		// The negatives use the waiting form (no "Retrying in …"): the
+		// "Retrying in <time>" forms also read as a generic retry at runtime
+		// (once the time is filled in), so only the waiting form isolates this
+		// per-CLI wording.
+		// Only kiro's: the same words from another CLI are not this wording.
+		{"Your organization’s gateway is limiting requests.", "claude", harnessRetryNone},
+		// A person pasting it at the prompt, or going on in words of their own,
+		// is not it: end-anchored, and ">" is not an allowed lead.
+		{"> Your organization’s gateway is limiting requests.", "kiro", harnessRetryNone},
+		{"Your organization’s gateway is limiting requests. What does this mean?", "kiro", harnessRetryNone},
+		// The agent's own "●"/"-" row is not the status.
+		{"- Your organization’s gateway returned an error.", "kiro", harnessRetryNone},
+	} {
+		if got := harnessRetryRow(c.row, c.prog); got != c.want {
+			t.Errorf("harnessRetryRow(%q, %q) = %d, want %d", c.row, c.prog, got, c.want)
+		}
+	}
+}

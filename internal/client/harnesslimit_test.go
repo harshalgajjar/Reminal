@@ -265,6 +265,10 @@ var limitScreens = []struct {
 	{"kiro", " Too many requests have been sent recently, please wait and try again later\n", time.Time{}},
 	{"kiro", " Too many requests have been sent recently, please wait and try again later.\n", time.Time{}},
 	{"kiro", " Too many requests have been sent recently, please\n wait and try again later\n", time.Time{}},
+	// Kiro 3.9.0, through an organization's gateway, when its budget runs out
+	// (with and without the "(HTTP …)" status code).
+	{"kiro", " Your organization’s gateway budget is used up (HTTP 407). Ask your administrator to raise it.\n", time.Time{}},
+	{"kiro", " Your organization’s gateway budget is used up. Ask your administrator to raise it.\n", time.Time{}},
 	{"copilot", "  You've hit your session rate limit.\n", time.Time{}},
 	{"copilot", "  You've reached your weekly rate limit. Learn More (https://docs.github.com/copilot/concepts/rate-limits).\n", time.Time{}},
 	{"copilot", "  You've hit the rate limit for this model. Please switch models or wait for your limit to reset\n", time.Time{}},

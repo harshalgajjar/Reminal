@@ -138,6 +138,16 @@ var harnessRetryExtra = map[string][]*regexp.Regexp{
 	// ("> Trying to reach … (Attempt 2/3) what is this?") is not read as it.
 	// The model name is one token (no spaces).
 	"gemini": {regexp.MustCompile(`(?i)^[\s⠀-⣿]*trying to reach \S{1,80} \(attempt \d+\s*/\s*\d+\)(?:\s*\(esc to cancel[^)]{0,20}\))?\s*$`)},
+	// Kiro CLI, when it routes through an organization's gateway, draws an
+	// info row while it waits: "Your organization’s gateway is limiting
+	// requests. Retrying in 5 seconds." or, after a gateway error, "Your
+	// organization’s gateway returned an error. Retrying in 5 seconds."
+	// (the wait "Retrying in …" is dropped on the first, waiting form). It
+	// is a full sentence, so the generic retry rule rules it out as prose;
+	// it is kiro's own retry/pause status. Led only by whitespace, anchored
+	// to the row's end, so a person pasting it at the prompt is not read as
+	// it. The apostrophe is the curly one kiro draws (or a straight ').
+	"kiro": {regexp.MustCompile(`(?i)^[\s⠀-⣿]*your organization['’]s gateway (?:is limiting requests|returned an error)\.(?: retrying in [0-9a-z ]{1,24}\.)?\s*$`)},
 }
 
 // retryProseLeads are the marks a row of the agent's own prose is led by, as

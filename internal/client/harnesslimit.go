@@ -531,6 +531,11 @@ var harnessLimitNotices = map[string][]limitNotice{
 		// Its throttle row (3.6.2 and 3.7.0). ("Too many requests — please try
 		// again later." is its feedback form's: not read.)
 		`toomanyrequestshavebeensentrecently,pleasewaitandtryagainlater`,
+		// Kiro 3.9.0, routing through an organization's gateway, when that
+		// gateway's budget runs out: "Your organization’s gateway budget is
+		// used up (HTTP 407). Ask your administrator to raise it." (the
+		// "(HTTP …)" is dropped when there is no status code).
+		`yourorganization.?sgatewaybudgetisusedup(?:\(http\d{3}\))?\.askyouradministratortoraiseit`,
 	), wholeRows(`\.?`+kiroRequestEnd,
 		// Kiro 3.7.0's newer agent ends a turn on a row of its own: a usage
 		// limit by the hour, day, week or month, or none named; its overage
