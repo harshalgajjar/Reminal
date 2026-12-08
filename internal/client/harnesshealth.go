@@ -166,6 +166,19 @@ func loginAll(rs ...[]loginRow) []loginRow {
 // here: a Claude Code session whose tool printed Codex's sign-in menu (a check
 // of Codex's login, 2026-10-14) is not logged out, and was read as one for as
 // long as that output was on screen.
+// grokSignin is the sign-in chooser the Cursor CLI's Grok Build starts on with
+// no login ("Grok Build v2.0.15 / Choose a sign-in method", with "Sign in with
+// Cursor / Grok", "Use a Cursor or xAI API key" and "Continue signed out"): a menu
+// of ways in, not an error. Read from a real grok 2.0.15 (cursor-grok-switch;
+// testdata/harness-screens/grok-signin.txt). The prompt and the options' own lines
+// are read, not the selected row (it is led by "▶" and may sit on any option).
+var grokSignin = loginRows(
+	`chooseasign-?inmethod`,
+	`forcursorandunifiedaccounts,?andworksso`,
+	`forgrokandunifiedaccounts`,
+	`billedtotheaccountthatownsthekey`,
+)
+
 var harnessLoginScreens = map[string][]loginRow{
 	// Antigravity CLI: its sign-in screen's heading ("Welcome to the
 	// Antigravity CLI. You are currently not signed in."), and its status.
@@ -458,7 +471,11 @@ var harnessLoginScreens = map[string][]loginRow{
 		`yoursessioncouldnotberefreshed\.pleaseloginagain`,
 		// The same for a session that has ended.
 		`yoursessionhasended\.pleaseloginagain`,
-	)),
+	), grokSignin), // run as cursor-agent, it may now show the Grok Build chooser
+	// The Cursor CLI's Grok Build, run as grok or agent-host (its binary name):
+	// the same sign-in chooser when it has no login. cursor-grok-switch.
+	"grok":       grokSignin,
+	"agent-host": grokSignin,
 	// pi with no model to run on (no provider logged in) says so on its own
 	// status line, the last on its screen: its context "0" and its model
 	// "unknown" ("0.0%/0 (auto)   unknown"). A message sent it is turned away

@@ -475,6 +475,9 @@ var agentPrograms = map[string]bool{
 	"goose": true, "crush": true, "qwen": true, "opencode": true, "amp": true,
 	"copilot": true, "droid": true, "cline": true, "kiro": true, "agy": true,
 	"pi": true, "kilo": true,
+	// The Cursor CLI's Grok Build: cursor-agent self-switches to a grok binary
+	// (~/.grok/bin/agent-host), run as cursor-agent, agent, or grok (cursor-grok-switch).
+	"grok": true, "agent-host": true,
 }
 
 // isAgentProgram reports whether a command name is a known coding agent.
