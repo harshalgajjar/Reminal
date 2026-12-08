@@ -18,6 +18,9 @@ func TestMain(m *testing.M) {
 	// A process that only stands for a daemon (its args "reminal daemon"),
 	// until it is killed: what daemon.pid names in a test.
 	if os.Getenv("REMINAL_TEST_STAND_IN") != "" {
+		// Up, said from its own code (standInUp): its exec done, so what
+		// the system says of it now (its /proc cmdline) is its own.
+		os.Stdout.WriteString("up\n")
 		time.Sleep(time.Hour)
 		os.Exit(0)
 	}
