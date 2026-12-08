@@ -31,7 +31,7 @@ if (process.env.CASES === 'during') {
     for (let i = 0; i < b.length; i++) { const l = b.getLine(i), s = l.translateToString(true); if (l.isWrapped && rows.length) rows[rows.length - 1] += s; else rows.push(s); }
     for (let i = 0; i < rows.length; i++) rows[i] = rows[i].trimEnd();
     const L = window.__td.log;
-    return { whole: rows.filter((x) => x === word).length, near: rows.filter((x) => x !== word && /RK[a-z0-9]*/.test(x) && !x.includes('echo')).slice(0, 3), // output only: the command's own line is redrawn by the shell as the session moves, and a lost key fails whole
+    return { whole: rows.filter((x) => x === word).length, near: rows.filter((x) => x !== word && /RK[0-9]*[a-z]/.test(x) && !x.includes('echo')).slice(0, 3), // output only: the command's own line is redrawn by the shell as the session moves, and a lost key fails whole; a piece of the word has a lowercase letter, a session id (RKD99N9A in "Asked reminal ... session RKD99N9A") has none
       agentEvents: L.filter((x) => x.k === 'ws-in' && /agent_(on|off)line/.test(x.type || '')).map((x) => x.type).join(','),
       handshakes: L.filter((x) => x.k === 'ws-out' && /kex_init|owner_init|pake/.test(x.type || '')).length,
       undelivered: (() => { try { return undeliveredHere().reduce((n, g) => n + g.unconf.length, 0); } catch (_) { return -1; } })(),
