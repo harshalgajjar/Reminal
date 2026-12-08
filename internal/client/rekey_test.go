@@ -503,6 +503,35 @@ func restartSeen(a *Agent) <-chan struct{} {
 	return ran
 }
 
+// reKeyed waits for a to re-key: first for it to begin (a cheap look at
+// the revoke revisions, then rekeying set), held to rekeyBeginsWithin and
+// failed with what; then for its restart (ran), which comes only after the
+// new PIN's bcrypt hash. That hash is the one slow step and its speed is
+// the machine's: under the race detector it took 0.8 s on an idle box and
+// over 6 s on a busy one, so a fixed wait for the restart failed on loaded
+// CI runners. The restart is awaited as the event it is; rekeyHangGuard
+// only stops a test that would otherwise hang.
+func reKeyed(t *testing.T, a *Agent, ran <-chan struct{}, what string) {
+	t.Helper()
+	began := time.Now().Add(rekeyBeginsWithin)
+	for !a.rekeying.Load() {
+		if time.Now().After(began) {
+			t.Fatal(what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	select {
+	case <-ran:
+	case <-time.After(rekeyHangGuard):
+		t.Fatalf("%s: the re-key began but its restart never ran", what)
+	}
+}
+
+const (
+	rekeyBeginsWithin = 3 * time.Second
+	rekeyHangGuard    = 2 * time.Minute
+)
+
 // A session no one tells (the command never reached it) re-keys on its own
 // timer once a revoke is due, with a new PIN for the restarted session; and
 // not before.
@@ -522,11 +551,7 @@ func TestASessionNeverToldReKeysOnItsOwn(t *testing.T) {
 	if _, _, err := RemoveOwner(ownerID(d)); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-ran:
-	case <-time.After(3 * time.Second):
-		t.Fatal("a session never sent a rekey did not re-key on its own")
-	}
+	reKeyed(t, a, ran, "a session never sent a rekey did not re-key on its own")
 	if a.nextPIN == "" || a.nextPIN == a.pin {
 		t.Errorf("the restarted session's PIN %q, want a new one", a.nextPIN)
 	}
@@ -558,11 +583,7 @@ func TestAPINHandshakeWhileDueNeverGetsTheOldKey(t *testing.T) {
 	if reply, ok := nextOwnerMsg(t, got); ok && reply.Wrap != "" {
 		t.Fatalf("a PIN handshake while a revoke was due got a key: %+v", reply)
 	}
-	select {
-	case <-ran:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the handshake did not start the re-key")
-	}
+	reKeyed(t, a, ran, "the handshake did not start the re-key")
 	// The restarted session: a new key, its revisions as they are now.
 	b := pakeAgent(t)
 	b.revokedAt = revisionsNow()
@@ -595,11 +616,7 @@ func TestAnOwnerHandshakeWhileDueNeverGetsTheOldKey(t *testing.T) {
 	if reply, ok := nextOwnerMsg(t, got); ok && reply.Type == protocol.TypeOwnerResp {
 		t.Fatalf("an owner handshake while a revoke was due got a key: %+v", reply)
 	}
-	select {
-	case <-ran:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the handshake did not start the re-key")
-	}
+	reKeyed(t, a, ran, "the handshake did not start the re-key")
 	b := ownerAgent(t)
 	b.revokedAt = revisionsNow()
 	conn2, got2 := ownerConn(t)
