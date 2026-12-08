@@ -1,0 +1,40 @@
+
+   /w
+
+
+
+                                                               ⠀⠀⠀⠀⢀⣠⣴⣦⣄⡀⠀⠀⠀⠀
+                                                               ⠀⣀⣤⣶⣿⣿⣿⣿⣿⣿⣶⣤⣀⠀
+                                                               ⠀⣿⣶⣤⣀⠀⠀⠀⠀⠀⠀⢠⣿⠀
+                                                               ⠀⣿⣿⣿⣿⣷⣦⠀⠀⠀⣰⣿⣿⠀
+                                                               ⠀⣿⣿⣿⣿⣿⣿⠀⠀⣰⣿⣿⣿⠀
+                                                               ⠀⠉⠛⠿⣿⣿⣿⠀⣼⣿⠿⠛⠉⠀
+                                                               ⠀⠀⠀⠀⠈⠙⠻⠞⠋⠁⠀⠀⠀⠀
+
+                                                                 Grok Build
+                                                                   v2.0.15
+
+                                                           Choose a sign-in method
+
+                                            ▶ Sign in with Cursor                               
+                                              For Cursor and unified accounts, and work SSO     
+
+                                              Sign in with Grok
+                                              For Grok and unified accounts
+
+                                              Use a Cursor or xAI API key
+                                              Billed to the account that owns the key
+
+
+
+
+
+
+
+
+
+
+
+    Select ↑/↓ | Continue Enter | Continue signed out Esc | Quit Ctrl+q
+
+

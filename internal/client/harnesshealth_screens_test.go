@@ -23,6 +23,10 @@ func TestAgentsLoginScreensAsTheyDrawThem(t *testing.T) {
 		// Cursor CLI 2026.10.14: its first screen, and its sign-in after a key.
 		{"cursor-agent", "cursor-agent", true},
 		{"cursor-first", "cursor-agent", true},
+		// Cursor CLI's Grok Build 2.0.15: its new sign-in chooser, read whether it
+		// runs as grok (its binary) or as cursor-agent (the self-switched symlink).
+		{"grok-signin", "grok", true},
+		{"grok-signin", "cursor-agent", true},
 		// Codex 0.162.1: its sign-in menu; signing in through the browser;
 		// a key it can no longer use (its 401 on the first turn, a refusal:
 		// harnessKeyRefusals).

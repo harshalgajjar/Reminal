@@ -221,10 +221,33 @@ func (a *Agent) turnSeenIn(r session.Restore) bool {
 
 // conversationWords are, by agent, what on its command line starts it into a
 // conversation it already has — one written, as only one with a turn is.
+// The Cursor CLI's Grok Build (cursor-grok-switch) runs the same CLI as the old
+// cursor-agent, under the binary name grok or agent-host (or still cursor-agent, the
+// self-switched symlink). Its resume grammar is unchanged (-r/--resume [id|title],
+// -c/--continue), with new subcommands (grok 2.0.15 help), so cursor-agent, grok and
+// agent-host share these. Its sessions stay in ~/.cursor (chats/), not ~/.grok, so
+// the launch shape and hooks are the same. Read from a real grok 2.0.15.
+var cursorResumeWords = []string{"--resume", "-r", "--continue", "-c", "resume"}
+
+var cursorResumer = resumer{
+	byID:   func(b string, f []string, c string) []string { return plainFlags(b, f, "--resume", c) },
+	latest: func(b string, f []string) []string { return plainFlags(b, f, "--continue") },
+	pick:   func(b string, f []string) []string { return plainFlags(b, f, "--resume") },
+}
+
+var cursorArgRules = argRules{oneShot: []string{"-p", "--print"},
+	oneShotSub: []string{"login", "logout", "status", "whoami", "mcp", "update", "upgrade", "ls", "create-chat",
+		"install-shell-integration", "uninstall-shell-integration",
+		// Grok Build's own (grok 2.0.15 help):
+		"bedrock", "du", "export", "memory", "persist", "sessions", "trace", "usage"},
+	drop: []string{"--resume", "-r", "--continue", "-c"}}
+
 var conversationWords = map[string][]string{
 	"claude":       {"--resume", "-r", "--continue", "-c", "--from-pr", "--teleport"},
 	"codex":        {"resume"},
-	"cursor-agent": {"--resume", "--continue", "resume"},
+	"cursor-agent": cursorResumeWords,
+	"grok":         cursorResumeWords,
+	"agent-host":   cursorResumeWords,
 	"gemini":       {"--resume", "-r"},
 	"qwen":         {"--resume", "-r", "--continue", "-c"},
 	"opencode":     {"--continue", "-c", "--session", "-s"},
@@ -474,11 +497,9 @@ var resumers = map[string]resumer{
 		latest: func(b string, f []string) []string { return append(append([]string{b, "resume"}, f...), "--last") },
 		pick:   func(b string, f []string) []string { return append([]string{b, "resume"}, f...) },
 	},
-	"cursor-agent": {
-		byID:   func(b string, f []string, c string) []string { return plainFlags(b, f, "--resume", c) },
-		latest: func(b string, f []string) []string { return plainFlags(b, f, "--continue") },
-		pick:   func(b string, f []string) []string { return plainFlags(b, f, "--resume") },
-	},
+	"cursor-agent": cursorResumer,
+	"grok":         cursorResumer,
+	"agent-host":   cursorResumer,
 	"gemini": {
 		latest: func(b string, f []string) []string { return plainFlags(b, f, "--resume", "latest") },
 		how:    "gemini --list-sessions, then gemini --resume <number>",
@@ -553,9 +574,9 @@ var agentRules = map[string]argRules{
 		drop:       []string{"--resume", "-r", "--continue", "-c", "--session-id", "--fork-session", "--from-pr"}},
 	"codex": {oneShotSub: []string{"exec", "e", "review", "login", "logout", "mcp", "mcp-server", "app-server", "completion", "sandbox", "debug", "apply", "a", "cloud", "features"},
 		drop: []string{"--last", "--all"}},
-	"cursor-agent": {oneShot: []string{"-p", "--print"},
-		oneShotSub: []string{"login", "logout", "status", "whoami", "mcp", "update", "upgrade", "ls", "create-chat", "install-shell-integration", "uninstall-shell-integration"},
-		drop:       []string{"--resume", "--continue"}},
+	"cursor-agent": cursorArgRules,
+	"grok":         cursorArgRules,
+	"agent-host":   cursorArgRules,
 	"gemini": {oneShot: []string{"-p", "--prompt", "--list-sessions", "--delete-session", "--list-extensions"},
 		oneShotSub: []string{"mcp", "extensions"},
 		drop:       []string{"--resume", "-r", "--session-id", "--session-file", "-i", "--prompt-interactive"}},
