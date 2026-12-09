@@ -1000,7 +1000,7 @@ func harnessProblemRowIn(tail, prog string) (drawn, flat, rule string) {
 		}
 		// No agent in front: one that exited on a sign-in left its last
 		// words above the shell's prompt.
-		if prog == "" && l.exitNoticeAt(i, claudeExitNotices) {
+		if prog == "" && (l.exitNoticeAt(i, claudeExitNotices) || l.exitNoticeAt(i, droidExitNotices)) {
 			return l.drawn[i], f, "exit notice"
 		}
 	}
