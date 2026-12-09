@@ -660,6 +660,14 @@ var harnessKeyRefusals = map[string][]loginRow{
 	), loginMarked("qwen",
 		`(?:apierror:)?modelapiauthenticationfailed\(http401\)\.checktheconfiguredprovidercredentials\.?(?:\(status:40[13]\))?\]?`,
 	)),
+	// Kiro 3.10 with no sign-in, or its sign-in service down: it asks to sign
+	// in and try again, or says the service is unavailable right now and to try
+	// again in a few minutes — a login the user must act on, not its key
+	// refused. Whole rows: a sentence that only starts with the words is not it.
+	"kiro": loginAll(
+		loginOpen(`^[^a-z0-9]*signintokiro,thentryagain`),
+		loginOpen(`^[^a-z0-9]*thesign-inserviceisunavailablerightnow`),
+	),
 }
 
 // harnessLoginRowMax is the longest a whole row is read at, with the rows it
