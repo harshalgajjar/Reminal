@@ -249,6 +249,12 @@ var harnessLoginScreens = map[string][]loginRow{
 		// Kiro CLI 3.8.1's signed-out line ("You are not logged in. Please
 		// log in with `kiro-cli login`.").
 		loginParagraphs("", "youarenotloggedin", `youarenotloggedin\.pleaseloginwith`+kiroLogin+`\.?`+kiroRequestEnd),
+		// Kiro 3.10: a sign-in the user must act on — sign in and try again,
+		// or its sign-in service is down and to try again in a few minutes.
+		// Each ends a turn on its own paragraph, perhaps with the request id
+		// after it. (From Kiro's own strings; no screen recorded.)
+		loginParagraphs("", "signinto", `signintokiro,thentryagain\.?`+kiroRequestEnd),
+		loginParagraphs("", "thesign-inservice", `thesign-inserviceisunavailablerightnow\.yourloginwaskept,sotryagaininafewminutes\.?`+kiroRequestEnd),
 	),
 	// Gemini CLI: no way to sign in chosen yet; its Google sign-in waiting
 	// for the code; its API key dialog; no key at all; and a key it cannot
@@ -660,14 +666,6 @@ var harnessKeyRefusals = map[string][]loginRow{
 	), loginMarked("qwen",
 		`(?:apierror:)?modelapiauthenticationfailed\(http401\)\.checktheconfiguredprovidercredentials\.?(?:\(status:40[13]\))?\]?`,
 	)),
-	// Kiro 3.10 with no sign-in, or its sign-in service down: it asks to sign
-	// in and try again, or says the service is unavailable right now and to try
-	// again in a few minutes — a login the user must act on, not its key
-	// refused. Whole rows: a sentence that only starts with the words is not it.
-	"kiro": loginAll(
-		loginOpen(`^[^a-z0-9]*signintokiro,thentryagain`),
-		loginOpen(`^[^a-z0-9]*thesign-inserviceisunavailablerightnow`),
-	),
 }
 
 // harnessLoginRowMax is the longest a whole row is read at, with the rows it
