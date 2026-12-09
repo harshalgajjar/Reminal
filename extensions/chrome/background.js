@@ -39,6 +39,7 @@
 
 import * as page from './page.js';
 import { rules } from './rules.js';
+import { findIn } from './find.js';
 
 const HOST = 'app.reminal.browser';
 
@@ -1541,15 +1542,8 @@ async function waitFor(c, a) {
   }
 }
 
-// find: the lines of the page's tree that hold every word asked for.
-async function find(c, query) {
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  if (!words.length) throw new Error('query is required (words from the element\'s role or name, e.g. "button order").');
-  const tree = await inPage(c, page.readTree, false);
-  const lines = tree.split('\n').slice(1).filter((l) => { const s = l.toLowerCase(); return words.every((w) => s.includes(w)); }).map((l) => l.trim());
-  if (!lines.length) return `Nothing on the page matches "${query}".`;
-  return lines.slice(0, 40).join('\n') + (lines.length > 40 ? `\n(${lines.length - 40} more: narrow the words)` : '');
-}
+// find: the lines of the page's tree that hold every word asked for (find.js).
+const find = (c, query) => findIn((all) => inPage(c, page.readTree, !all), query);
 
 // resize: the size the page is laid out at, in this tab only (the person's
 // window keeps its size). No width and height: back to the window's own.

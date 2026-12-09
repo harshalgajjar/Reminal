@@ -40,6 +40,10 @@ jobs:
       - name: Test the voice frame
         run: node --test voice/assets/*.test.mjs
 
+      # The browser extension's find, apart from the browser: plain Node.
+      - name: Test the browser extension's find
+        run: node --test scripts/ext-find.test.mjs
+
       - name: Test
         run: go test ./...
 
