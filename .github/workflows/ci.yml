@@ -105,6 +105,19 @@ jobs:
       - name: A tab loaded again without being shown
         run: MODE=bgtab scripts/browser-test/run.sh
 
+  # The voice mic, as a person finds it (scripts/voice-mic-test): shown on a
+  # desktop and a phone, a tap opens the voice panel (or says the reminal
+  # there predates voice), and what was said but not typed in, or not heard,
+  # reaches the conversation and the session. It was in no job, and stayed
+  # broken from Nov 24 to Dec 9 with no one told.
+  voice-mic:
+    if: github.repository == 'harshalgajjar/Reminal'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: The voice mic and its panel, on a desktop and a phone
+        run: scripts/voice-mic-test/run.sh
+
   # Typing while the viewer's socket to the relay freezes
   # (scripts/typing-stall-test): every key on screen once and in order; with
   # the direct channel healthy, no key over 1 s and no socket opened anew; a

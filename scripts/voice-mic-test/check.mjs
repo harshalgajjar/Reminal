@@ -12,6 +12,11 @@ const srv = http.createServer((q, r) => {
   const p = q.url.split('?')[0];
   const a = /^\/assets\/([\w.-]+\.js)$/.exec(p);
   if (a) { let b; try { b = readFileSync('/t/assets/' + a[1]); } catch (_) { r.writeHead(404); return r.end(); } r.writeHead(200, { 'content-type': 'text/javascript' }); return r.end(b); }
+  // The page's own libraries (vendor/: the terminal, its search, the QR
+  // drawing, fonts), as the binary serves them: the page checks each one's
+  // integrity and stops if the terminal did not load.
+  const vd = /^\/vendor\/([\w.-]+)$/.exec(p);
+  if (vd) { let b; try { b = readFileSync('/t/vendor/' + vd[1]); } catch (_) { r.writeHead(404); return r.end(); } r.writeHead(200, { 'content-type': TYPES[vd[1].split('.').pop()] || 'application/octet-stream' }); return r.end(b); }
   if (p === '/reload.js') { r.writeHead(200, { 'content-type': 'text/javascript' }); return r.end(readFileSync('/t/reload.js')); }
   // The voice frame's own files (web/voice), as the binary serves them.
   const v = /^\/voice\/([\w.-]+)$/.exec(p);
@@ -19,7 +24,7 @@ const srv = http.createServer((q, r) => {
   if (p.startsWith('/voice-assets/')) { r.writeHead(404); return r.end(); } // no models here
   r.writeHead(200, { 'content-type': 'text/html' }); r.end(html);
 }).listen(8099);
-const TYPES = { html: 'text/html', js: 'text/javascript', txt: 'text/plain' };
+const TYPES = { html: 'text/html', js: 'text/javascript', txt: 'text/plain', css: 'text/css', woff2: 'font/woff2' };
 const NEED = 'Voice needs a newer reminal on that machine';
 const SIZES = [
   ['desktop', { viewport: { width: 1280, height: 800 } }, '#voice-btn-desk', '#voice-btn'],
