@@ -1100,13 +1100,18 @@ func TestHarnessDownLogRedactsTheDrawnRow(t *testing.T) {
 
 // Kiro 3.10 says a login the user must act on two ways: it asks to sign in and
 // try again, or that the sign-in service is unavailable and to try again in a
-// few minutes. Both read as a key refusal (harnessKeyRefusals["kiro"]).
+// few minutes. Both read as a sign-in notice (harnessLoginScreens["kiro"], seen
+// through harnessProblemIn) — the whole line, so the wording watch covers the
+// bare notice with no open tail, and a request id after it is still it.
 func TestKiroSignInNoticeRefused(t *testing.T) {
 	for _, tail := range []string{
+		"Sign in to Kiro, then try again.",
+		" Sign in to Kiro, then try again. ",
+		"The sign-in service is unavailable right now. Your login was kept, so try again in a few minutes.",
+		"Sign in to Kiro, then try again. (request id: a1b2c3d4)",
 		"● Not signed in.\n  Sign in to Kiro, then try again.\n❯ ",
-		"● The sign-in service is unavailable right now. Your login was kept, so try again in a few minutes.\n❯ ",
 	} {
-		if !harnessKeyRefusedBy(tail, "kiro") {
+		if !harnessProblemIn(tail, "kiro") {
 			t.Errorf("Kiro's sign-in notice was not read as a login the user must act on: %q", tail)
 		}
 	}
@@ -1115,7 +1120,7 @@ func TestKiroSignInNoticeRefused(t *testing.T) {
 		"  I will sign in to Kiro, then try again with the new key.",
 		"● The sign-in flow completed. You are signed in to Kiro.",
 	} {
-		if harnessKeyRefusedBy(ok, "kiro") {
+		if harnessProblemIn(ok, "kiro") {
 			t.Errorf("Kiro's own words read as a login notice: %q", ok)
 		}
 	}
