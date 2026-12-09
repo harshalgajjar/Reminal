@@ -7,20 +7,23 @@
 import { chromium } from 'playwright';
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
-const html = readFileSync('/t/index.html');
+// The page as built (/t) and the voice frame's files (/v), in the container;
+// without Docker (RIG_LOCAL, run.sh) where run.sh says.
+const T = process.env.RIG_PAGE || '/t', V = process.env.RIG_VOICE || '/v';
+const html = readFileSync(T + '/index.html');
 const srv = http.createServer((q, r) => {
   const p = q.url.split('?')[0];
   const a = /^\/assets\/([\w.-]+\.js)$/.exec(p);
-  if (a) { let b; try { b = readFileSync('/t/assets/' + a[1]); } catch (_) { r.writeHead(404); return r.end(); } r.writeHead(200, { 'content-type': 'text/javascript' }); return r.end(b); }
+  if (a) { let b; try { b = readFileSync(T + '/assets/' + a[1]); } catch (_) { r.writeHead(404); return r.end(); } r.writeHead(200, { 'content-type': 'text/javascript' }); return r.end(b); }
   // The page's own libraries (vendor/: the terminal, its search, the QR
   // drawing, fonts), as the binary serves them: the page checks each one's
   // integrity and stops if the terminal did not load.
   const vd = /^\/vendor\/([\w.-]+)$/.exec(p);
-  if (vd) { let b; try { b = readFileSync('/t/vendor/' + vd[1]); } catch (_) { r.writeHead(404); return r.end(); } r.writeHead(200, { 'content-type': TYPES[vd[1].split('.').pop()] || 'application/octet-stream' }); return r.end(b); }
-  if (p === '/reload.js') { r.writeHead(200, { 'content-type': 'text/javascript' }); return r.end(readFileSync('/t/reload.js')); }
+  if (vd) { let b; try { b = readFileSync(T + '/vendor/' + vd[1]); } catch (_) { r.writeHead(404); return r.end(); } r.writeHead(200, { 'content-type': TYPES[vd[1].split('.').pop()] || 'application/octet-stream' }); return r.end(b); }
+  if (p === '/reload.js') { r.writeHead(200, { 'content-type': 'text/javascript' }); return r.end(readFileSync(T + '/reload.js')); }
   // The voice frame's own files (web/voice), as the binary serves them.
   const v = /^\/voice\/([\w.-]+)$/.exec(p);
-  if (v) { let b; try { b = readFileSync('/v/' + v[1]); } catch (_) { r.writeHead(404); return r.end(); } r.writeHead(200, { 'content-type': TYPES[v[1].split('.').pop()] || 'text/plain' }); return r.end(b); }
+  if (v) { let b; try { b = readFileSync(V + '/' + v[1]); } catch (_) { r.writeHead(404); return r.end(); } r.writeHead(200, { 'content-type': TYPES[v[1].split('.').pop()] || 'text/plain' }); return r.end(b); }
   if (p.startsWith('/voice-assets/')) { r.writeHead(404); return r.end(); } // no models here
   r.writeHead(200, { 'content-type': 'text/html' }); r.end(html);
 }).listen(8099);
