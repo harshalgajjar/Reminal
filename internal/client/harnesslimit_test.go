@@ -251,6 +251,14 @@ var limitScreens = []struct {
 	{"pi", "  You've reached your ChatGPT workspace's usage limit. Ask your workspace admin to increase it at admin.openai.com → Workspace → Usage limits.\n", time.Time{}},
 	{"pi", "  You have hit your ChatGPT usage limit.\n", time.Time{}},
 	{"pi", "  Hugging Face rate limit reached; retry in 30s\n", limitLA(2026, 10, 19, 10, 0).Add(30 * time.Second)},
+	// pi 1.9's Google AI Ultra allowance: the 429 and the service's words,
+	// then pi's own hint; and the shorter hint for when Google's words
+	// already say the allowance is reached. The reset time read from "resets
+	// in <dur>".
+	{"pi", "  429 You exceeded your current quota, please check your plan and billing details. Monthly Google AI Ultra allowance reached (resets in 2h). Use a Gemini API key until then. Learn more: https://ai.dev/connect\n", limitLA(2026, 10, 19, 12, 0)},
+	{"pi", "  429 Resource has been exhausted (e.g. check quota). Resets in 45m. Learn more: https://ai.dev/connect\n", limitLA(2026, 10, 19, 10, 45)},
+	// Wrapped onto the row below, as a narrow screen draws it.
+	{"pi", "  429 Resource has been exhausted (e.g. check quota). Resets in 45m.\n  Learn more: https://ai.dev/connect\n", limitLA(2026, 10, 19, 10, 45)},
 	{"agy", "  AI: Out of credits\n", time.Time{}},
 	// Antigravity 1.5.18 changed its wording.
 	{"agy", "  Your organization's prepaid balance is insufficient. Contact your administrator to add funds.\n", time.Time{}},
@@ -412,6 +420,12 @@ func TestHarnessLimitIsNotConversation(t *testing.T) {
 		{"goose", "( O)> Rate limit exceeded: what does that mean?", "typed at goose's prompt"},
 		{"goose", "  The API answers 429 when the rate limit is exceeded: back off and retry.", "an answer about it"},
 		{"opencode", "┃  Add backoff so a usage limit reached error retries later.", "an answer about it"},
+		// pi 1.9's Google AI Ultra hint, quoted in an answer that goes on, in
+		// prose with no 429 before it, and typed at pi's prompt: none is the
+		// live limit row.
+		{"pi", "  I retried and got: 429 Monthly Google AI Ultra allowance reached (resets in 2h). Use a Gemini API key until then. Learn more: https://ai.dev/connect, so I switched keys and carried on.", "an answer quoting the notice and going on"},
+		{"pi", "  The Ultra allowance resets in 2h; learn more at https://ai.dev/connect if you need a Gemini API key.", "an answer about it, no 429"},
+		{"pi", "› 429 Monthly Google AI Ultra allowance reached (resets in 2h). Use a Gemini API key until then. Learn more: https://ai.dev/connect", "typed at pi's prompt"},
 		// Another CLI's words, where this one runs: a Codex session whose tool
 		// printed Claude Code's notice is not at its limit.
 		{"codex", "  ⎿  You've hit your session limit · resets 3pm (America/Los_Angeles)", "Claude Code's notice under Codex"},

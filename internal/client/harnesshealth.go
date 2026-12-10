@@ -491,11 +491,16 @@ var harnessLoginScreens = map[string][]loginRow{
 	// above its editor, out of the rows read, and stays there after a
 	// /login, so it is not used. A login its provider refuses is read apart
 	// (harnessKeyRefusals).
+	// pi 1.9's Google AI Ultra plan sign-in, lapsed: its own notice, naming
+	// the command to run ("Your Google AI Ultra plan sign-in is no longer
+	// valid. Run /login to sign in again."). The 401 the service turns a
+	// message away with is read apart (harnessKeyRefusals).
 	"pi": loginRows(
 		`\d+(?:\.\d+)?%/0(?:\([a-z]+\))?unknown`,
 		`error:noapikeyfoundfor(?:"[a-z0-9.\-_/]{1,48}"|theselectedmodel|`+piProviders+`)`,
 		`(?:error:)?authenticationfailedfor"[a-z0-9.\-_/]{1,48}"\.credentialsmayhaveexpiredornetworkisunavailable\.run'/login[a-z0-9.\-_/]{1,48}'tore-authenticate`,
 		`error:yoursessionhasexpired\.pleasereauthenticate`,
+		`yourgoogleaiultraplansign-?inisnolongervalid\.run/logintosigninagain`,
 	),
 	// Copilot CLI 1.0.106 with no login: it opens to its input box, with this
 	// row over it.
@@ -639,7 +644,14 @@ var harnessKeyRefusals = map[string][]loginRow{
 	// of its own ("Error: 401", then the service's words), at its prompt,
 	// ready for more: it read as done. "Error: 401" is also what a script or
 	// a curl prints, so only with pi in front (or just before) is it pi's.
-	"pi": loginOpen(`^[^a-z0-9]*error:401([^0-9]|$)`),
+	// pi 1.9's Google AI Ultra 401 leads with the bare status and ends on
+	// pi's own hint ("401 <Google's words> Run /login to sign in again."):
+	// read from the 401, through the service's words (a bounded gap, never an
+	// open tail), to that hint, the whole row.
+	"pi": loginAll(
+		loginOpen(`^[^a-z0-9]*error:401([^0-9]|$)`),
+		loginRows(`(?:error:)?401.{0,160}?run/logintosigninagain`),
+	),
 	// OpenCode with an OpenAI key the service refuses: it takes each message
 	// and answers it, in its own box, with the service's words ("┃  Incorrect
 	// API key provided: sk-…"), then sits at its prompt again: it read as

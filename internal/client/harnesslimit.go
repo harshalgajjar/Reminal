@@ -485,12 +485,22 @@ var harnessLimitNotices = map[string][]limitNotice{
 			`connectone,switchmodels,orwaitforyoursubscription.?susagelimittoreset`,
 	),
 	// pi 1.4: its monthly limit, a ChatGPT plan's or workspace's, and a
-	// Hugging Face rate limit with when to retry.
+	// Hugging Face rate limit with when to retry. pi 1.9 reads a Google AI
+	// Ultra plan's own monthly allowance, told apart from a Gemini API key:
+	// at the limit it passes on the service's 429 and adds its own hint on
+	// the same row — "429 <Google's words> Monthly Google AI Ultra allowance
+	// reached (resets in <dur>). Use a Gemini API key until then. Learn more:
+	// https://ai.dev/connect", or, where Google's words already say the
+	// allowance is reached, "429 <Google's words> Resets in <dur>. Learn
+	// more: https://ai.dev/connect". Read from the 429, through the service's
+	// words (a bounded gap, never an open tail) to the hint's own address;
+	// the reset time read from "resets in <dur>" as the other rows are.
 	"pi": wholeRows(`\.?`,
 		`monthlyusagelimitreached`,
 		`you(?:have|.?ve)hityourchatgptusagelimit`,
 		`you.?vereachedyourchatgptworkspace.?susagelimit\.askyourworkspaceadmintoincreaseitatadmin\.openai\.com→workspace→usagelimits`,
 		`huggingfaceratelimitreached(?:;retryin`+limitWait+`)?`,
+		`429.{0,160}?(?:monthlygoogleaiultraallowancereached\(resetsin`+limitWait+`\)\.useageminiapikeyuntilthen|resetsin`+limitWait+`)\.learnmore:https://ai\.dev/connect`,
 	),
 	// Copilot CLI 1.0.106: its own rate limits, a session's, a week's or a
 	// model's, then what to do about one, and where to read more. And Copilot
