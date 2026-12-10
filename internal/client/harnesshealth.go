@@ -282,6 +282,12 @@ var harnessLoginScreens = map[string][]loginRow{
 		`sessionexpiredandcouldnotberefreshed\.run.?amplogin.?toauthenticate`,
 		`accesstokenexpired\.run.?amplogin.?torefresh`,
 		`invalidormissingapikey\.run.?amplogin.?toauthenticate`,
+		// Amp 0.0.1796865003: four more of its lines when it is not signed in
+		// (from its own strings; no screen recorded).
+		`notloggedintoamp\.run.?amplogin.?first`,
+		`signintoampfirst:.?amplogin.?`,
+		`noampapikeyfound\.run.?amplogin.?first`,
+		`thelogincodeexpired\.run.?amplogin--oauth.?again`,
 	), loginBottom(
 		`yoursessionhasexpired\.youneedtologinagain`,
 	),
@@ -315,6 +321,12 @@ var harnessLoginScreens = map[string][]loginRow{
 		`enterpriseidp(?:sessionhasnorefreshtoken;signinagain|credentialswereremoved;signinagain|identitychanged;signinagainandreconnect)`,
 		// Codex 0.169.0: a Codex account it cannot refresh.
 		`codexaccounthasnorefreshtoken;signinagain`,
+		// Codex 0.175.0: a thread started under another ChatGPT account or
+		// workspace, which it resumes only signed in as that one; and a
+		// managed setup whose sign-in requirements changed, read again only
+		// when it is reopened.
+		`thisthreadwascreatedwithadifferentchatgptaccountorworkspace\.signinwiththeoriginalaccounttoresumeit`,
+		`managedcloudloginrequirementschanged\.reopencodextoreloadthem`,
 	), loginThen(`1\.signinwithchatgpt`, `[23]\.(?:signinwithdevicecode|provideyourownapikey)`),
 		// Its device-code steps are its only together: the first, then the second
 		// within the next few rows (the link between them). One numbered step

@@ -78,6 +78,9 @@ var loginRowCases = []loginRowCase{
 	// for a sign-in of its credential still in progress.
 	{prog: "codex", row: "■ Gateway sign-in required. Choose Sign in or Reconnect, then retry your request"},
 	{prog: "codex", row: "■ Another sign-in for this credential is in progress. Finish or cancel it, then retry."},
+	// Codex 0.175.0.
+	{prog: "codex", row: "■ This thread was created with a different ChatGPT account or workspace. Sign in with the original account to resume it."},
+	{prog: "codex", row: "■ Managed Cloud login requirements changed. Reopen Codex to reload them."},
 	// Qwen Code 0.26.9: a message turned away for want of a login, its /auth
 	// flow, its signed-out state, no provider, signing in through the
 	// browser, and a plan without Qwen Code (the plan's name is a hole:
@@ -108,6 +111,11 @@ var loginRowCases = []loginRowCase{
 	// Signed in as another account than the one asked for.
 	{prog: "amp", row: "The Amp CLI is signed in as dana@example.com, not sam@example.net. Run amp login with that account and try again."},
 	{prog: "amp", row: "The Amp CLI is signed in as dana, not acme-ops. Run `amp login` with that account and try again."},
+	// Amp 0.0.1796865003.
+	{prog: "amp", row: "Not logged in to Amp. Run `amp login` first."},
+	{prog: "amp", row: "Sign in to Amp first: amp login"},
+	{prog: "amp", row: "No Amp API key found. Run `amp login` first."},
+	{prog: "amp", row: "The login code expired. Run `amp login --oauth` again."},
 
 	{prog: "claude", row: " ✢ Opening browser to sign in…"},
 	{prog: "claude", row: " Browser didn't open? Use the url below to sign in (c to copy)"},
