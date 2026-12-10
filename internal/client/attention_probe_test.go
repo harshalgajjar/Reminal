@@ -131,6 +131,8 @@ func TestProseAboutApprovalIsNotAPrompt(t *testing.T) {
 		"I approved the read-only lookup; frontend should continue on its own now.",
 		"It asked for permission earlier and lead granted it.",
 		"I noted that only you can approve it, so I will wait for your go-ahead.",
+		"The request was interrupted, so I retried it and it went through.",
+		"I closed the other session and started a new conversation for this.",
 		"Backend is built and both obligations are closed.",
 	}
 	for _, line := range prose {
@@ -146,6 +148,8 @@ func TestProseAboutApprovalIsNotAPrompt(t *testing.T) {
 		"Confirm? (y/n)",
 		"This project's command check wanted to change this command, which it may not do for a cloud session. Approve the command as written?",
 		"A link may open an app in the browser that can reach your computer's files or network, so only you can approve it.",
+		"Request interrupted. Press R to retry.",
+		"Cannot resume this conversation with provider 'openai': the background server is using 'azure'. Close the other session and retry, or start a new conversation.",
 	} {
 		if !attnLooksLikePrompt(p) {
 			t.Errorf("a real prompt was not recognised: %q", p)

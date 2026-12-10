@@ -1154,6 +1154,11 @@ var attnPromptCues = []string{
 	// clause is the permission's own; an agent recounting an approval rarely
 	// leads a sentence with it.
 	"so only you can approve",
+	// Codex 0.175.0: a turn that failed and waits for R to try it again, and
+	// a conversation another session holds, which waits for the person to
+	// close that session or start a new one.
+	"request interrupted. press r to retry",
+	"close the other session and retry, or start a new conversation",
 	"needs your permission", "permission to use", "permission to run",
 	"proceed?", "continue?", "confirm?", "press enter", "press any key",
 	"waiting for your", "1. yes", "1) yes", "❯ 1.", "> 1.",
