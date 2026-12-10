@@ -172,6 +172,10 @@ func TestHarnessSignInScreensAreLoggedOut(t *testing.T) {
 		"pi, turned away": " Error: No API key found for the selected      \n model.                                        \n" +
 			" Use /login to log into a provider via OAuth   \n or API key. See:                              \n" +
 			"───────────────────────────────────────────────\n\n───────────────────────────────────────────────\n/work",
+		// pi 1.9's Google AI Ultra plan sign-in lapsed: its own notice, naming
+		// the command to run.
+		"pi, ultra sign-in gone": " Your Google AI Ultra plan sign-in is no longer valid. Run /login to sign in again.\n" +
+			"───────────────────────────────────────────────\n\n───────────────────────────────────────────────\n/work\n0.0%/0 (auto)                           unknown",
 		"amp":   "No API key found. Starting login flow...\nWould you like to log in to Amp? [(y)es, (n)o]: ",
 		"codex": "  Sign in with ChatGPT to use Codex as part of your paid plan\n  › 1. Sign in with ChatGPT\n    2. Provide your own API key",
 		"qwen": "  │ Alibaba ModelStudio · Access Method                                      │\n" +
@@ -208,6 +212,16 @@ func TestHarnessSignInScreensAreLoggedOut(t *testing.T) {
 	} {
 		if harnessProblemIn(ok, "claude") {
 			t.Errorf("Claude Code's words read as its login menu: %q", ok)
+		}
+	}
+	// pi naming the Google AI Ultra sign-in notice in an answer that goes on
+	// is not pi logged out.
+	for _, ok := range []string{
+		"  I saw \"Your Google AI Ultra plan sign-in is no longer valid. Run /login to sign in again.\", so I logged in and carried on.",
+		"  The Ultra plan sign-in can go stale; run /login to sign in again when it does.",
+	} {
+		if harnessProblemIn(ok, "pi") {
+			t.Errorf("pi's words read as its sign-in notice: %q", ok)
 		}
 	}
 }
@@ -786,6 +800,10 @@ func TestPiRefusedLoginIsLoggedOutOnlyAsPisOwn(t *testing.T) {
 			"0.0%/1.0M (auto)                            (anthropic) claude-opus-4-7 • medium",
 		"openai": " Error: 401 Incorrect API key provided: sk-STAND*****eady. You can find your API\n" +
 			"/work\n0.0%/400k (auto)                                  (openai) gpt-5 • medium",
+		// pi 1.9's Google AI Ultra 401: the bare status, the service's words,
+		// then pi's own hint, on the row it answers with.
+		"google-ultra": " 401 The request was not authorized to use this plan. Run /login to sign in again.\n" +
+			"/work\n0.0%/1.0M (auto)                              (google) gemini-2.5-pro • medium",
 	} {
 		a := &Agent{}
 		a.noteForeground("pi", 0)
@@ -799,6 +817,10 @@ func TestPiRefusedLoginIsLoggedOutOnlyAsPisOwn(t *testing.T) {
 		{"bash", "error: 401\nuser@host:~$ "},
 		{"pi", " The API answers Error: 401 when the token is stale.\n/tmp\n0.4%/128k (auto)   mock-1"},
 		{"pi", " Error: 4013 items synced\n/tmp\n0.4%/128k (auto)   mock-1"},
+		// pi naming the Ultra 401 hint in an answer, and the same row going on
+		// past "sign in again": neither is pi's own live notice.
+		{"pi", " The API answers 401 and tells you to run /login to sign in again when the plan sign-in is stale.\n/tmp\n0.4%/128k (auto)   mock-1"},
+		{"pi", " 401 Unauthorized. Run /login to sign in again, then I retried and it worked.\n/tmp\n0.4%/128k (auto)   mock-1"},
 	} {
 		a := &Agent{}
 		a.noteForeground(c.prog, 0)
