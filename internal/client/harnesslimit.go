@@ -521,13 +521,18 @@ var harnessLimitNotices = map[string][]limitNotice{
 	// ("Model unavailable (attempt 1/9), retrying in 33s..."): not one.
 	// 1.5.18 says two of them in sentences of its own: an organization's
 	// prepaid balance used up, and a model's quota used up. Each is the
-	// whole row, written as the CLI writes it.
-	"agy": append(append(append(onCased("AI: Out of credits", wholeRows(`\.?`,
+	// whole row, written as the CLI writes it. 1.5.29 adds a third, a quota
+	// used up until a time it names ("You've reached your quota limit.
+	// Resets <when>.", or with the quota's name: "You've reached your <name>
+	// quota limit. Resets <when>."), its reset time read as any other.
+	"agy": append(append(append(append(onCased("AI: Out of credits", wholeRows(`\.?`,
 		`ai:outofcredits`,
 	)), onCased("Your organization", wholeRows(`\.?`,
 		`yourorganization.?sprepaidbalanceisinsufficient\.contactyouradministratortoaddfunds`,
 	))...), onCased("You have exhausted your quota", wholeRows(`\.?`,
 		`youhaveexhaustedyourquotaonthismodel`,
+	))...), onCased("You've reached your", wholeRows(`\.?`,
+		`you.?vereachedyour(?:[a-z0-9.\-]{1,40})?quotalimit\.resets(?:in`+limitWait+`|`+limitWhen+`)`,
 	))...), spanning("⚠",
 		`agentexecutorerror:generatingandexecuting:error429,message:.{1,300}?,status:resource_exhausted(?:,|$)`,
 	)...),
