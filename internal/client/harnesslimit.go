@@ -474,6 +474,15 @@ var harnessLimitNotices = map[string][]limitNotice{
 		`ratelimitexceeded`,
 		`(error:)?rate_limit_error`,
 	),
+	// Droid 1.31.0: its free usage used up, a system message that ends the
+	// turn ("You're out of free usage."), read with what it says next: its
+	// "To keep going:" over the ways to go on, or its service's own words.
+	// The headline alone is words an answer may say: not read. And its
+	// banner over the input box with no plan and no key of its own.
+	"droid": wholeRows(`\.?`,
+		`you.?reoutoffreeusage\.(?:tokeepgoing:|connectchatgptoraddyourownapikeytokeepgoing)`,
+		`noplanyet\.togetreplies,addyourownapikeywith/model→managecustommodels,orsubscribewith/billing`,
+	),
 	// Cursor CLI: the limit's words come from its service; the client's own,
 	// for a usage or rate limit, are what to do about it.
 	"cursor-agent": wholeRows(`\.?`,

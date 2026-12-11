@@ -1,0 +1,40 @@
+
+
+                                 █████████    █████████     ████████    ███   █████████
+                                 ███    ███   ███    ███   ███    ███   ███   ███    ███
+                                 ███    ███   ███    ███   ███    ███   ███   ███    ███
+                                 ███    ███   █████████    ███    ███   ███   ███    ███
+                                 ███    ███   ███    ███   ███    ███   ███   ███    ███
+                                 ███    ███   ███    ███   ███    ███   ███   ███    ███
+                                 █████████    ███    ███    ████████    ███   █████████
+
+                                                        v1.31.0
+
+              TIP: Select Factory Router to automatically pick the best model for each task at lower cost
+
+                                   shift+tab to cycle modes · ctrl+N to cycle models
+                                        ctrl+L for autonomy · tab for reasoning
+
+                                          Skills (…)  MCPs (0)  Connectors (…)
+
+
+●  Tip: Enable Shift+Enter for new lines in tmux. Run /terminal-setup to configure it.
+
+   say hi
+
+●  You're out of free usage.
+   To keep going:
+     • Use your own API key: /model → Manage custom models
+     • Or connect ChatGPT in the desktop app
+
+ Auto (Med) · allow reversible commands                                                               Opus 5.5 (Medium)
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ >                                                                                                                    │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+? for help                                                                                                        TMUX ⧉
+
+
+
+
+
+
