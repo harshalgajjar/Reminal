@@ -238,6 +238,10 @@ var loginRowCases = []loginRowCase{
 	{prog: "pi", row: " Error: No API key found for qwen-token-plan-individual-cn."},
 	{prog: "pi", row: ` Error: Authentication failed for "anthropic". Credentials may have expired or network is unavailable. Run '/login anthropic' to re-authenticate.`},
 	{prog: "pi", row: " Error: Your session has expired. Please reauthenticate."},
+	// pi 1.9's Google AI Ultra 403 for a token without the scopes it needs
+	// (recorded, pi-ultra-scope): the same hint as its 401.
+	{prog: "pi", row: " Error: 403 Request had insufficient authentication scopes. Run /login to sign in again.", refused: true},
+	{prog: "pi", row: " 403 Request had insufficient authentication scopes. Run /login to sign in again.", refused: true},
 
 	// Sign-in screens' rows (as captured in testdata/harness-screens, or as
 	// each CLI's release writes them).
