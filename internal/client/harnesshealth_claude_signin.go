@@ -95,6 +95,42 @@ var claudeExitNotices = loginAll(
 	// resume exits (claudeResumeSignIn reads them in a turn).
 	loginParagraphs("", "notloggedin", claudeResumeNotLogged),
 	loginParagraphs("", "tocontinue", claudeResumeToContinue),
+	// 2.1.341, with this machine's settings requiring an organization
+	// (forceLoginOrgUUID) its token could not be checked against: four
+	// sentences, the organization by its id, ending on the sign-in to
+	// make again. It may be the network, as it says, but it exits all the
+	// same, and the command it names is a sign-in.
+	loginParagraphs("", "unabletoverifyorganization",
+		"unabletoverifyorganizationforthecurrentauthenticationtoken\\.thismachinerequiresorganization[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}butthetokencouldnotbevalidated\\.thismaybeanetworkerror,orthetokenmayhavebeenrevoked\\.tryagain,orrun:`?claudeauthlogin`?",
+	),
+)
+
+// claudeSubscriptionMarks are the marks Claude Code 2.1.341 leads its
+// subscription notices with: "∷", its mark for its own rows in a turn, and
+// "⎿", the one its notices had before. Not "●", which is also an answer's:
+// an agent repeating the words in its reply is not the CLI saying them.
+const claudeSubscriptionMarks = "∷⎿"
+
+// claudeSubscriptionRefused are Claude Code 2.1.341's notices for a
+// claude.ai subscription it is signed in with and cannot use: a payment past
+// due ("∷ Claude Code can't use your Claude subscription, usually because a
+// payment is past due · Pay or renew at https://claude.ai/settings/billing
+// (if you just paid, try again shortly), or use an Anthropic API key
+// instead"), or, on a team or enterprise plan, its organization turning
+// that access off ("∷ Your organization has disabled Claude subscription
+// access for Claude Code · Use an Anthropic API key instead, or ask your
+// admin to enable access"). It has a sign-in, and it was refused: every
+// message is turned away until the owner pays, gets access, or gives it a
+// key, so each is read as a refused sign-in (harnessKeyRefusals). A notice
+// several rows long at a narrow width, so each is read as a whole paragraph
+// under its mark: carried on in words of its own, it is not it.
+var claudeSubscriptionRefused = loginAll(
+	loginParagraphs(claudeSubscriptionMarks, "claudecodecan",
+		`claudecodecan.?tuseyourclaudesubscription,usuallybecauseapaymentispastdue·payorrenewathttps://claude\.ai/settings/billing(?:\(ifyoujustpaid,tryagainshortly\))?,oruseananthropicapikeyinstead`,
+	),
+	loginParagraphs(claudeSubscriptionMarks, "yourorganization",
+		`yourorganizationhasdisabledclaudesubscriptionaccessforclaudecode·useananthropicapikeyinstead,oraskyouradmintoenableaccess`,
+	),
 )
 
 // exitNoticeAt reports whether row i starts one of rs, a CLI's last words

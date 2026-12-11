@@ -647,10 +647,11 @@ var harnessKeyRefusals = map[string][]loginRow{
 	// its start, as harnessLoginRefused reads it. And a key from outside it
 	// ("Invalid API key · Fix external API key"). 2.1.318–322: a cloud
 	// provider's credential it ran on, refused (claudeProviderRefused), on a
-	// row of its own led by its glyph.
+	// row of its own led by its glyph. 2.1.341: its subscription refused
+	// (claudeSubscriptionRefused).
 	"claude": loginAll(loginOpen(`^[^a-z0-9]*(please)?run/login[·:.,\-]*apierror:40[13]([^0-9]|$)`), loginOpen(`^[`+noticeMarksOf("claude")+`]?`+claudeProviderRefused+`·apierror:40[13]([^0-9]|$)`), loginMarked("claude",
 		`invalidapikey·fixexternalapikey`,
-	)),
+	), claudeSubscriptionRefused),
 	// pi with a login its provider refuses (a token gone stale, a wrong key):
 	// it takes the message and answers each with the service's 401 on a row
 	// of its own ("Error: 401", then the service's words), at its prompt,
