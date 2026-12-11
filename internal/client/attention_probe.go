@@ -374,7 +374,9 @@ func (a *Agent) runAttention(logPath string, stop <-chan struct{}) {
 		}
 		state, source := resolveAttn(screenState, hs, last, fgAt, idleMs,
 			asking, attnLooksBusy(bottom), hookTurns[prog], hookSpoke[prog], attnEmptyBoxAtBottom(bottom),
-			agentActive && attnPausedChooser(attentionProbeTail(render, attnPausedRows)))
+			// An intro that takes the next key needs the person too, though
+			// it never stops moving.
+			agentActive && (attnPausedChooser(attentionProbeTail(render, attnPausedRows)) || attnIntroOnScreen(bottom)))
 		if a.harnessDown() {
 			// It cannot work at all: that is what to report, not what it
 			// looked like it was doing when it took the message.
@@ -1205,6 +1207,25 @@ var attnPromptCues = []string{
 	"(a) approve once", "(a) approve all pending", "(x) stop task run",
 }
 
+// attnIntroCues are the hints of a first-start intro drawn over the whole
+// screen that takes the next key (pi 1.9.1): Enter signs up, Escape
+// returns, any other key is lost. It animates until a key comes, so the
+// screen never settles: it read as working, and a line said by voice was
+// typed into it, its words lost and its Return starting the sign-up. The
+// sign-up hint is not drawn once signed up; the other always is.
+var attnIntroCues = []string{"enter to sign up", "escape to return"}
+
+// attnIntroOnScreen reports whether the bottom rows show such an intro.
+func attnIntroOnScreen(tail string) bool {
+	low := attnFlat(stripANSI(attnPromptRegion(tail)))
+	for _, cue := range attnIntroCues {
+		if strings.Contains(low, attnFlat(cue)) {
+			return true
+		}
+	}
+	return false
+}
+
 // The screen is read as text: the render carries its styling, and Claude
 // Code's trust-this-folder dialog reads "\x1b[38;5;246mEsc\x1b[m
 // \x1b[38;5;246mto…" — no cue matched it, the session read as done, and a
@@ -1223,7 +1244,7 @@ func attnLooksLikePrompt(tail string) bool {
 			return true
 		}
 	}
-	return false
+	return attnIntroOnScreen(tail)
 }
 
 // attnPromptRegion is the part of the screen's bottom rows a prompt can be
