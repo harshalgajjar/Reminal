@@ -804,6 +804,13 @@ func TestPiRefusedLoginIsLoggedOutOnlyAsPisOwn(t *testing.T) {
 		// then pi's own hint, on the row it answers with.
 		"google-ultra": " 401 The request was not authorized to use this plan. Run /login to sign in again.\n" +
 			"/work\n0.0%/1.0M (auto)                              (google) gemini-2.5-pro • medium",
+		// Its 403 for a token without the scopes it needs ends on the same
+		// hint, with and without "Error:" before it.
+		"google-ultra scope": " 403 Request had insufficient authentication scopes. Run /login to sign in again.\n" +
+			"/work\n0.0%/1.0M (auto)                              (google) gemini-2.5-pro • medium",
+		"google-ultra scope, error": " Error: 403 Request had insufficient authentication scopes. Run /login to sign in again.\n" +
+			" If this looks like a pi bug, use /bug to send a report to the developers.\n" +
+			"/work\n0.0%/1.0M (auto)                              (google) gemini-2.5-pro • medium",
 	} {
 		a := &Agent{}
 		a.noteForeground("pi", 0)
@@ -821,6 +828,12 @@ func TestPiRefusedLoginIsLoggedOutOnlyAsPisOwn(t *testing.T) {
 		// past "sign in again": neither is pi's own live notice.
 		{"pi", " The API answers 401 and tells you to run /login to sign in again when the plan sign-in is stale.\n/tmp\n0.4%/128k (auto)   mock-1"},
 		{"pi", " 401 Unauthorized. Run /login to sign in again, then I retried and it worked.\n/tmp\n0.4%/128k (auto)   mock-1"},
+		// pi's other 403s (no plan, the plan unavailable, a region or a
+		// permission): none ends on "Run /login to sign in again."
+		{"pi", " Error: 403 The caller does not have permission. Your Google account does not have an eligible Google AI Ultra plan. Upgrade at https://ai.dev/ultra, or use a Gemini API key.\n/tmp\n0.4%/128k (auto)   mock-1"},
+		{"pi", " Error: 403 Method doesn't allow unregistered callers. The Google AI Ultra plan is currently unavailable in Pi.\n/tmp\n0.4%/128k (auto)   mock-1"},
+		{"pi", " Error: 403 User location is not supported for the API use.\n/tmp\n0.4%/128k (auto)   mock-1"},
+		{"pi", " 403 Permission denied on resource project demo.\n/tmp\n0.4%/128k (auto)   mock-1"},
 	} {
 		a := &Agent{}
 		a.noteForeground(c.prog, 0)

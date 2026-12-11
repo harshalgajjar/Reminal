@@ -659,10 +659,11 @@ var harnessKeyRefusals = map[string][]loginRow{
 	// pi 1.9's Google AI Ultra 401 leads with the bare status and ends on
 	// pi's own hint ("401 <Google's words> Run /login to sign in again."):
 	// read from the 401, through the service's words (a bounded gap, never an
-	// open tail), to that hint, the whole row.
+	// open tail), to that hint, the whole row. Its 403 for a token without
+	// the scopes it needs ends on the same hint; its other 403s do not.
 	"pi": loginAll(
 		loginOpen(`^[^a-z0-9]*error:401([^0-9]|$)`),
-		loginRows(`(?:error:)?401.{0,160}?run/logintosigninagain`),
+		loginRows(`(?:error:)?40[13].{0,160}?run/logintosigninagain`),
 	),
 	// OpenCode with an OpenAI key the service refuses: it takes each message
 	// and answers it, in its own box, with the service's words ("┃  Incorrect

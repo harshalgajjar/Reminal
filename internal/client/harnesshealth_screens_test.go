@@ -101,6 +101,11 @@ func TestAgentsLoginScreensAsTheyDrawThem(t *testing.T) {
 		// Claude Code 2.1.329 with an API key its organization turned off
 		// (recorded against a stand-in API answering 403), its notice wrapped.
 		{"claude-apikey-disabled-120", "claude", true},
+		// pi 1.9.1 on the Google Interactions API (recorded against a
+		// stand-in answering 401, and 403 for a token without the scopes
+		// it needs): both end the turn on "Run /login to sign in again."
+		{"pi-ultra-expired", "pi", true},
+		{"pi-ultra-scope", "pi", true},
 	} {
 		raw, err := os.ReadFile(filepath.Join("testdata", "harness-screens", c.file+".txt"))
 		if err != nil {

@@ -1,0 +1,40 @@
+
+ ▀▀█  v1.9.1
+ █▀ █ escape interrupt · ctrl+c/ctrl+d clear/exit · / commands · ! bash · ctrl+o more
+ Press ctrl+o to show full startup help and loaded resources.
+
+ Pi can explain its own features and look up its docs. Ask it how to use or extend Pi.
+
+
+ fd not found. Downloading...
+ ripgrep not found. Downloading...
+ fd installed to /root/h403/.pi/agent/bin/fd
+ ripgrep installed to /root/h403/.pi/agent/bin/rg
+
+ Warning: tmux extended-keys is off. Modified Enter keys may not work. Add `set -g extended-keys on` to ~/.tmux.conf
+ and restart tmux.
+
+
+ hello
+
+
+ Error: 403 Request had insufficient authentication scopes. Run /login to sign in again.
+ If this looks like a pi bug, use /bug to send a report to the developers.
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+/root/proj
+0.1%/1.0M (auto)                                                                                 gemini-2.5-pro • medium
