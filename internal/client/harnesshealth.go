@@ -634,6 +634,35 @@ const claudeProviderRefused = `(?:awscredentialsexpiredorinvalid|awsauthenticati
 	`|·enablethismodelforyouraccountandregionintheamazonbedrockconsole(?:,orrun(?:/|--)modeltopickanothermodel)?)` +
 	`(?:·ifcredentialsarecurrent,check(?:awspermissionsandmodelaccess|gcpiampermissionsandvertexaimodelaccess|gcpiampermissionsandworkspaceaccess|accesstothefoundryresource))?`
 
+// droidEntraRefused is Droid 1.31.0 on a custom Azure AI Foundry model that
+// signs in with Microsoft Entra ID, when the credential it is set to use
+// gives it no token: its default chain, a configured client id, a service
+// principal (refused, or not all set), a managed or workload identity, the
+// Azure CLI (refused, or not installed). Every turn on that model ends on
+// it until the credential is fixed. Each whole, to its last word; the
+// commands in it may be drawn with or without their backticks. Its
+// timeouts ("… timed out acquiring a Microsoft Entra ID token. Check
+// network access …") are a network fault, not a refusal: not read.
+const droidEntraRefused = `(?:couldnotacquireamicrosoftentraidtokenfromthedefaultcredentialchain\(serviceprincipalviaazure_\*envvars,workloadidentity,managedidentity,orazurecli` + "`?azlogin`?" + `\)\.configureoneofthesecredentialsandensuretheidentityhasthecognitiveservicesuserroleontheazureaifoundryresource` +
+	`|couldnotacquireamicrosoftentraidtokenfortheconfiguredazure\.clientid\(azureclifallbackisdisabledwhenazure\.clientidisset\)\.configureamatchingserviceprincipal,workloadidentity,oruser-assignedmanagedidentitywiththecognitiveservicesuserroleontheazureaifoundryresource` +
+	`|azureserviceprincipalauthenticationfailedtoacquireamicrosoftentraidtoken\.verifyazure_tenant_id,azure_client_id,andazure_client_secretorazure_client_certificate_path,andensuretheserviceprincipalhasthecognitiveservicesuserroleontheazureaifoundryresource` +
+	`|azureserviceprincipalcredentialsareincomplete\.set[a-z0-9_.,()]{1,160},ensuretheserviceprincipalhasthecognitiveservicesuserroleontheazureaifoundryresource,andtryagain` +
+	`|azuremanagedidentity/workloadidentitycouldnotacquireamicrosoftentraidtoken\.confirmthishosthasanazuremanagedidentity\(setazure\.clientidorazure_client_idforauser-assignedidentity\)orworkloadidentityenvvars\(azure_tenant_id,azure_client_id,azure_federated_token_file\),andthattheidentityhasthecognitiveservicesuserroleontheazureaifoundryresource` +
+	"|theazurecli\\(az\\)wasnotfound\\.installitandsigninwith`?azlogin`?,orswitchazure\\.entracredentialto`?managed-identity`?or`?service-principal`?,thentryagain" +
+	"|theazureclicouldnotgetamicrosoftentraidtoken\\.signinwith`?azlogin`?\\(add`?--tenant`?foranothertenant\\)andensurethesigned-inidentityhasthecognitiveservicesuserroleontheazureaifoundryresource,thentryagain)"
+
+// droidEntraRows read droidEntraRefused as a whole paragraph, from the row
+// its words start on: after "BYOK Error: " where a turn ends on it, or bare,
+// as Droid shows it when it starts with that model chosen. The hint it draws
+// under a turn's ("If this persists, …") is a paragraph of its own.
+var droidEntraRows = func() []loginRow {
+	var rs []loginRow
+	for _, start := range []string{"byokerror:", "couldnotacquireamicrosoftentraidtoken", "azureserviceprincipal", "azuremanagedidentity/", "theazurecli"} {
+		rs = append(rs, loginParagraphs("", start, `(?:byokerror:)?`+droidEntraRefused)...)
+	}
+	return rs
+}()
+
 // harnessKeyRefusals are, by CLI, the rows that say it refused the key it was
 // given (not that it has none). Unlike harnessLoginScreens they are taken as
 // that CLI's only while it is in front or was just before (noteHarnessHealth):
@@ -641,6 +670,10 @@ const claudeProviderRefused = `(?:awscredentialsexpiredorinvalid|awsauthenticati
 // plain shell's prompt it says nothing about an agent's login.
 var harnessKeyRefusals = map[string][]loginRow{
 	"cursor-agent": loginRows(cursorKeyRefused),
+	// Droid 1.31.0 with a custom Azure model's Entra ID credential that gives
+	// it no token (droidEntraRefused): a system message in its conversation,
+	// read as the whole paragraph (droidEntraRows).
+	"droid": droidEntraRows,
 	// Claude Code turned away by the login it was given ("● Please run
 	// /login · API Error: 401 OAuth access token is invalid"): it has one,
 	// and it was refused — not one it never had. A line of its own, from
