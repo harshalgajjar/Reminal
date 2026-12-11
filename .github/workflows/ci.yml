@@ -49,6 +49,11 @@ jobs:
       - name: Test that the terminal's own answers are not typing
         run: node --test scripts/term-replies-not-typed.test.mjs
 
+      # The viewer's typed-keys ledger across machine restarts (functions
+      # lifted from internal/client/web/app.js): plain Node.
+      - name: Test lost keys across restarts
+        run: node --test scripts/keys-after-restarts.test.mjs
+
       - name: Test
         run: go test ./...
 

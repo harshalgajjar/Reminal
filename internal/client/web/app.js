@@ -13883,7 +13883,16 @@
       }
       const cur = sealState;
       termLastAckAt = Date.now(); // M1: acks come on the ack paths (an ack of any count)
-      if (cur && cur.stream === s) cur.ackSeen = true;
+      // This handshake's own stream answered: the machine acks its input,
+      // also before anything is typed on it (the answer to the request comes
+      // at once, while its count has no pieces yet, so termCountsFor below
+      // does not list it). Taken as not acking, its first keys were judged by
+      // anything coming back after them instead of by acks, and a socket lost
+      // with a restart took them unsaid.
+      if (cur && cur.stream === s) {
+        cur.ackSeen = true;
+        if (!cur.acksDead && !cur.termOld) { cur.acks = true; if (!cur.termEpoch) cur.termEpoch = termCaps.epoch; }
+      }
       let changed = false;
       const counts = termCountsFor(s);
       for (const st of counts) {
@@ -13998,7 +14007,7 @@
       st.linkPending = null;
       // One count: the same pieces object, the same number, the same streams
       // (F1: by the handshake state object, never by a stream number).
-      st.termN = prev.termN; st.termSent = prev.termSent; st.acks = !!prev.acks;
+      st.termN = prev.termN; st.termSent = prev.termSent; st.acks = !!(prev.acks || st.acks); // either stream answered: the machine acks
       prev.countStreams = prev.countStreams || new Set([prev.stream]);
       prev.countStreams.add(st.stream);
       st.countStreams = prev.countStreams;
@@ -14051,7 +14060,7 @@
     // A late ok after this changes nothing: the numbering is the same either way.
     function termContinue(st, prev) {
       if (!prev || !prev.termSent || st.termSent) return;
-      st.termN = prev.termN; st.termSent = []; st.acks = !!prev.acks;
+      st.termN = prev.termN; st.termSent = []; st.acks = !!(prev.acks || st.acks); // either stream answered: the machine acks
       if (!st.termEpoch) st.termEpoch = prev.termEpoch;
       termLastSt = st; termLastSid = sessionId;
       prev.termSuperseded = true;

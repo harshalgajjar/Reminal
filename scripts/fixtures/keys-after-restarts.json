@@ -1,0 +1,23 @@
+{
+  "_": "Recorded end to end (Playwright, this tree's machine and relay): a session restarted twice (each time a new page joined it), then a new page whose first keys on its handshake (stream 5) were lost on both paths (every relay frame and term channel copy, n 1 to 10) and the machine restarted as a process the page could not prove the same. pieces: what the page numbered, as it kept them just before (all said confirmed, none acked). machineGot: what the session's program read meanwhile (hex). chipAfter: what the page said after.",
+  "restartsBefore": 2,
+  "stream": 5,
+  "epoch": "0b8a4d9c3d2e234e",
+  "from": ["eae956b4eefe37f8", "e62deac67cdc3787"],
+  "pieces": [
+    { "n": 1, "hex": "7a", "state": "confirmed" },
+    { "n": 2, "hex": "6b", "state": "confirmed" },
+    { "n": 3, "hex": "31", "state": "confirmed" },
+    { "n": 4, "hex": "1b5b49", "state": "confirmed" },
+    { "n": 5, "hex": "1b5b4f", "state": "confirmed" },
+    { "n": 6, "hex": "1b5b49", "state": "confirmed" },
+    { "n": 7, "hex": "1b5b4f", "state": "confirmed" },
+    { "n": 8, "hex": "1b5b49", "state": "confirmed" },
+    { "n": 9, "hex": "1b5b3f313b3263", "state": "confirmed" },
+    { "n": 10, "hex": "1b5b323b3152", "state": "confirmed" }
+  ],
+  "dropped": "every copy of n 1 to 10, on the relay and on the term channel",
+  "machineGot": "",
+  "chipAfter": "",
+  "lostGroupAfter": { "stream": 5, "state": "resent", "unconf": [] }
+}
