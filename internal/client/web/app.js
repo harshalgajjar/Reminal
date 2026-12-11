@@ -7302,7 +7302,7 @@
         // dropping here is cleaner.
         if (!authed || !cryptoKey) return false;
         if (msg.type === 'data') {
-          const plain = msg.data, key = cryptoKey;
+          const plain = msg.data, key = cryptoKey, reply = !!msg.reply; // reply: the terminal's own answer (sendTermReply), never numbered
           msg = { type: 'data', data: await encrypt(key, Uint8Array.from(atob(msg.data), c => c.charCodeAt(0))) };
           // Still this session's socket after the await, before it is numbered:
           // a piece numbered and then not sent would be held again and numbered
@@ -7310,7 +7310,7 @@
           if (ws !== sock || sock.readyState !== WebSocket.OPEN || !cryptoKey) return false;
           // Numbered when the term channel is open, and on it too: the machine
           // types whichever copy comes first (see rtcTerm).
-          const { n, direct, st } = termNumber();
+          const { n, direct, st } = reply ? { n: 0 } : termNumber();
           if (n) {
             msg.seq = n;
             termLastSt = st; termLastSid = sessionId; // stage 2: the count a reconnect links to
@@ -9874,7 +9874,43 @@
       predictLocalEcho(data);
       return deliverInput(data, n);
     }
-    term.onData(sendInput);
+    // xterm hands the page (onData) a person's keys and pastes, and also its
+    // own answers: a focus report (ESC [ I, ESC [ O) as the page gains or
+    // loses focus with a program that asked for them (?1004h, as Claude Code
+    // does), and its replies to a program's questions (device attributes, a
+    // cursor position, a colour, a mode). Those are not typing. Taken as
+    // typed, they were numbered and kept, and a lost socket to a machine that
+    // came back as another process said them in the chip ("16 characters may
+    // not have been delivered", Send and Discard) on a terminal nobody typed
+    // in; Send would have typed stale answers into the program. Told apart by
+    // where they come from, never by their bytes (an arrow key is ESC [ A):
+    // xterm fires onUserInput just before onData for a person's key, paste or
+    // mouse, and never for its own answers (sendTermReply). An xterm that does
+    // not say: every byte taken as typed, as before.
+    function wireTermInput(t) {
+      let user = null;
+      try { t._core.coreService.onUserInput(() => { user = true; }); user = false; } catch (_) {}
+      t.onData((data) => {
+        const typed = user !== false;
+        if (user !== null) user = false;
+        return typed ? sendInput(data) : sendTermReply(data);
+      });
+    }
+    // sendTermReply puts the terminal's own answer on the socket while the
+    // session is live, unnumbered: the machine types it as it comes, and it is
+    // never kept to send again, held, counted as typed or said undelivered.
+    // Not live: dropped. An answer given later, to a question asked of a
+    // screen since gone, would be a wrong one.
+    function sendTermReply(data) {
+      if (viewOnly() || !inputLive()) return;
+      const bytes = new TextEncoder().encode(data);
+      let binary = '';
+      bytes.forEach(b => binary += String.fromCharCode(b));
+      const result = sendChain.then(() => send({ type: 'data', data: btoa(binary), reply: true }));
+      sendChain = result.catch(() => {});
+      return result;
+    }
+    wireTermInput(term);
 
     // Keys typed while the session is not live: held (in the order typed, at
     // most INPUT_HOLD_BYTES) and sent when it is — unless they waited longer
