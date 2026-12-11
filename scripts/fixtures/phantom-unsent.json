@@ -1,0 +1,31 @@
+{
+  "about": "Recorded 2026-12-11 by a Playwright 1.56 rig (Chromium, this tree's reminal as relay and machine, before the fix). The session's program turned focus reports on (ESC[?1004h) and asked DA1 (ESC[c) and the cursor position (ESC[6n), as Claude Code does. Nobody typed: the page was focused and blurred and the terminal answered. emits: every onData of xterm, in order, hex; user: whether xterm fired onUserInput for it (a person's key or paste). chip: what the page said after.",
+  "lost": {
+    "steps": ["page open and live", "what the page sends dropped on the relay and the direct channel (a socket losing them)", "the terminal blurred, focused, blurred, focused (focus reports on)", "the program's DA1 and CPR questions written to the terminal", "the machine restarted, its new offer held back past the page's wait (a process the page cannot prove the same, as after a machine wakes)", "17 s later: the chip read"],
+    "emits": [
+      { "hex": "1b5b49", "user": false },
+      { "hex": "1b5b4f", "user": false },
+      { "hex": "1b5b49", "user": false },
+      { "hex": "1b5b4f", "user": false },
+      { "hex": "1b5b49", "user": false },
+      { "hex": "1b5b3f313b3263", "user": false },
+      { "hex": "1b5b323b3152", "user": false }
+    ],
+    "chip": "28 characters may not have been delivered",
+    "send": true
+  },
+  "held": {
+    "steps": ["page open and live", "its relay socket closed and kept from reconnecting for 33 s", "the same focus changes and questions while not connected", "reconnected after INPUT_HOLD_MS: the chip read"],
+    "emits": [
+      { "hex": "1b5b49", "user": false },
+      { "hex": "1b5b4f", "user": false },
+      { "hex": "1b5b49", "user": false },
+      { "hex": "1b5b4f", "user": false },
+      { "hex": "1b5b49", "user": false },
+      { "hex": "1b5b3f313b3263", "user": false },
+      { "hex": "1b5b323b3152", "user": false }
+    ],
+    "chip": "28 characters may not have been delivered",
+    "send": true
+  }
+}
