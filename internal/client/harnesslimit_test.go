@@ -264,6 +264,10 @@ var limitScreens = []struct {
 	{"agy", "  Your organization's prepaid balance is insufficient. Contact your administrator to add funds.\n", time.Time{}},
 	{"agy", "  Your organization's prepaid balance is insufficient. Contact your\n  administrator to add funds.\n", time.Time{}},
 	{"agy", "  You have exhausted your quota on this model.\n", time.Time{}},
+	// Antigravity 1.5.29: a quota used up until a time it names.
+	{"agy", "  You've reached your quota limit. Resets 3:00 PM.\n", limitLA(2026, 10, 19, 15, 0)},
+	{"agy", "  You've reached your Gemini 3 quota limit. Resets in 4h 12m.\n", limitLA(2026, 10, 19, 14, 12)},
+	{"agy", "  You've reached your Gemini 3 quota limit. Resets\n  in 4h 12m.\n", limitLA(2026, 10, 19, 14, 12)},
 	{"kiro", "\n ⚠️  Kiro rate limit reached:\n", time.Time{}},
 	// Kiro CLI 3.6 changed its wording.
 	{"kiro", "\n The cloud service is rate-limiting requests. Wait a moment and retry.\n", time.Time{}},
@@ -1268,6 +1272,7 @@ func TestHarnessLimitNewWordingsAreWholeRows(t *testing.T) {
 		{"agy", "", "AI: Out of credits", false},
 		{"agy", "", "Your organization's prepaid balance is insufficient. Contact your administrator to add funds.", true},
 		{"agy", "", "You have exhausted your quota on this model.", true},
+		{"agy", "", "You've reached your quota limit. Resets 3:00 PM.", true},
 		{"kiro", "⚠️  ", "Kiro rate limit reached:", false},
 		{"kiro", "", "Kiro rate limit reached", false},
 		{"kiro", "", "The cloud service is rate-limiting requests. Wait a moment and retry.", false},
@@ -1321,6 +1326,7 @@ func TestHarnessLimitNewWordingsAreWholeRows(t *testing.T) {
 		{"agy", "● In 1.5.18 the CLI now stops right away and tells you `Your organization's prepaid balance"},
 		{"agy", "● In 1.5.18 the CLI now stops right away and tells you `Your organization's prepaid balance\n  is insufficient. Contact your administrator to add funds.`"},
 		{"agy", "  - the CLI now stops right away and tells you \"You have exhausted your quota on this model.\""},
+		{"agy", "  - 1.5.29 then says \"You've reached your quota limit. Resets 3:00 PM.\" and stops"},
 		{"claude", "● I looked at the billing page. For your account it now says that\n  you're out of extra usage."},
 		{"goose", "  The provider said the account's\n  credits exhausted."},
 		{"amp", "  The dashboard shows the\n  usage quota exceeded."},
