@@ -55,8 +55,9 @@ type limitNotice struct {
 	// capital-first rule then allows a row that starts with one (review).
 	modelLead bool
 	// last: the notice is its answer's last row. Under the rows it took, up
-	// to the prompt, only blank rows, a box rule, a turn's time line or its
-	// hint: an answer or a tool's output that quotes a notice drawn as one
+	// to the prompt, only blank rows, a box rule, a turn's time line, its
+	// hint and status rows or a dialog under it (limitAnswerEnds): an answer
+	// or a tool's output that quotes a notice drawn as one
 	// (●, ⎿) and goes on is not it (review).
 	last bool
 	// spans: the notice is an error that runs on in the service's words,
@@ -205,12 +206,20 @@ const limitCommand = `(?:[·.](?:run)?/usage-credits(?:tokeepusing` + claudeMode
 // claudeEnd is what may follow a Claude Code notice's words on its row:
 // perhaps when it resets ("· resets 3pm (America/Los_Angeles)", "resets at
 // 1:30pm"), "· progress saved", and the command it points to.
-const claudeEnd = `(?:·?(?:limit)?resets?(?:at)?` + limitWhen + `)?(?:·progresssaved)?` + limitCommand + `\.?`
+const claudeEnd = `(?:·?(?:limit)?resets?(?:at)?` + limitWhen + `)?` + claudeLimitWhy + `(?:·progresssaved)?` + limitCommand + `\.?`
+
+// claudeLimitWhy is what Claude Code 2.1.341 may say after a notice's words
+// (and its reset time): why more usage is not used — "· out of usage
+// credits", "· ask your admin for a higher limit" — or where a spend limit
+// is raised, and when the 5-hour limit under it resets: "· raise it at
+// https://claude.ai/settings/usage?… · your 5-hour limit resets 7:43pm".
+const claudeLimitWhy = `(?:·outofusagecredits|·askyouradminforahigherlimit` +
+	`|·raiseitat[a-z0-9:/.\-_?=&%]{1,120}(?:·your(?:5-hour|session|weekly)?limitresets(?:at)?` + limitWhen + `)?)?`
 
 // claudeEndTold is claudeEnd with a reset time or a command in it, not
 // optional: what a notice Claude Code draws as an answer (●) always carries,
 // and an answer's own sentence ("● You've hit your session limit.") does not.
-var claudeEndTold = `(?:(?:·?(?:limit)?resets?(?:at)?` + limitWhen + `)(?:·progresssaved)?` + limitCommand +
+var claudeEndTold = `(?:(?:·?(?:limit)?resets?(?:at)?` + limitWhen + `)` + claudeLimitWhy + `(?:·progresssaved)?` + limitCommand +
 	`|(?:·progresssaved)?` + strings.TrimSuffix(limitCommand, "?") + `)\.?`
 
 // claudeHitLimit are Claude Code's "You've hit your … limit" notices (a
@@ -218,11 +227,16 @@ var claudeEndTold = `(?:(?:·?(?:limit)?resets?(?:at)?` + limitWhen + `)(?:·pro
 // organization out of usage: counted on its notice row (⎿), or drawn as an
 // answer (●) only with the reset time or the command a notice carries.
 var claudeHitLimit = []string{
-	`you.?vehityour(?:session|weekly|daily|monthly|opus|sonnet|fable|usagecredit|usage|monthlyspend|individualspend|spend|fast)?limit`,
+	`you.?vehityour(?:session|5-hour|weekly|daily|monthly|opus|sonnet|fable|usagecredit|usage|monthlyspend|individualspend|spend|fast)?limit`,
 	`you.?vehityour(?:team|org).?s(?:shared|monthly)[a-z]{0,16}(?:limit|budget)`,
 	`you.?vehityourchannel.?smonthly[a-z]{0,16}(?:limit|budget)`,
 	`yourorgisoutofusage(?:credits)?(?:·(?:addfundstocontinue|contactyouradmin))?`,
 }
+
+// claudeNoticeGlyphs lead the rows Claude Code draws a notice on: "⎿", and
+// "∷", with which 2.1.341 draws its system rows ("∷ Usage limit reached ·
+// set to continue automatically at 7:43pm").
+const claudeNoticeGlyphs = "⎿∷"
 
 // wholeRows are notices read as whole rows: each's words, then only what
 // end allows, then the row's end; read with the rows it wraps onto. A row
@@ -273,7 +287,7 @@ var harnessLimitNotices = map[string][]limitNotice{
 	// budget, credits run out, and the plain headings. Whole rows: what is
 	// read here may be acted on, so a sentence that only starts with them is
 	// never one.
-	"claude": append(append(append(onGlyph("⎿", asLast(wholeNotices(claudeHitLimit...))), onGlyph("●", asLast(wholeRows(claudeEndTold, claudeHitLimit...)))...), wholeNotices(
+	"claude": append(append(append(onGlyph(claudeNoticeGlyphs, asLast(wholeNotices(claudeHitLimit...))), onGlyph("●", asLast(wholeRows(claudeEndTold, claudeHitLimit...)))...), wholeNotices(
 		// Claude Code 2.1.312: what to do next after it ("You're out of
 		// usage credits. /model to switch models."). 2.1.326 joins the model
 		// switch on with a "/" ("Switch to another model/"), and its action
@@ -326,7 +340,7 @@ var harnessLimitNotices = map[string][]limitNotice{
 		// cancel" is at its limit too: held until then, as any notice with a
 		// time is, and going on by itself (not "Fable limit reached ·
 		// continuing on Opus …", which goes on now, on another model).
-		onGlyph("⎿", asLast(wholeNotices(
+		onGlyph(claudeNoticeGlyphs, asLast(wholeNotices(
 			// Claude Code 2.1.333 may go on to say who can add them, then
 			// where (claudeAddCredits). 2.1.335 names Claude Code in it and
 			// may point at the billing team instead.
@@ -364,7 +378,13 @@ var harnessLimitNotices = map[string][]limitNotice{
 			// Claude Code 2.1.323: the API's credit balance too low, drawn
 			// on one row that clips what does not fit: the link is gone on
 			// a screen too narrow for it.
-			`creditbalancetoolow·addfunds:(?:https://platform\.claude\.com/settings/billing)?`,
+			// (2.1.341 points at /spending/billing.)
+			`creditbalancetoolow·addfunds:(?:https://platform\.claude\.com/(?:settings|spending)/billing)?`,
+			// Claude Code 2.1.341: a group's usage limit set to nothing, and
+			// the service turned off for the organization, each perhaps with
+			// why more is not used (claudeLimitWhy).
+			`yourgroup.?susagelimitissetto\$[0-9.,]{1,12}`,
+			`thisserviceisdisabledforyourorg(?:anization)?`,
 		)))...),
 	// Codex 0.163–0.165: "You’ve hit your usage limit. … try again at 3:05
 	// PM." (the time on the next row when it wraps), its workspace's limit
@@ -805,8 +825,25 @@ func firstRune(s string) string {
 // that starts with a command ("/usage shows how much is left") is not one
 // (review).
 func limitUnderNotice(t string) bool {
-	return strings.ContainsAny(firstRune(t), screenMarks.status) || limitHintRe.MatchString(strings.ToLower(strings.Join(strings.Fields(t), "")))
+	flat := strings.ToLower(strings.Join(strings.Fields(t), ""))
+	return strings.ContainsAny(firstRune(t), screenMarks.status) || limitHintRe.MatchString(flat) ||
+		!strings.ContainsAny(firstRune(t), screenMarks.reply) && limitTalkRe.MatchString(flat)
 }
+
+// limitTalkRe is a row, flattened, that speaks of the limit itself or of
+// waiting it out, in the words a CLI's hint and status rows under its
+// notice use, whatever they say around them and whatever glyph leads them:
+// Claude Code 2.1.341's "/upgrade to increase your usage limit.", "Your
+// admin can enable extra usage at", "∷ Usage limit reached · set to continue
+// automatically at 7:43pm", "∷ Automatic continue cancelled ·
+// /rate-limit-options to wait again". Never an answer's row (its reply
+// mark): the agent going on under an old notice is not at its limit.
+var limitTalkRe = regexp.MustCompile(`usagelimit|extrausage|/rate-limit-options|/upgrade|continueautomatically|automaticcontinue`)
+
+// limitDialogEdge is the top edge of a dialog Claude Code draws under its
+// notice (its weekly limit asks "What do you want to do?" there): what is
+// under it is the dialog's, the CLI's own.
+const limitDialogEdge = "▔"
 
 // limitHintRe is a notice's hint on a row of its own, flattened: the
 // commands limitCommand names, with only their own words, or "/upgrade to
@@ -817,16 +854,23 @@ var limitHintRe = regexp.MustCompile(`^(?:run)?(?:/upgradetoincreaseyourusagelim
 // limitAnswerEnds says whether rows, those under a notice, end its answer:
 // up to the prompt (its mark at the row's start, not an answer's indented
 // "> " quote), or the screen's end, only rows with no words (a box's rule),
-// a turn's time line or the notice's hint. A row of words, the answer going
-// on, says not.
+// a turn's time line, the notice's hint and status rows (limitUnderNotice)
+// and the link a hint wraps onto, or a dialog the CLI draws under it. A row
+// of words, the answer going on, says not.
 func limitAnswerEnds(rows []string) bool {
+	hint := false
 	for _, r := range rows {
 		t := strings.TrimSpace(r)
 		switch {
-		case strings.ContainsAny(firstRune(r), screenMarks.prompt):
+		case strings.ContainsAny(firstRune(r), screenMarks.prompt), strings.HasPrefix(t, limitDialogEdge):
 			return true
-		case limitUnderNotice(t), !strings.ContainsFunc(t, func(c rune) bool { return unicode.IsLetter(c) || unicode.IsDigit(c) }):
-			continue
+		case limitUnderNotice(t):
+			hint = true
+		case !strings.ContainsFunc(t, func(c rune) bool { return unicode.IsLetter(c) || unicode.IsDigit(c) }):
+			hint = false
+		case hint && !strings.ContainsAny(t, " "):
+			// A hint's link, wrapped onto a row of its own.
+			hint = false
 		default:
 			return false
 		}

@@ -1,0 +1,40 @@
+
+[38;5;174m ▐[48;5;16m▛███▛█[39m[49m   [1mClaude Code[0m[39m[49m [38;5;246mv2.1.341
+[38;5;174m▝▜[48;5;16m█████[49m█▀[39m  [38;5;246mOpus 5.5 · Claude Max
+[38;5;174m ▝▝   ▝▝ [39m  [38;5;246m~/w
+
+[38;5;174m▎[39m [1mAuto mode is now Claude Code's default permission mode.
+[0m[38;5;174m[49m▎[39m [38;5;246mAuto mode lets Claude handle permission prompts automatically. Claude checks each tool call for risky actions and
+[38;5;174m▎[39m [38;5;246mprompt injection before executing, runs the ones it assesses as lower-risk, and blocks the rest.
+[38;5;174m▎[39m [38;5;246mhttps://code.claude.com/docs/en/permission-modes
+
+[48;5;237m❯ [38;5;231mhello[39m
+[38;5;246m[49m  ⎿  [38;5;211mYou've hit your Opus limit · resets Dec 16, 4:18pm (UTC)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[39m▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mWhat do you want to do?
+
+[0m[39m[49m  [38;5;153m❯[39m [38;5;246m1. [38;5;153mStop and wait for limit to reset[39m
+    [38;5;246m2. [39mWait here, then continue automatically at Dec 16, 4:18pm
+    [38;5;246m3. [39mUpgrade your plan
+
+  [38;5;246menter to confirm · esc to cancel[39m
