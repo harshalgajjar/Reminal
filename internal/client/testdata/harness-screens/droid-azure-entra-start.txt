@@ -1,0 +1,40 @@
+
+
+                                 █████████    █████████     ████████    ███   █████████
+                                 ███    ███   ███    ███   ███    ███   ███   ███    ███
+                                 ███    ███   ███    ███   ███    ███   ███   ███    ███
+                                 ███    ███   █████████    ███    ███   ███   ███    ███
+                                 ███    ███   ███    ███   ███    ███   ███   ███    ███
+                                 ███    ███   ███    ███   ███    ███   ███   ███    ███
+                                 █████████    ███    ███    ████████    ███   █████████
+
+                                                        v1.31.0
+
+                                    TIP: Use /settings to customize your experience
+
+                                   shift+tab to cycle modes · ctrl+N to cycle models
+                                        ctrl+L for autonomy · tab for reasoning
+
+                                          Skills (…)  MCPs (0)  Connectors (…)
+
+
+●  Tip: Enable Shift+Enter for new lines in tmux. Run /terminal-setup to configure it.
+
+●  Could not acquire a Microsoft Entra ID token from the default credential chain (service principal via AZURE_* env
+   vars, Workload Identity, Managed Identity, or Azure CLI `az login`). Configure one of these credentials and ensure
+    the identity has the Cognitive Services User role on the Azure AI Foundry resource.
+
+ Auto (Med) · allow reversible commands                                                          azure-standin (Medium)
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ >                                                                                                                    │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+? for help                                                                                                        TMUX ⧉
+
+
+
+
+
+
+
+
+

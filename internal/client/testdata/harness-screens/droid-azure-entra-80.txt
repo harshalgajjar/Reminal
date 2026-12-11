@@ -1,0 +1,40 @@
+             ███    ███   █████████    ███    ███   ███   ███    ███
+             ███    ███   ███    ███   ███    ███   ███   ███    ███
+             ███    ███   ███    ███   ███    ███   ███   ███    ███
+             █████████    ███    ███    ████████    ███   █████████
+
+                                    v1.31.0
+
+           TIP: Press Ctrl+Shift+V to expand a truncated pasted block
+
+               shift+tab to cycle modes · ctrl+N to cycle models
+                    ctrl+L for autonomy · tab for reasoning
+
+                     Skills (23)  MCPs (0)  Connectors (…)
+
+
+●  Tip: Enable Shift+Enter for new lines in tmux. Run /terminal-setup to
+   configure it.
+
+●  Could not acquire a Microsoft Entra ID token from the default credential
+   chain (service principal via AZURE_* env vars, Workload Identity, Managed
+   Identity, or Azure CLI `az login`). Configure one of these credentials and
+    ensure the identity has the Cognitive Services User role on the Azure AI
+   Foundry resource.
+
+   say hi
+
+●  BYOK Error: Could not acquire a Microsoft Entra ID token from the default
+   credential chain (service principal via AZURE_* env vars, Workload
+   Identity, Managed Identity, or Azure CLI `az login`). Configure one of
+   these credentials and ensure the identity has the Cognitive Services User
+   role on the Azure AI Foundry resource.
+
+   If this persists, verify your custom model configuration in settings.
+
+ Auto (Med) · allow reversible commands                  azure-standin (Medium)
+╭──────────────────────────────────────────────────────────────────────────────╮
+│ >                                                                            │
+╰──────────────────────────────────────────────────────────────────────────────╯
+[⏱ 3s] ? for help                                                         TMUX ⧉
+
