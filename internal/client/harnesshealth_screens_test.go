@@ -98,6 +98,14 @@ func TestAgentsLoginScreensAsTheyDrawThem(t *testing.T) {
 		{"kiro-login", "kiro", true},
 		{"kiro-method", "kiro", true},
 		{"kiro-device", "kiro", true},
+		// crush 1.0.0 with no account, signing in: Hyper's and GitHub
+		// Copilot's device codes (Copilot's also from the model picker in
+		// a chat, as a dialog), and ChatGPT's and Grok's browser step.
+		{"crush-hyper-device", "crush", true},
+		{"crush-copilot-device", "crush", true},
+		{"crush-copilot-device-dialog", "crush", true},
+		{"crush-chatgpt-browser", "crush", true},
+		{"crush-grok-browser", "crush", true},
 		// Claude Code 2.1.329 with an API key its organization turned off
 		// (recorded against a stand-in API answering 403), its notice wrapped.
 		{"claude-apikey-disabled-120", "claude", true},

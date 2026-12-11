@@ -552,6 +552,55 @@ func TestDroidsDeviceCodeWaitIsItsRowsTogether(t *testing.T) {
 	}
 }
 
+// crush's sign-in screen is its title ("Authenticate with <provider>") with
+// the step under it: a device code to copy, or the browser to open; on its
+// own screen, or as a dialog with its title in the dialog's top row; or a
+// tall dialog's address row with its wait below. The title alone, or the
+// same words in an agent's reply, are not it.
+func TestCrushsSignInIsItsTitleAndStepTogether(t *testing.T) {
+	const device = "\n\n Press enter to copy the code below and open the browser.\n\n\n                        V4EQ-QSZB\n\n Browser not opening? Pay a visit to:\n"
+	const browser = "\n\n Press enter to open the browser and authenticate.\n\n Browser not opening? Pay a visit to:\n http://localhost:1455/auth/start\n\n ⡿ Waiting for browser authentication...\n"
+	for _, screen := range []string{
+		" Authenticate with Hyper" + device + " https://hyper.charm.land/device\n\n ⣾ Verifying...",
+		" Authenticate with GitHub Copilot" + device + " https://github.com/login/device\n\n ⡿ Verifying...",
+		" Authenticate with ChatGPT" + browser,
+		" Authenticate with Grok" + browser,
+		" Authenticate with Acme Cloud (EU)" + device + " https://acme.example.com/device\n\n ⡿ Verifying...",
+		" Authenticate with the provider" + browser,
+		"  │ Authenticate with GitHub Copilot ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱ │\n  │                                                          │\n  │ Press enter to copy the code below and open the browser. │\n  │                                                          │",
+		// A tall dialog's rows under its title: the address, then the wait.
+		"  │                                                          │\n  │ Browser not opening? Pay a visit to:                     │\n  │ https://github.com/login/device                          │\n  │                                                          │\n  │ ⣷ Verifying...                                           │",
+		" Browser not opening? Pay a visit to:\n http://127.0.0.1:42515/auth/start\n\n ⡿ Waiting for browser authentication...",
+		// Its older title, still read alone.
+		"  Let's authenticate with Hyper",
+	} {
+		for _, prog := range []string{"crush", ""} {
+			if !harnessProblemIn(screen+"\n\n enter copy & open • esc cancel • c copy code …", prog) {
+				t.Errorf("(as %q) its sign-in screen was not read as logged out:\n%s", prog, screen)
+			}
+		}
+	}
+	for _, answer := range []string{
+		" Authenticate with Hyper",
+		" Authenticate with GitHub Copilot",
+		"● Authenticate with GitHub first, then push the branch.",
+		"● Authenticate with GitHub\n  Then press enter to copy the code below and open the browser.",
+		"  Authenticate with GitHub, it said.\n\n  Press enter to copy the code below and open the browser.",
+		"● It showed:\n  \"Authenticate with Hyper\"\n  \"Press enter to copy the code below and open the browser.\"",
+		"  1. Authenticate with GitHub\n  2. Press enter to copy the code below and open the browser.",
+		" Press enter to copy the code below and open the browser.\n\n                        V4EQ-QSZB",
+		" Browser not opening? Pay a visit to:\n https://github.com/login/device",
+		"● Browser not opening? Pay a visit to: the docs. Verifying the fix now.",
+		"  Browser not opening? Pay a visit to: the settings page.\n  Verifying...",
+	} {
+		for _, prog := range []string{"crush", ""} {
+			if harnessProblemIn("● Done.\n"+answer+loginRowFrame, prog) {
+				t.Errorf("(as %q) read as crush's sign-in screen:\n%s", prog, answer)
+			}
+		}
+	}
+}
+
 // Codex 0.167.0's device-code steps are its only together: the first, then
 // the second within the next few rows (the link between them). An agent's
 // own numbered list that starts with the first step's words is not it.

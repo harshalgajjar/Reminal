@@ -436,14 +436,23 @@ var harnessLoginScreens = map[string][]loginRow{
 	// Crush 0.98 with no provider: its first screen ("To start, let's choose
 	// a provider and model."), signing in to Hyper, and `crush run`'s error;
 	// and a platform's login gone.
+	// 0.105.0 on: its sign-in screen, "Authenticate with <provider>" (Hyper,
+	// GitHub Copilot, ChatGPT, Grok, a plugin's), read only with the step it
+	// draws under it, a device code to copy or the browser to open. As a
+	// dialog, the title ends in the dialog's "╱" rule; a tall dialog's top
+	// is above the rows read, so its address row is read too, with the wait
+	// below it.
 	"crush": loginAll(loginRows(
 		`tostart,let.?schooseaproviderandmodel`,
 		`let.?sauthenticatewithhyper`,
 		`(?:error:)?noprovidersconfigured-pleaserun.?crush.?tosetupaproviderinteractively`,
 		`pleasesigninto[a-z0-9.\-]+again\.youcanalsorun"crushlogin[a-z0-9.\-]+--force"`,
-	), loginBottom(
-		`youarenotloggedintoanyplatform`,
-	)),
+	), loginThen(`authenticatewith[a-z0-9.\-_()]{1,48}╱*`,
+		`pressenterto(?:copythecodebelowandopenthebrowser|openthebrowserandauthenticate)`),
+		loginThen(`browsernotopening\?payavisitto:`, `verifying|waitingforbrowserauthentication`),
+		loginBottom(
+			`youarenotloggedintoanyplatform`,
+		)),
 	// OpenCode runs on a free built-in model with no login at all; a
 	// provider it was set up for and has no key for says so ("Anthropic API
 	// key is missing. Pass it using the 'apiKey' parameter or the
