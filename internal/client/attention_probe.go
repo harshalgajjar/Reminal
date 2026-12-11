@@ -1238,14 +1238,92 @@ func attnIntroOnScreen(tail string) bool {
 // text appears", "do you want to…" — so the cues are looked for below it
 // only. A chooser or a permission prompt replaces the box, and is read whole.
 func attnLooksLikePrompt(tail string) bool {
-	low := attnFlat(stripANSI(attnPromptRegion(tail)))
+	region := stripANSI(attnPromptRegion(tail))
+	low := attnFlat(region)
 	for _, cue := range attnPromptCuesFlat {
 		if strings.Contains(low, cue) {
 			return true
 		}
 	}
-	return attnIntroOnScreen(tail)
+	if attnIntroOnScreen(tail) {
+		return true
+	}
+	return attnHintChooser(region)
 }
+
+// attnHintChooser reports whether region ends in a chooser read by its shape:
+// a ❯-marked option, and under it, as the last rows, a row or more of its key
+// hints (attnHintRow).
+//
+// Claude Code 2.1.341 started with permissions.defaultMode "acceptEdits"
+// (or "plan", or "default") asks first "Make auto mode your default
+// permission mode?": a paragraph, "❯ Yes, set auto mode as my default
+// permission mode" / "No, keep accept edits", and under them "enter to
+// confirm · esc to decline". None of attnPromptCues is on it (its options are
+// not numbered), so a session waiting on it read as done, and a Return
+// typed into it would have answered Yes. A key it drops is answered with a
+// row "Not answered yet · ↑/↓ to choose · esc to decline". Read by shape, so
+// a question it asks the same way with other words is one too.
+//
+// Rows, not words: the hints must be a row of their own, made of hint
+// segments only, at the bottom of what is read, under a marked option. An
+// agent quoting them in a sentence ("the footer says enter to confirm · esc
+// to decline") has other words in its row, and is above the input box in any
+// case (attnPromptRegion); a quoted hint row with no option over it is not a
+// chooser either.
+func attnHintChooser(region string) bool {
+	rows := strings.Split(strings.TrimRight(region, "\n"), "\n")
+	end := len(rows)
+	for end > 0 && attnInputLine(rows[end-1]) == "" {
+		end--
+	}
+	hints := end
+	for hints > 0 && attnHintRow(attnInputLine(rows[hints-1])) {
+		hints--
+	}
+	if hints == end {
+		return false
+	}
+	for _, r := range rows[:hints] {
+		if rest, ok := attnCutCaret(attnInputLine(r)); ok && rest != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// attnHintRow says whether a row is a chooser's key hints: segments split by
+// " · " (or the wide gaps some rows are drawn with), each "<key> [to] <verb>"
+// or "not answered yet", one at least of them a chooser's own
+// (attnChooserHints). "esc to interrupt" is the working spinner's, never a
+// chooser's: a row with it is not one.
+func attnHintRow(l string) bool {
+	l = strings.ToLower(strings.TrimSpace(l))
+	if l == "" {
+		return false
+	}
+	own := false
+	for _, part := range strings.Split(l, "·") {
+		for _, seg := range attnHintGap.Split(strings.TrimSpace(part), -1) {
+			seg = strings.TrimSpace(seg)
+			if !attnHintSegment.MatchString(seg) || strings.HasSuffix(seg, " interrupt") {
+				return false
+			}
+			for _, h := range attnChooserHints {
+				own = own || seg == h
+			}
+		}
+	}
+	return own
+}
+
+var (
+	attnHintGap     = regexp.MustCompile(`\s{2,}`)
+	attnHintSegment = regexp.MustCompile(`^(?:(?:enter|esc|tab|space|↑/↓|↑↓|←/→)(?: to)? [a-z]+|not answered yet)$`)
+	// attnChooserHints are the hints only a chooser draws (Claude Code
+	// 2.1.341's yes/no question).
+	attnChooserHints = []string{"enter to confirm", "esc to decline", "↑/↓ to choose", "↑/↓ choose", "not answered yet"}
+)
 
 // attnPromptRegion is the part of the screen's bottom rows a prompt can be
 // in. When they end in a harness's own input box — Claude Code's
