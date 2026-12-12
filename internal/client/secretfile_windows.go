@@ -93,6 +93,45 @@ func currentUserSID() (string, error) {
 	return u.User.Sid.String(), nil
 }
 
+// tokenOwner is TOKEN_OWNER.
+type tokenOwner struct {
+	Owner *windows.SID
+}
+
+// currentDefaultOwnerSID is the owner this process's token gives what it
+// creates (TokenOwner). For a member of Administrators that is usually
+// BUILTIN\Administrators, not the user: folders and files the user made
+// are owned by it.
+func currentDefaultOwnerSID() (string, error) {
+	tok := windows.GetCurrentProcessToken()
+	var n uint32
+	_ = windows.GetTokenInformation(tok, windows.TokenOwner, nil, 0, &n)
+	if n == 0 {
+		return "", errors.New("no token owner")
+	}
+	buf := make([]byte, n)
+	if err := windows.GetTokenInformation(tok, windows.TokenOwner, &buf[0], n, &n); err != nil {
+		return "", err
+	}
+	o := (*tokenOwner)(unsafe.Pointer(&buf[0]))
+	if o.Owner == nil {
+		return "", errors.New("no token owner")
+	}
+	return o.Owner.String(), nil
+}
+
+// ownedByMe reports whether owner is this user, or the owner this user's
+// processes give what they create.
+func ownedByMe(owner string) bool {
+	if me, err := currentUserSID(); err == nil && owner == me {
+		return true
+	}
+	if def, err := currentDefaultOwnerSID(); err == nil && owner == def {
+		return true
+	}
+	return false
+}
+
 // secretACL reads p's owner and the SIDs its DACL lets write it (allow
 // entries that apply to p itself).
 func secretACL(p string) (owner string, writers []string, err error) {
@@ -144,7 +183,7 @@ func secretParentOK(dir string, st os.FileInfo) string {
 	if err != nil {
 		return "the folder's permissions cannot be read"
 	}
-	if owner != me {
+	if !ownedByMe(owner) {
 		return "the folder for the file is not yours"
 	}
 	for _, w := range writers {
@@ -159,6 +198,21 @@ func secretReplaceOK(p string) string {
 	fi, err := os.Lstat(p)
 	if err != nil || !fi.Mode().IsRegular() {
 		return "the file there is not a plain file, so it is not replaced"
+	}
+	// As the folder: yours, and no one but you, SYSTEM and Administrators
+	// can write it.
+	me, err := currentUserSID()
+	if err != nil {
+		return "cannot tell who this user is"
+	}
+	owner, writers, err := secretACL(p)
+	if err != nil || !ownedByMe(owner) {
+		return "the file there is not yours, so it is not replaced"
+	}
+	for _, w := range writers {
+		if w != me && w != sidSystem && w != sidAdministrators {
+			return "the file there can be written by others, so it is not replaced"
+		}
 	}
 	return ""
 }

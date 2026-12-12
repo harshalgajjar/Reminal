@@ -33,8 +33,8 @@ func TestSecretWindowsFileIsOnlyTheUsersAndSystems(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if owner != me {
-		t.Errorf("owner %s, want %s", owner, me)
+	if !ownedByMe(owner) {
+		t.Errorf("owner %s, want this user (%s) or its token's default owner", owner, me)
 	}
 	for _, s := range writers {
 		if s != me && s != sidSystem {
@@ -44,6 +44,29 @@ func TestSecretWindowsFileIsOnlyTheUsersAndSystems(t *testing.T) {
 	// Created new: a second write to the same name is refused.
 	if err := secretWriteFile(w, []byte("v")); err == nil {
 		t.Error("written over an existing file")
+	}
+}
+
+// A folder this process made is accepted as the user's: on Windows it is
+// owned by the token's default owner (BUILTIN\Administrators for a member of
+// Administrators), not always the user's own SID.
+func TestSecretWindowsOwnFolderIsAccepted(t *testing.T) {
+	dir := t.TempDir()
+	st, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, _, err := secretACL(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	def, err := currentDefaultOwnerSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("folder owner %s, token default owner %s", owner, def)
+	if why := secretParentOK(dir, st); why != "" {
+		t.Fatalf("a folder this process made was refused: %s", why)
 	}
 }
 
