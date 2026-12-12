@@ -39,7 +39,6 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -166,13 +165,8 @@ func (s *mcpServer) publishNotes() {
 	if err != nil {
 		return
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return
-	}
-	socks, _ := filepath.Glob(filepath.Join(home, ".reminal", "agent-*.sock"))
-	for _, sock := range socks {
-		conn, err := net.DialTimeout("unix", sock, 300*time.Millisecond)
+	for _, s := range client.ControlSockets() {
+		conn, err := net.DialTimeout("unix", s.Path, 300*time.Millisecond)
 		if err != nil {
 			continue // session exited; its socket file lingers briefly
 		}
@@ -193,19 +187,14 @@ func (s *mcpServer) drainViewerActs() {
 	if s.daemonOwned {
 		return // the daemon owns the store and applies viewer actions itself
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return
-	}
-	socks, _ := filepath.Glob(filepath.Join(home, ".reminal", "agent-*.sock"))
 	var acts []struct {
 		Window string `json:"window"`
 		ID     string `json:"id"`
 		Action string `json:"action"`
 		Seq    uint64 `json:"seq"`
 	}
-	for _, sock := range socks {
-		conn, err := net.DialTimeout("unix", sock, 300*time.Millisecond)
+	for _, sk := range client.ControlSockets() {
+		conn, err := net.DialTimeout("unix", sk.Path, 300*time.Millisecond)
 		if err != nil {
 			continue
 		}

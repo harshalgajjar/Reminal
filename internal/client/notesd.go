@@ -619,13 +619,8 @@ func (d *notesDaemon) publish() {
 	if err != nil {
 		return
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return
-	}
-	socks, _ := filepath.Glob(filepath.Join(home, ".reminal", "agent-*.sock"))
-	for _, sock := range socks {
-		conn, err := net.DialTimeout("unix", sock, 300*time.Millisecond)
+	for _, s := range ControlSockets() {
+		conn, err := net.DialTimeout("unix", s.Path, 300*time.Millisecond)
 		if err != nil {
 			continue
 		}

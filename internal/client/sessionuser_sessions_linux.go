@@ -7,7 +7,6 @@ package client
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"net"
@@ -271,14 +270,48 @@ func sessionUserDial(pid int, d time.Duration) (net.Conn, bool, error) {
 	return sessionUserDialOf(acct, pid, d)
 }
 
-// sessionUserDialOf is sessionUserDial for acct.
+// openSessionRuntimeDir opens the session user's runtime folder for control
+// sockets (controlsock.go: <controlRuntimeBase>/reminal-<uid>) without
+// following a link, and only if it is that user's alone.
+func openSessionRuntimeDir(acct sessionAccount) (int, error) {
+	base, err := unix.Open(controlRuntimeBase, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return -1, err
+	}
+	defer unix.Close(base)
+	fd, err := unix.Openat(base, "reminal-"+strconv.FormatUint(uint64(acct.uid), 10), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return -1, err
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil || st.Uid != acct.uid || st.Mode&0o077 != 0 {
+		unix.Close(fd)
+		return -1, errors.New("not the session user's own")
+	}
+	return fd, nil
+}
+
+// sessionUserDialOf is sessionUserDial for acct: its runtime folder first,
+// then its ~/.reminal (a session started before the runtime folder).
 func sessionUserDialOf(acct sessionAccount, pid int, d time.Duration) (net.Conn, bool, error) {
+	if dirfd, err := openSessionRuntimeDir(acct); err == nil {
+		c, ok, err := sessionUserDialIn(dirfd, controlSockName(pid), acct, pid, d)
+		unix.Close(dirfd)
+		if err == nil || !errors.Is(err, unix.ENOENT) {
+			return c, ok, err
+		}
+	}
 	dirfd, err := openSessionDir(acct)
 	if err != nil {
 		return nil, true, err
 	}
 	defer unix.Close(dirfd)
-	name := fmt.Sprintf("agent-%d.sock", pid)
+	return sessionUserDialIn(dirfd, legacyControlSockName(pid), acct, pid, d)
+}
+
+// sessionUserDialIn dials the socket name in the folder dirfd, if it is the
+// session user's own and served by its session pid.
+func sessionUserDialIn(dirfd int, name string, acct sessionAccount, pid int, d time.Duration) (net.Conn, bool, error) {
 	fd, err := unix.Openat(dirfd, name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, true, err

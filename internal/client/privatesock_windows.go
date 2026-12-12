@@ -17,6 +17,12 @@ func LocalSocketsProblem() string { return "" }
 // mode; ensurePrivateDir does not call it here.
 func tightenDir(string) {}
 
+// runtimeDirTightenable: Windows has no runtime folder for control sockets.
+func runtimeDirTightenable(string) bool { return false }
+
+// dirIsPrivate: on Windows a folder's access control governs it.
+func dirIsPrivate(string) error { return nil }
+
 // socketDir: on Windows a socket is made in its folder as set.
 func socketDir(dir string) (string, error) { return dir, nil }
 

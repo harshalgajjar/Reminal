@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -38,35 +37,33 @@ func randomID() (string, error) {
 	return hex.EncodeToString(b[:]), nil
 }
 
-// controlSockPath returns the per-agent Unix socket path where the running
-// agent listens for control commands like `reminal send <file>`. PID is
-// embedded so multiple agents on the same machine don't collide.
-func controlSockPath(pid int) (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(home, ".reminal", fmt.Sprintf("agent-%d.sock", pid)), nil
-}
-
 // DialControl connects to the control socket of the local session pid
-// (d > 0: within d): this user's own, or, where this machine runs its
-// sessions as a session user, that user's, checked as its own
-// (sessionUserDial).
+// (d > 0: within d): this user's own, in the runtime folder or in
+// ~/.reminal (controlsock.go), or, where this machine runs its sessions as a
+// session user, that user's, checked as its own (sessionUserDial).
 func DialControl(pid int, d time.Duration) (net.Conn, error) {
-	sock, err := controlSockPath(pid)
-	if err != nil {
-		return nil, err
-	}
-	if _, serr := os.Lstat(sock); errors.Is(serr, fs.ErrNotExist) {
-		if c, ok, err := sessionUserDial(pid, d); ok {
-			return c, err
+	cands := controlSockCandidates(pid)
+	for _, sock := range cands {
+		if _, serr := os.Lstat(sock); serr != nil {
+			continue
 		}
+		if d > 0 {
+			return net.DialTimeout("unix", sock, d)
+		}
+		return net.Dial("unix", sock)
 	}
+	if c, ok, err := sessionUserDial(pid, d); ok {
+		return c, err
+	}
+	if len(cands) == 0 {
+		return nil, errNoControlSocket
+	}
+	// None there: dialled anyway, for the error a client has always had.
+	last := cands[len(cands)-1]
 	if d > 0 {
-		return net.DialTimeout("unix", sock, d)
+		return net.DialTimeout("unix", last, d)
 	}
-	return net.Dial("unix", sock)
+	return net.Dial("unix", last)
 }
 
 // sendControlTo dials the control socket of the local agent with the given pid
@@ -111,27 +108,27 @@ func sendControlToDeadline(pid int, cmd string, d time.Duration) (string, error)
 // newline-delimited commands and dispatches them to handlers on the agent.
 // Returns a cleanup func that removes the socket file.
 func (a *Agent) listenControl() (cleanup func()) {
-	path, err := controlSockPath(os.Getpid())
-	if err != nil {
-		return func() {}
-	}
 	// This user's alone (listenPrivate): a stale socket from a crashed
 	// previous agent with our pid (rare, pids recycle) is replaced. Root is
 	// taken too: `sudo reminal owners revoke` restarts sessions through this
-	// socket ("rekey").
-	ln, err := listenPrivate(path, true)
+	// socket ("rekey"). In the runtime folder, else ~/.reminal
+	// (controlsock.go).
+	ln, path, tried, err := listenControlSocket(os.Getpid())
 	if err != nil {
-		// Not served wider than this user: `reminal` commands can't reach
-		// this session until it restarts, and it says so.
-		if errors.Is(err, errNotPrivate) {
-			a.notify("  reminal: this session's control socket could not be made private (%v), so commands can't reach it\n", err)
-		}
+		// Never served wider than this user, and never silently: agents in
+		// this session and `reminal` commands can't reach it until it
+		// restarts, and the person is told why.
+		first, second := controlFailLines(tried, err)
+		a.notify("  %s\n  %s\n", first, second)
 		return func() {}
 	}
 
 	var stopOnce sync.Once
 	stop := make(chan struct{})
 	exited := make(chan struct{})
+	if dir := controlRuntimeDir(); dir != "" && filepath.Dir(path) == dir {
+		go keepControlSocketFresh(path, stop)
+	}
 	go func() {
 		defer close(exited)
 		for {

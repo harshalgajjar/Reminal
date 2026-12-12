@@ -143,6 +143,18 @@ func dirIsPrivate(dir string) error {
 	return nil
 }
 
+// runtimeDirTightenable: dir is a real folder of this user's that neither
+// its group nor others can write in, so no one else can have put anything
+// in it; only such a runtime folder is set to 0700 (ensurePrivateDir).
+func runtimeDirTightenable(dir string) bool {
+	fi, err := os.Lstat(dir)
+	if err != nil || !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
+		return false
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && int(st.Uid) == os.Geteuid() && fi.Mode().Perm()&0o022 == 0
+}
+
 // statPrivate reports why the folder fi describes is not this user's alone:
 // not a folder, another user's, or open to its group or to others.
 func statPrivate(fi os.FileInfo) error {

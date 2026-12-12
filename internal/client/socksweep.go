@@ -30,6 +30,22 @@ import (
 //     after the file's mtime, and racing that window could delete a live
 //     session's socket.
 func sweepStaleSockets() {
+	// The runtime folder's a<pid>.sock (controlsock.go), likewise by pid,
+	// only while the folder is this user's alone.
+	if rdir := controlRuntimeDir(); rdir != "" && dirIsPrivate(rdir) == nil {
+		if entries, err := os.ReadDir(rdir); err == nil {
+			for _, e := range entries {
+				name := e.Name()
+				if !strings.HasPrefix(name, "a") || !strings.HasSuffix(name, ".sock") {
+					continue
+				}
+				pid, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(name, "a"), ".sock"))
+				if err == nil && pid > 0 && !proc.Alive(pid) {
+					_ = os.Remove(filepath.Join(rdir, name))
+				}
+			}
+		}
+	}
 	dir, err := reminalDir()
 	if err != nil {
 		return

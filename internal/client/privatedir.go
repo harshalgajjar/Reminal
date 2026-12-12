@@ -38,7 +38,12 @@ func ensurePrivateDir(dir string) error {
 	default:
 		return err
 	}
-	if runtime.GOOS == "windows" || !(made || isReminalDir(dir)) {
+	// The runtime folder control sockets are in (controlsock.go) is tightened
+	// only where no one else could ever have written in it (this user's, not
+	// a link, not writable by its group or others): one that was writable by
+	// others may hold what they put there, and is refused as it is.
+	ownRuntime := controlRuntimeDir() != "" && filepath.Clean(dir) == filepath.Clean(controlRuntimeDir()) && runtimeDirTightenable(dir)
+	if runtime.GOOS == "windows" || !(made || isReminalDir(dir) || ownRuntime) {
 		return nil
 	}
 	// One that is not this user's, or is a link, is left as it is
