@@ -40,12 +40,25 @@ func TestMain(m *testing.M) {
 	if h := os.Getenv("REMINAL_TEST_HOME"); h != "" {
 		os.Setenv("HOME", h)
 		os.Setenv("REMINAL_KEYSTORE", "file")
+		if rt := os.Getenv("REMINAL_TEST_RUNTIME"); rt != "" {
+			controlRuntimeBase = rt
+		}
 		os.Exit(m.Run())
 	}
 	dir, err := os.MkdirTemp("", "reminal-test-home-*")
 	if err != nil {
 		panic(err)
 	}
+	// Control sockets go in a runtime folder of the tests' own, never the
+	// machine's /tmp/reminal-<uid> a real session listens in (controlsock.go).
+	// Short, so a socket's path in it fits. Handed to a test's machine in a
+	// process of its own (REMINAL_TEST_HOME).
+	rt, err := os.MkdirTemp("", "rt")
+	if err != nil {
+		panic(err)
+	}
+	controlRuntimeBase = rt
+	os.Setenv("REMINAL_TEST_RUNTIME", rt)
 	os.Setenv("HOME", dir)
 	os.Setenv("USERPROFILE", dir)
 	os.Setenv("REMINAL_KEYSTORE", "file")
@@ -53,5 +66,6 @@ func TestMain(m *testing.M) {
 	loginEnv = func() map[string]string { return nil }
 	code := m.Run()
 	os.RemoveAll(dir)
+	os.RemoveAll(rt)
 	os.Exit(code)
 }

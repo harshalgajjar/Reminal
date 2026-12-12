@@ -285,13 +285,15 @@ func TestALinkAtASocketFolderSetElsewhereIsRefused(t *testing.T) {
 	}
 }
 
-// The control socket's folder is made private as the socket is made.
+// The control socket's folder (the runtime folder, controlsock.go) is made
+// private as the socket is made.
 func TestTheControlSocketTightensItsFolder(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows folders are governed by their access control")
 	}
-	home := isolateHome(t)
-	dir := filepath.Join(home, ".reminal")
+	isolateHome(t)
+	runtimeBase(t)
+	dir := controlRuntimeDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +307,10 @@ func TestTheControlSocketTightensItsFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := fi.Mode().Perm(); got != 0o700 {
-		t.Errorf("~/.reminal mode %o after the control socket was made, want 700", got)
+		t.Errorf("%s mode %o after the control socket was made, want 700", dir, got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, controlSockName(os.Getpid()))); err != nil {
+		t.Errorf("the control socket is not in its tightened folder: %v", err)
 	}
 }
 

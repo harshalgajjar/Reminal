@@ -408,17 +408,9 @@ func RepairAtRestKey() error {
 		fmt.Println("  The at-rest key is in place; nothing to repair.")
 		return nil
 	}
-	dir, err := reminalDir()
-	if err != nil {
-		return err
-	}
-	socks, _ := filepath.Glob(filepath.Join(dir, "agent-*.sock"))
 	asked := 0
-	for _, s := range socks {
-		var pid int
-		if _, err := fmt.Sscanf(filepath.Base(s), "agent-%d.sock", &pid); err != nil {
-			continue
-		}
+	for _, s := range ControlSockets() {
+		pid := s.PID
 		asked++
 		hexKey, err := sendControlToDeadline(pid, "atrest-key", 2*time.Second)
 		if err != nil || hexKey == "" {
