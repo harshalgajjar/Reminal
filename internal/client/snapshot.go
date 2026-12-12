@@ -226,6 +226,11 @@ func paintSnapshot(v snapView, history, screenRows []string, maxBytes int, reser
 		b.WriteString(row)
 		b.WriteString("\x1b[0m")
 	}
+	// No hyperlink (OSC 8) is left open for what the program writes next: a
+	// reset does not end one, and every cell written inside one is drawn
+	// underlined. The copy ends each line's links (vtwasm linksPerLine);
+	// this ends the paint's, whatever its lines came from.
+	b.WriteString("\x1b]8;;\x1b\\")
 
 	pos := v.cursor
 	if len(history) > 0 && !alt {

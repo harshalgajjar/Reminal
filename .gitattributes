@@ -15,3 +15,7 @@ internal/piext/extension/** -text
 internal/vtwasm/ghostty-vt.wasm -text
 # The browser extension reminal writes out for Load unpacked (extensions/chrome).
 extensions/chrome/** -text
+# Terminal output recorded as fixtures: the bytes a program wrote, CR LF and
+# all, read as they were written.
+*.vt -text
+*.raw -text

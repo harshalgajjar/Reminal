@@ -522,7 +522,7 @@ func (v *Terminal) format(emit uint32, unwrap bool, a *area) (string, error) {
 	s := string(b)
 	v.call("ghostty_free", 0, uint64(ptr), uint64(n))
 	if emit == emitVT {
-		s = stepsToSpaces(s)
+		s = linksPerLine(stepsToSpaces(s))
 	}
 	return s, nil
 }
