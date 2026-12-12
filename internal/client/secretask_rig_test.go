@@ -85,9 +85,22 @@ func newSecretRig(t *testing.T) *secretRig {
 	a.currentConnMu.Lock()
 	a.currentConn = conn
 	a.currentConnMu.Unlock()
-	go func() { _ = a.runReader(conn, make(chan uint64, 1)) }()
+	readerDone := make(chan struct{})
+	go func() {
+		defer close(readerDone)
+		_ = a.runReader(conn, make(chan uint64, 1))
+	}()
 	stop := a.listenControl()
-	t.Cleanup(func() { stop(); conn.Close() })
+	// Registered before anything the test adds, so it runs after the test's
+	// own cleanups and before the HOME TempDir (registered first, in
+	// isolateHome) is removed: nothing of the session writes there after.
+	t.Cleanup(func() {
+		conn.Close()
+		<-readerDone           // no message is acted on after this
+		a.secrets.work.Wait()  // the answer handlers it started
+		a.endSecrets()         // the open ask ended, every finish written
+		stop()                 // the control socket's accept loop returned, its name gone
+	})
 	r := &secretRig{t: t, a: a, dev: dev, machine: machine}
 	r.v = r.connectViewer(dev)
 	return r
@@ -148,7 +161,9 @@ func (r *secretRig) connectViewer(priv ed25519.PrivateKey) *secretViewer {
 		break
 	}
 	_ = conn.SetReadDeadline(time.Time{})
-	go v.read()
+	readDone := make(chan struct{})
+	go func() { defer close(readDone); v.read() }()
+	t.Cleanup(func() { conn.Close(); <-readDone })
 	return v
 }
 
@@ -172,12 +187,18 @@ func (v *secretViewer) read() {
 		case protocol.TypeSecretAsk:
 			var ask protocol.SecretAsk
 			if json.Unmarshal(pt, &ask) == nil {
-				v.asks <- ask
+				select { // never blocks the reader: its end is waited for
+				case v.asks <- ask:
+				default:
+				}
 			}
 		case protocol.TypeSecretDone:
 			var d protocol.SecretDone
 			if json.Unmarshal(pt, &d) == nil {
-				v.dones <- d
+				select {
+				case v.dones <- d:
+				default:
+				}
 			}
 		}
 	}

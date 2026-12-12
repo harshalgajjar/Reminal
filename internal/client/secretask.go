@@ -104,6 +104,38 @@ type secretStore struct {
 	open    *secretAsk
 	made    []time.Time
 	results map[string]secretDoneRec
+	// finishing counts asks claimed and not yet finished (claim, then
+	// finishSecret), so endSecrets can wait until none is mid-way.
+	finishing sync.WaitGroup
+	// work counts the answer handlers runReader started, so whoever ends the
+	// session can wait for them.
+	work sync.WaitGroup
+}
+
+// claimLocked marks s as being finished by its caller. Called with
+// secrets.mu held; the caller then calls finishSecret.
+func (st *secretStore) claimLocked(s *secretAsk) {
+	s.claimed = true
+	st.finishing.Add(1)
+}
+
+// endSecrets ends the open ask, if any, as the session ends (outcome
+// "ended"), and returns once every ask claimed before it has finished:
+// its viewers told and its audit line written.
+func (a *Agent) endSecrets() {
+	a.secrets.mu.Lock()
+	s := a.secrets.open
+	if s != nil && !s.claimed {
+		a.secrets.claimLocked(s)
+	} else {
+		s = nil
+	}
+	a.secrets.mu.Unlock()
+	if s != nil {
+		a.finishSecret(s, SecretResult{Status: protocol.SecretOutcomeEnded, Handle: s.ask.ID, Message: "The session ended. Ask again if you still need the key."},
+			protocol.SecretDone{ID: s.ask.ID, Outcome: protocol.SecretOutcomeEnded}, "")
+	}
+	a.secrets.finishing.Wait()
 }
 
 type secretDoneRec struct {
@@ -185,7 +217,7 @@ func (a *Agent) handleSecretCancelControl(conn net.Conn, id string) (string, err
 		a.secrets.mu.Unlock()
 		return encodeSecretResult(a.waitSecret(id, 0)), nil
 	}
-	s.claimed = true
+	a.secrets.claimLocked(s)
 	a.secrets.mu.Unlock()
 	a.finishSecret(s, SecretResult{Status: protocol.SecretOutcomeCancelled, Handle: id}, protocol.SecretDone{ID: id, Outcome: protocol.SecretOutcomeCancelled}, "")
 	return encodeSecretResult(a.waitSecret(id, 0)), nil
@@ -335,20 +367,27 @@ func (a *Agent) expireSecret(s *secretAsk) {
 		a.secrets.mu.Unlock()
 		return
 	}
-	s.claimed = true
+	a.secrets.claimLocked(s)
 	a.secrets.mu.Unlock()
 	a.finishSecret(s, SecretResult{Status: protocol.SecretOutcomeExpired, Handle: s.ask.ID, Message: "The ask ended before it was answered. You can ask again."},
 		protocol.SecretDone{ID: s.ask.ID, Outcome: protocol.SecretOutcomeExpired}, "")
 }
 
-// finishSecret ends an ask: its key dropped, viewers told, waiters woken,
-// the audit line written. The caller has claimed it.
+// finishSecret ends an ask: its key dropped, viewers told, the audit line
+// written, and only then waiters woken: whoever is told the outcome may
+// rely on everything about the ask being done. The caller has claimed it
+// (claimLocked).
 func (a *Agent) finishSecret(s *secretAsk, res SecretResult, done protocol.SecretDone, device string) {
+	defer a.secrets.finishing.Done()
 	a.secrets.mu.Lock()
 	s.priv = nil // the one-time key: nothing can open an answer to it now
 	if s.timer != nil {
 		s.timer.Stop()
 	}
+	a.secrets.mu.Unlock()
+	a.sendSecretMsg(protocol.TypeSecretDone, done)
+	a.secretAudit(s, done.Outcome, device)
+	a.secrets.mu.Lock()
 	if a.secrets.open == s {
 		a.secrets.open = nil
 	}
@@ -364,8 +403,6 @@ func (a *Agent) finishSecret(s *secretAsk, res SecretResult, done protocol.Secre
 	s.result = res
 	a.secrets.mu.Unlock()
 	close(s.done)
-	a.sendSecretMsg(protocol.TypeSecretDone, done)
-	a.secretAudit(s, done.Outcome, device)
 }
 
 // waitSecret waits up to d for the ask's outcome.
@@ -530,7 +567,7 @@ func (a *Agent) handleSecretAnswer(msg protocol.Message) {
 		a.secrets.mu.Unlock()
 		return
 	}
-	s.claimed = true
+	a.secrets.claimLocked(s)
 	priv := s.priv
 	s.priv = nil // one answer: nothing after this one can be opened
 	a.secrets.mu.Unlock()

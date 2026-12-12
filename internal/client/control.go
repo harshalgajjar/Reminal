@@ -131,7 +131,9 @@ func (a *Agent) listenControl() (cleanup func()) {
 
 	var stopOnce sync.Once
 	stop := make(chan struct{})
+	exited := make(chan struct{})
 	go func() {
+		defer close(exited)
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
@@ -150,9 +152,14 @@ func (a *Agent) listenControl() (cleanup func()) {
 		}
 	}()
 
+	// Stopped, the accept loop has returned and the socket's name is gone
+	// (the listener removes it, if still its own) before this returns.
 	return func() {
-		stopOnce.Do(func() { close(stop) })
-		_ = ln.Close() // and its name, if still its own
+		stopOnce.Do(func() {
+			close(stop)
+			_ = ln.Close()
+			<-exited
+		})
 	}
 }
 

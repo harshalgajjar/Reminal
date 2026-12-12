@@ -886,6 +886,9 @@ func NewAgentWith(version string, opts AgentOptions) (*Agent, error) {
 func (a *Agent) Run() error {
 	a.keepCrashOutput()
 	err := a.run()
+	// An open key ask ends with the session: its viewers and its caller are
+	// told, and its audit line written.
+	a.endSecrets()
 	if !a.restarting.Load() {
 		a.logEnded(err)
 	}
@@ -3638,9 +3641,14 @@ func (a *Agent) runReader(conn *websocket.Conn, cursorCh chan uint64) error {
 		case protocol.TypeSecretAnswer:
 			// request_secret: an owner's answer. Off the reader: it may
 			// run the approved command for up to a minute.
-			go a.handleSecretAnswer(msg)
+			// Counted (secrets.work), so the session's end can wait for it.
+			m := msg
+			a.secrets.work.Add(1)
+			go func() { defer a.secrets.work.Done(); a.handleSecretAnswer(m) }()
 		case protocol.TypeSecretSeen:
-			go a.handleSecretSeen(msg)
+			m := msg
+			a.secrets.work.Add(1)
+			go func() { defer a.secrets.work.Done(); a.handleSecretSeen(m) }()
 		case protocol.TypeWindowCtl:
 			d := msg.Data
 			a.enqueueWinOp(func() { a.handleWindowCtl(d) })
