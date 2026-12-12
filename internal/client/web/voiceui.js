@@ -25,6 +25,8 @@
 //                                 tool, or why what was said was not typed in
 //   reminalVoice.sessionChanged() the session shown is about to change
 //   reminalVoice.busy()           voice is in use (the tour waits for it)
+//   reminalVoice.hush(yes)        a sheet asking for a key is open: nothing
+//                                 heard is typed in, and voice is muted
 // It reads from app.js (see `app` below): sessionId, lastHostInfo,
 // loadHistory, sendWin, keybarTop and headerBottom.
 (function () {
@@ -64,6 +66,14 @@
   let queued = null;     // a command asked for before it was ready ('start')
   let on = false;        // voice is running
   let muted = false;
+  // hushed: a sheet asking the person for a key is open (app.js). Nothing
+  // the frame hears is typed in meanwhile, so a key read aloud never
+  // reaches the session, and voice is muted while it lasts. hushMuted: the
+  // mute was ours (not the person's), so it is undone when the sheet goes.
+  let hushed = false, hushMuted = false;
+  function hushMute() {
+    if (hushed && on && !muted && !hushMuted) { hushMuted = true; toFrame({ t: 'cmd', c: 'mute', on: false }); }
+  }
   // Whether the session shown takes voice, as its host_info says: true,
   // false (a reminal from before voice: the mic would talk into nothing),
   // or null while its host_info has not come yet.
@@ -313,10 +323,10 @@
   // ------------------------------------------------------------ from the frame
   const text = (m) => (typeof m.text === 'string' && m.text.trim() ? m.text : '');
   const FROM_FRAME = {
-    said(m) { if (text(m)) app.send({ kind: 'said', text: m.text.slice(0, 2000) }); },
+    said(m) { if (!hushed && text(m)) app.send({ kind: 'said', text: m.text.slice(0, 2000) }); },
     // A part of long talk still going on: typed in as "[voice, continues] ...".
-    part(m) { if (text(m)) app.send({ kind: 'part', text: m.text.slice(0, 2000) }); },
-    cut(m) { app.send({ kind: 'cut', text: String(m.text || '').slice(-400) }); },
+    part(m) { if (!hushed && text(m)) app.send({ kind: 'part', text: m.text.slice(0, 2000) }); },
+    cut(m) { if (!hushed) app.send({ kind: 'cut', text: String(m.text || '').slice(-400) }); },
     // voice: false while the frame has nothing to say lines with (the
     // device's voice failed): speak then answers "Not spoken" at once.
     listening(m) { app.send(m.voice === false ? { kind: 'listening', on: !!m.on, voice: false } : { kind: 'listening', on: !!m.on }); },
@@ -327,6 +337,8 @@
       muted = !!m.muted;
       setStarting(!m.running && /^Loading/.test(String(m.text || '')));
       if (!!m.running !== on) setLive(!!m.running);
+      if (!on) hushMuted = false; // stopped: nothing of ours to undo
+      hushMute(); // started (or unmuted) while a key ask is open
     },
     level(m) { level(+m.h || 0, String(m.who || '')); },
     ready() {
@@ -378,6 +390,16 @@
     busy() {
       return on || queued !== null || buttons.some((b) => b.classList.contains('starting')) || !!(panel && !panel.hidden);
     },
+    // A sheet asking for a key opened (true) or closed (false): see hushed.
+    hush(yes) {
+      yes = !!yes;
+      if (yes === hushed) return;
+      hushed = yes;
+      if (yes) { hushMute(); return; }
+      if (hushMuted && on && muted) toFrame({ t: 'cmd', c: 'mute', on: false });
+      hushMuted = false;
+    },
+    hushed: () => hushed,
     sessionChanged() {
       toFrame({ t: 'session', id: app.sessionId(), name: nameOf() });
       capable = null; // until the new session's host_info says
