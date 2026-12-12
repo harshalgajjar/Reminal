@@ -187,6 +187,16 @@ var loginRowCases = []loginRowCase{
 	{prog: "claude", row: "● my laptop (session_stale_relogin): the sign-in on this machine has expired. Sign in again on this machine, then open the session again."},
 	{prog: "claude", row: "● my laptop (untrusted_device): the server no longer accepts this machine's device proof. Sign in again on this machine, then open the session again."},
 
+	// Claude Code 2.1.346 (from its strings, not a recorded screen): a sign-in
+	// this machine's managed settings refused, in each of its wordings, and a
+	// sign-in that ended.
+	{prog: "claude", row: "  ⎿  Login blocked: this machine's managed settings policy could not be satisfied or verified. Run claude auth login from a terminal for details."},
+	{prog: "claude", row: "  ⎿  Login blocked: this machine's managed settings policy could not be satisfied or verified; the previous sign-in state could not be confirmed restored and the refused sign-in was revoked. Sign in again: run claude auth login from a terminal for details."},
+	{prog: "claude", row: "  ⎿  Login blocked: this machine's managed settings do not permit signing in to the Anthropic API here (allowedProviders), or the policy could not be read. Run claude auth login from a terminal for details."},
+	{prog: "claude", row: "  ⎿  Your sign-in ended. Run /login."},
+	// Codex 0.177.3 (from its strings): a cloud-backend session's reconnect,
+	// which only reopening Codex brings back.
+	{prog: "codex", row: "■ Reopen Codex to reconnect the cloud backend."},
 	{prog: "gemini", row: "✕ Gemini API key is missing or not configured."},
 
 	{prog: "qwen", row: "  │   Connect with an existing ModelStudio API key                           │"},
