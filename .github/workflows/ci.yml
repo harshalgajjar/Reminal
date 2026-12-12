@@ -230,3 +230,18 @@ jobs:
             echo "  vetting ${pair}"
             GOOS="${pair%/*}" GOARCH="${pair#*/}" go vet ./cmd/... ./internal/... ./extensions/...
           done
+
+  # A key asked for by an agent is written to a file or handed to a command
+  # by code that differs on Windows (the file's owner-only access list, the
+  # folder opened by handle, a command's process group). Those paths are
+  # compiled above but only run here, on a real Windows machine.
+  windows-key-ask:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: true
+      - name: A key asked for lands only where the person said, on Windows
+        run: go test -count=1 -v -run "TestSecret|TestRequestSecret" ./internal/client ./cmd/reminal
