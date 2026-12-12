@@ -32,6 +32,13 @@ export const keepsUp = (speed) => speed >= T.naturalMinSpeed;
 // keeps up (the device's own voice is there to use instead).
 export const naturalKept = (choice, speed) => choice !== 'auto' || keepsUp(speed);
 
+// A natural voice that could not start at all (for example, not enough memory
+// for its model: an iPad asked for the desktop site looks like a computer, so
+// Auto tries it). Under Auto the device's own voice is used instead, as it is
+// for one measured too slow; picked by name there is nothing to fall back to,
+// so it stays an error.
+export const naturalFailFallsBack = (choice) => choice === 'auto';
+
 // After the device's voice failed a line:
 //   'stay'    keep its voice: it has spoken in this run, or this may be a
 //             one-off (its speech service was busy or still starting)
