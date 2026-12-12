@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -117,7 +118,7 @@ func secretWriteFile(w *secretWhere, value []byte) error {
 		if errors.Is(err, windows.ERROR_FILE_EXISTS) || errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
 			return errors.New("a file is already there, so nothing was written")
 		}
-		return errors.New("the file could not be created")
+		return fmt.Errorf("the file could not be created: %w", err)
 	}
 	f := os.NewFile(uintptr(h), name)
 	ok := false
@@ -132,8 +133,8 @@ func secretWriteFile(w *secretWhere, value []byte) error {
 	}
 	if w.replace {
 		f.Close()
-		if windows.MoveFileEx(windows.StringToUTF16Ptr(name), windows.StringToUTF16Ptr(target), windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH) != nil {
-			return errors.New("the file could not be replaced")
+		if err := windows.MoveFileEx(windows.StringToUTF16Ptr(name), windows.StringToUTF16Ptr(target), windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH); err != nil {
+			return fmt.Errorf("the file could not be replaced: %w", err)
 		}
 	}
 	ok = true

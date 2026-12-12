@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -68,7 +69,7 @@ func userCanChange(p string) bool {
 func secretWriteFile(w *secretWhere, value []byte) error {
 	dfd, err := unix.Open(w.parentReal, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return errors.New("the folder could not be opened")
+		return fmt.Errorf("the folder could not be opened: %w", err)
 	}
 	defer unix.Close(dfd)
 	var dst unix.Stat_t
@@ -95,7 +96,7 @@ func secretWriteFile(w *secretWhere, value []byte) error {
 		if errors.Is(err, unix.EEXIST) {
 			return errors.New("a file is already there, so nothing was written")
 		}
-		return errors.New("the file could not be created")
+		return fmt.Errorf("the file could not be created: %w", err)
 	}
 	ok := false
 	defer func() {
@@ -113,14 +114,14 @@ func secretWriteFile(w *secretWhere, value []byte) error {
 		return errors.New("the file is not private")
 	}
 	if _, err := f.Write(value); err != nil {
-		return errors.New("the file could not be written")
+		return fmt.Errorf("the file could not be written: %w", err)
 	}
-	if f.Sync() != nil {
-		return errors.New("the file could not be written")
+	if err := f.Sync(); err != nil {
+		return fmt.Errorf("the file could not be written: %w", err)
 	}
 	if w.replace {
-		if unix.Renameat(dfd, name, dfd, w.base) != nil {
-			return errors.New("the file could not be replaced")
+		if err := unix.Renameat(dfd, name, dfd, w.base); err != nil {
+			return fmt.Errorf("the file could not be replaced: %w", err)
 		}
 	}
 	ok = true

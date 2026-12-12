@@ -7,8 +7,33 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"net/url"
+	"strings"
+	"syscall"
 )
+
+// secretReason is the system's short words for a failure (an errno's text
+// where there is one), at most 200 characters, and "" if it shows the
+// value in any form secretOutputHas knows.
+func secretReason(err error, value []byte) string {
+	if err == nil {
+		return ""
+	}
+	s := err.Error()
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		s = errno.Error()
+	}
+	s = secretCleanText(s)
+	if len(value) > 0 && secretOutputHas([]byte(s), value) {
+		return ""
+	}
+	if len(s) > 200 {
+		s = strings.ToValidUTF8(s[:200], "")
+	}
+	return s
+}
 
 // secretOutputHas reports whether a command's output shows the value: as
 // it is, or in base64 (standard and URL, at each of the three alignments it

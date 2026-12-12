@@ -74,7 +74,20 @@ type SecretDone struct {
 	// Output is a command's output (at most 4 KiB), only when it did not
 	// show the key.
 	Output string `json:"output,omitempty"`
+	// Failed says which failure a "failed" outcome with no exit was:
+	// SecretFailedFile, SecretFailedStart or SecretFailedTimeout.
+	Failed string `json:"failed,omitempty"`
+	// Reason is the system's short error text (at most 200 characters),
+	// never anything made from the value.
+	Reason string `json:"reason,omitempty"`
 }
+
+// Which failure a "failed" ask with no exit was.
+const (
+	SecretFailedFile    = "file"    // the file could not be written
+	SecretFailedStart   = "start"   // the command did not start
+	SecretFailedTimeout = "timeout" // the command ran past 60 s and was killed
+)
 
 // How an ask ends.
 const (

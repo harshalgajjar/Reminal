@@ -41,7 +41,6 @@ const (
 	secretWaitDefault   = 100 * time.Second
 	secretWaitMax       = 110 * time.Second
 	secretAsksPerHour   = 5
-	secretCmdTimeout    = 60 * time.Second
 	secretCmdOutCap     = 64 << 10
 	secretAgentOutCap   = 4 << 10
 	secretDoneKeep      = 30 * time.Minute
@@ -50,6 +49,9 @@ const (
 // secretCallerOK: the process asking runs in this session (as the browser
 // verb's check). A variable for tests.
 var secretCallerOK = func(peer int) bool { return session.NearestSessionPID(peer) == os.Getpid() }
+
+// secretCmdTimeout is how long the command may run (a test's own).
+var secretCmdTimeout = 60 * time.Second
 
 // secretExpiryMin is the shortest expiry an ask may ask for (a test's own).
 var secretExpiryMin = time.Minute
@@ -76,6 +78,8 @@ type SecretResult struct {
 	Exit           *int   `json:"exit,omitempty"`
 	Output         string `json:"output,omitempty"`
 	OutputWithheld string `json:"output_withheld,omitempty"`
+	Failed         string `json:"failed,omitempty"` // file, start or timeout
+	Reason         string `json:"reason,omitempty"` // the system's words
 	SeenOn         *int   `json:"seen_on,omitempty"`
 	EndsIn         string `json:"ends_in,omitempty"`
 	Next           string `json:"next,omitempty"`
@@ -575,17 +579,24 @@ func (a *Agent) deliverSecret(s *secretAsk, value []byte) (SecretResult, protoco
 	n := len(value)
 	if s.where.dest.Kind == "file" {
 		if err := secretWriteFile(s.where, value); err != nil {
-			return SecretResult{Status: protocol.SecretOutcomeFailed, Handle: id, Message: "Not stored: " + err.Error() + ". You can ask again."},
-				protocol.SecretDone{ID: id, Outcome: protocol.SecretOutcomeFailed}
+			why := secretReason(err, value)
+			return SecretResult{Status: protocol.SecretOutcomeFailed, Handle: id, Failed: protocol.SecretFailedFile, Reason: why, Message: "Not stored. You can ask again."},
+				protocol.SecretDone{ID: id, Outcome: protocol.SecretOutcomeFailed, Failed: protocol.SecretFailedFile, Reason: why}
 		}
 		p := s.where.dest.Resolved
 		return SecretResult{Status: protocol.SecretOutcomeStored, Handle: id, Length: n, Path: p, Message: "Stored. Do not read the file back or print it."},
 			protocol.SecretDone{ID: id, Outcome: protocol.SecretOutcomeStored, Path: p}
 	}
-	code, out, started := runSecretCommand(s.where, value)
-	if !started {
-		return SecretResult{Status: protocol.SecretOutcomeFailed, Handle: id, Message: "The command could not be run (it changed after the ask, could not start, or ran past 60 seconds). The key was not kept. You can ask again."},
-			protocol.SecretDone{ID: id, Outcome: protocol.SecretOutcomeFailed}
+	code, out, failed, ferr := runSecretCommand(s.where, value)
+	if failed != "" {
+		why := secretReason(ferr, value)
+		msg := "The command did not start. The key was not kept. You can ask again."
+		if failed == protocol.SecretFailedTimeout {
+			why = ""
+			msg = "The command ran past 60 seconds and was stopped. The key was not kept. You can ask again."
+		}
+		return SecretResult{Status: protocol.SecretOutcomeFailed, Handle: id, Failed: failed, Reason: why, Message: msg},
+			protocol.SecretDone{ID: id, Outcome: protocol.SecretOutcomeFailed, Failed: failed, Reason: why}
 	}
 	c := code
 	res := SecretResult{Status: protocol.SecretOutcomeRan, Handle: id, Length: n, Exit: &c}
@@ -634,9 +645,11 @@ func (c *capBuf) Write(p []byte) (int, error) {
 // runSecretCommand runs the approved program (the one checked at ask time)
 // with the value on stdin only: no shell, no terminal, environment without
 // REMINAL_*, output captured, 60 s at most, then its whole group killed.
-func runSecretCommand(w *secretWhere, value []byte) (code int, out []byte, started bool) {
+// failed is "" when it ran to an exit, else SecretFailedStart (with the
+// error) or SecretFailedTimeout.
+func runSecretCommand(w *secretWhere, value []byte) (code int, out []byte, failed string, ferr error) {
 	if id, ok := statID(w.dest.Resolved); !ok || id != w.progID {
-		return 0, nil, false
+		return 0, nil, protocol.SecretFailedStart, errors.New("the program changed after the ask")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), secretCmdTimeout)
 	defer cancel()
@@ -653,11 +666,11 @@ func runSecretCommand(w *secretWhere, value []byte) (code int, out []byte, start
 	cmd.WaitDelay = 2 * time.Second
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return 0, nil, false
+		return 0, nil, protocol.SecretFailedStart, err
 	}
 	secretCmdAttrs(cmd)
 	if err := cmd.Start(); err != nil {
-		return 0, nil, false
+		return 0, nil, protocol.SecretFailedStart, err
 	}
 	proc, _ := secretAfterStart(cmd)
 	defer proc.close()
@@ -678,7 +691,7 @@ func runSecretCommand(w *secretWhere, value []byte) (code int, out []byte, start
 		buf.mu.Lock()
 		wipe(buf.b)
 		buf.mu.Unlock()
-		return 0, nil, false
+		return 0, nil, protocol.SecretFailedTimeout, nil
 	}
 	proc.kill() // anything it left running in its group
 	buf.mu.Lock()
@@ -687,11 +700,11 @@ func runSecretCommand(w *secretWhere, value []byte) (code int, out []byte, start
 	if werr != nil {
 		var ee *exec.ExitError
 		if errors.As(werr, &ee) {
-			return ee.ExitCode(), out, true
+			return ee.ExitCode(), out, "", nil
 		}
-		return -1, out, true
+		return -1, out, "", nil
 	}
-	return 0, out, true
+	return 0, out, "", nil
 }
 
 // secretAudit appends one metadata line per ask to ~/.reminal/secrets.log:

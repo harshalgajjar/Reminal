@@ -54,6 +54,8 @@ func secretSink(mode string, rest []string) int {
 		fmt.Println("token: " + base64.StdEncoding.EncodeToString(in))
 	case "hello":
 		fmt.Println("Set the secret")
+	case "sleep":
+		time.Sleep(30 * time.Second)
 	}
 	return 0
 }
