@@ -120,16 +120,16 @@ func currentDefaultOwnerSID() (string, error) {
 	return o.Owner.String(), nil
 }
 
-// ownedByMe reports whether owner is this user, or the owner this user's
-// processes give what they create.
+// ownedByMe reports whether owner is this user, or BUILTIN\Administrators
+// where that is the owner this user's processes give what they create
+// (secretOwnerAccepted).
 func ownedByMe(owner string) bool {
-	if me, err := currentUserSID(); err == nil && owner == me {
-		return true
+	me, err := currentUserSID()
+	if err != nil {
+		return false
 	}
-	if def, err := currentDefaultOwnerSID(); err == nil && owner == def {
-		return true
-	}
-	return false
+	def, _ := currentDefaultOwnerSID() // "" if it cannot be read: the user's SID alone
+	return secretOwnerAccepted(owner, me, def)
 }
 
 // secretACL reads p's owner and the SIDs its DACL lets write it (allow
