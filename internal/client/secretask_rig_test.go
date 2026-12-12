@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -48,12 +49,32 @@ type secretViewer struct {
 	dones chan protocol.SecretDone
 	// doneRaw is each secret_done as it came (decrypted from the session key).
 	doneRaw chan []byte
+	// pending is the last ask's outcome (rig.ask), read when no ask came,
+	// to say why.
+	pending chan SecretResult
 	raw     chan []byte // every sealed frame this viewer wrote, for replays
+}
+
+// secretRigHome isolates HOME as isolateHome does, in a folder with a short
+// name: the session's control socket is ~/.reminal/agent-<pid>.sock, and a
+// unix socket's path may be at most 104-108 bytes. Under t.TempDir() (the
+// test's whole name, then a long TMPDIR such as a CI's) it was past that:
+// the session could not listen and no ask could be made.
+func secretRigHome(t *testing.T) {
+	t.Helper()
+	home, err := os.MkdirTemp("", "rs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(home) })
+	t.Setenv("HOME", home)
+	t.Setenv("REMINAL_OWNERS_DIR", filepath.Join(home, "etc-reminal"))
+	forgetSessionCount(t)
 }
 
 func newSecretRig(t *testing.T) *secretRig {
 	t.Helper()
-	isolateHome(t)
+	secretRigHome(t)
 	startTestRelay(t)
 	pub, dev, _ := ed25519.GenerateKey(rand.Reader)
 	if _, _, err := AddOwner(ownerID(pub), "test phone"); err != nil {
@@ -94,9 +115,15 @@ func newSecretRig(t *testing.T) *secretRig {
 		_ = a.runReader(conn, make(chan uint64, 1))
 	}()
 	stop := a.listenControl()
+	// listenControl says nothing when it cannot listen: the rig does.
+	if sock, err := controlSockPath(os.Getpid()); err != nil {
+		t.Fatal(err)
+	} else if _, err := os.Stat(sock); err != nil {
+		t.Fatalf("the session's control socket is not there (%d bytes: %s): %v", len(sock), sock, err)
+	}
 	// Registered before anything the test adds, so it runs after the test's
-	// own cleanups and before the HOME TempDir (registered first, in
-	// isolateHome) is removed: nothing of the session writes there after.
+	// own cleanups and before the HOME folder (registered first, in
+	// secretRigHome) is removed: nothing of the session writes there after.
 	t.Cleanup(func() {
 		conn.Close()
 		<-readerDone          // no message is acted on after this
@@ -239,7 +266,12 @@ func (v *secretViewer) nextAsk() protocol.SecretAsk {
 	case a := <-v.asks:
 		return a
 	case <-time.After(5 * time.Second):
-		v.t.Fatal("no secret_ask reached the viewer")
+		select {
+		case res := <-v.pending:
+			v.t.Fatalf("no secret_ask reached the viewer; the ask returned %+v", res)
+		default:
+			v.t.Fatal("no secret_ask reached the viewer; the ask is still waiting")
+		}
 	}
 	return protocol.SecretAsk{}
 }
@@ -295,6 +327,7 @@ func (r *secretRig) ask(req SecretReq) chan SecretResult {
 		}
 		out <- res
 	}()
+	r.v.pending = out
 	return out
 }
 
