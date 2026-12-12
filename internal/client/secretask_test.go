@@ -152,11 +152,10 @@ func TestSecretCanaryReachesOnlyItsFile(t *testing.T) {
 }
 
 // Test 2: a command gets the value on stdin only: not in its argv or
-// environment, nor its parent's.
+// environment, nor its parent's. Everywhere the helper writes its own
+// os.Args and environment; on Linux also what /proc says of it and of its
+// parent.
 func TestSecretCommandGetsItOnStdinOnly(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("reads /proc")
-	}
 	r := newSecretRig(t)
 	value := canary(t)
 	rec := filepath.Join(t.TempDir(), "rec")

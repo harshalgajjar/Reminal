@@ -48,7 +48,7 @@ func TestSecretDoneSaysTheFileCouldNotBeWritten(t *testing.T) {
 
 func TestSecretDoneSaysTheCommandDidNotStart(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("execute permission")
+		t.Skip("Windows has no execute bit to take away; TestSecretDoneSaysTheCommandDidNotStartWhenItIsGone covers it there")
 	}
 	r := newSecretRig(t)
 	// A copy of the sink that will lose its execute bits after the ask (the

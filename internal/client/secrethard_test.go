@@ -42,7 +42,7 @@ func fakeProgram(t *testing.T, dir, name string) string {
 // is a link to a shell is refused.
 func TestSecretHardenARunnerNameDoesNotHideAShell(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("symlinks")
+		t.Skip("making a symlink on Windows needs a privilege a test runner lacks; the resolved-program check is the same code on every OS")
 	}
 	sh, err := exec.LookPath("sh")
 	if err != nil {
@@ -280,7 +280,7 @@ func TestSecretHardenRedactionShapes(t *testing.T) {
 func TestSecretHardenGitCheckRunsNoProjectProgram(t *testing.T) {
 	git, err := exec.LookPath("git")
 	if err != nil || runtime.GOOS == "windows" {
-		t.Skip("needs git and a shell script")
+		t.Skip("needs git and a #!/bin/sh fsmonitor hook; the git arguments and environment are the same code on every OS")
 	}
 	isolateHome(t)
 	repo := t.TempDir()
@@ -318,7 +318,7 @@ func TestSecretHardenGitCheckRunsNoProjectProgram(t *testing.T) {
 // does) is not run.
 func TestSecretHardenProgramChangedInPlaceIsNotRun(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("chmod")
+		t.Skip("chmod does not change a Windows file's ChangeTime reliably; TestSecretHardenProgramRewrittenAfterTheAskIsNotRun covers it there")
 	}
 	r := newSecretRig(t)
 	exe, _ := os.Executable()
