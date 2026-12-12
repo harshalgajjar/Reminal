@@ -32,15 +32,17 @@ func TestSecretDoneSaysTheFileCouldNotBeWritten(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.answer(r.v, ask, []byte("v"))
-	if res := waitResult(t, ch); res.Status != "failed" {
+	res := waitResult(t, ch)
+	if res.Status != "failed" || res.Failed != "file" || res.Reason == "" || len(res.Reason) > 200 {
 		t.Fatalf("result %+v", res)
 	}
 	d, ok := r.v.nextDone(5 * time.Second)
 	if !ok || d.Outcome != "failed" || d.Failed != "file" || d.Exit != nil {
 		t.Fatalf("secret_done %+v", d)
 	}
-	if d.Reason == "" || len(d.Reason) > 200 {
-		t.Fatalf("reason %q", d.Reason)
+	// The reason reaches the answering device only, encrypted to it.
+	if d.ReasonCt == "" || d.ReasonNonce == "" {
+		t.Fatalf("secret_done carries no reason for the answering device: %+v", d)
 	}
 }
 
@@ -70,15 +72,15 @@ func TestSecretDoneSaysTheCommandDidNotStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.answer(r.v, ask, []byte("v"))
-	if res := waitResult(t, ch); res.Status != "failed" {
+	res := waitResult(t, ch)
+	// A chmod moves the program's ctime, so it is caught as changed after
+	// the ask (or, where ctime does not move, exec says permission denied).
+	if res.Status != "failed" || res.Failed != "start" || res.Reason == "" {
 		t.Fatalf("result %+v", res)
 	}
 	d, ok := r.v.nextDone(5 * time.Second)
-	if !ok || d.Outcome != "failed" || d.Failed != "start" || d.Exit != nil {
+	if !ok || d.Outcome != "failed" || d.Failed != "start" || d.Exit != nil || d.ReasonCt == "" {
 		t.Fatalf("secret_done %+v", d)
-	}
-	if !strings.Contains(d.Reason, "permission denied") {
-		t.Fatalf("reason %q, want the system's words", d.Reason)
 	}
 }
 

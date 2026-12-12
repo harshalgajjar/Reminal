@@ -70,9 +70,21 @@ var secretRefusedPrograms = map[string]bool{
 	"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "fish": true,
 	"csh": true, "tcsh": true, "pwsh": true, "powershell": true, "cmd": true,
 	"env": true, "xargs": true, "sudo": true, "doas": true, "su": true,
-	"nohup": true, "timeout": true, "nice": true, "node": true, "deno": true,
-	"bun": true, "perl": true, "ruby": true, "php": true, "lua": true,
+	"nohup": true, "timeout": true, "nice": true, "deno": true, "bun": true,
 	"osascript": true, "tee": true, "busybox": true,
+	// Their arguments are a program of their own, or run one.
+	"awk": true, "gawk": true, "mawk": true, "nawk": true, "sed": true,
+	"find": true, "make": true, "gmake": true, "git": true,
+	"uvx": true, "pipx": true,
+}
+
+// secretRefusedPrefixes are interpreters, matched with any version after
+// the name (python3.12, perl5.36, ruby3.2, node20).
+var secretRefusedPrefixes = []string{"python", "perl", "ruby", "node", "php", "lua"}
+
+// secretRefusedSubcommands run a package or a script given as an argument.
+var secretRefusedSubcommands = map[string]map[string]bool{
+	"npm": {"exec": true, "x": true},
 }
 
 // secretPackageRunners download and run a package: allowed, with a warning.
@@ -94,7 +106,15 @@ func secretProgName(p string) string {
 }
 
 func secretProgramRefused(name string) bool {
-	return secretRefusedPrograms[name] || strings.HasPrefix(name, "python")
+	if secretRefusedPrograms[name] {
+		return true
+	}
+	for _, p := range secretRefusedPrefixes {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // secretWhere is a validated destination plus what was recorded at ask time
@@ -144,6 +164,56 @@ func secretUnder(p, dir string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
+// secretFoldCase: file systems here ignore letter case by default.
+var secretFoldCase = runtime.GOOS == "darwin" || runtime.GOOS == "windows"
+
+// secretUnderFold is secretUnder, ignoring letter case when fold.
+func secretUnderFold(p, dir string, fold bool) bool {
+	if fold {
+		p, dir = strings.ToLower(p), strings.ToLower(dir)
+	}
+	return secretUnder(p, dir)
+}
+
+// secretBannedDirs are the folders no key is written into: reminal's own
+// (as reminal finds it) and ~/.ssh.
+func secretBannedDirs() []string {
+	var out []string
+	if d, err := reminalDir(); err == nil {
+		out = append(out, d)
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		out = append(out, filepath.Join(home, ".ssh"))
+	}
+	return out
+}
+
+// secretInBanned reports whether folder p, or any folder above it, IS one
+// of the banned folders: compared by identity (os.SameFile), so no
+// spelling, link or letter case reaches one.
+func secretInBanned(p string) bool {
+	var banned []os.FileInfo
+	for _, d := range secretBannedDirs() {
+		if fi, err := os.Stat(d); err == nil {
+			banned = append(banned, fi)
+		}
+	}
+	for cur := p; ; {
+		if fi, err := os.Stat(cur); err == nil {
+			for _, b := range banned {
+				if os.SameFile(fi, b) {
+					return true
+				}
+			}
+		}
+		up := filepath.Dir(cur)
+		if up == cur {
+			return false
+		}
+		cur = up
+	}
+}
+
 // secretFileDest checks a file destination at ask time.
 func secretFileDest(path string, overwrite bool, cwd string) (*secretWhere, error) {
 	if path == "" || !secretTextOK(path) || len(path) > 4096 {
@@ -175,11 +245,20 @@ func secretFileDest(path string, overwrite bool, cwd string) (*secretWhere, erro
 	if h, err := filepath.EvalSymlinks(home); err == nil {
 		homeReal = h
 	}
-	for _, p := range []string{abs, real} {
-		if secretUnder(p, filepath.Join(home, ".reminal")) || secretUnder(p, filepath.Join(homeReal, ".reminal")) ||
-			secretUnder(p, filepath.Join(home, ".ssh")) || secretUnder(p, filepath.Join(homeReal, ".ssh")) {
-			return nil, errors.New("a key may not be written inside ~/.reminal or ~/.ssh")
+	banned := secretInBanned(parentReal)
+	for _, d := range secretBannedDirs() {
+		dReal := d
+		if r, err := filepath.EvalSymlinks(d); err == nil {
+			dReal = r
 		}
+		for _, p := range []string{abs, real} {
+			if secretUnderFold(p, d, secretFoldCase) || secretUnderFold(p, dReal, secretFoldCase) {
+				banned = true
+			}
+		}
+	}
+	if banned {
+		return nil, errors.New("a key may not be written inside ~/.reminal or ~/.ssh")
 	}
 	if secretShellStartFiles[strings.ToLower(base)] {
 		return nil, errors.New("a key may not be written to a shell start file")
@@ -246,19 +325,46 @@ func secretSyncedFolder(p, home string) string {
 	return ""
 }
 
-// secretGitNotIgnored: the file is in a git work tree and git would not
-// ignore it. No shell; two seconds at most; no git, no warning.
+// secretInGitTree reports whether dir is inside a git work tree: a .git
+// (folder or file) in it or a folder above it. Found without running git.
+func secretInGitTree(dir string) bool {
+	for cur := dir; ; {
+		if _, err := os.Lstat(filepath.Join(cur, ".git")); err == nil {
+			return true
+		}
+		up := filepath.Dir(cur)
+		if up == cur {
+			return false
+		}
+		cur = up
+	}
+}
+
+// secretGitNotIgnored: the file is in a git work tree and git does not say
+// it is ignored. git is asked so that the project's own configuration runs
+// nothing: no fsmonitor, no hooks, no transport, no system config, none of
+// the caller's GIT_* variables, the index not read, two seconds at most. Any
+// failure counts as not ignored (the person is warned).
 func secretGitNotIgnored(dir, base string) bool {
+	if !secretInGitTree(dir) {
+		return false
+	}
 	git, err := exec.LookPath("git")
 	if err != nil {
-		return false
+		return true
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, git, "-C", dir, "check-ignore", "-q", "--", base)
-	err = cmd.Run()
-	var ee *exec.ExitError
-	return errors.As(err, &ee) && ee.ExitCode() == 1
+	cmd := exec.CommandContext(ctx, git,
+		"-c", "core.fsmonitor=false", "-c", "core.hooksPath="+os.DevNull, "-c", "protocol.allow=never",
+		"-C", dir, "check-ignore", "-q", "--no-index", "--", base)
+	for _, e := range os.Environ() {
+		if !strings.HasPrefix(strings.ToUpper(e), "GIT_") {
+			cmd.Env = append(cmd.Env, e)
+		}
+	}
+	cmd.Env = append(cmd.Env, "GIT_CONFIG_NOSYSTEM=1")
+	return cmd.Run() != nil // exit 0: ignored
 }
 
 // secretCommandDest checks a command destination at ask time.
@@ -309,8 +415,18 @@ func secretCommandDest(argv []string, cwd string) (*secretWhere, error) {
 	if err != nil {
 		return nil, errors.New("that program was not found")
 	}
-	if !secretPackageRunners[name] && secretProgramRefused(secretProgName(real)) {
+	// What it really is, always: a runner's name (npx) does not exempt a
+	// link to a shell. (A bunx that is a link to bun is refused with bun.)
+	realName := secretProgName(real)
+	if secretProgramRefused(realName) {
 		return nil, errors.New("that program is not allowed as the command: what it does is not shown by its arguments")
+	}
+	if len(argv) > 1 {
+		for _, n := range []string{name, realName} {
+			if secretRefusedSubcommands[n][strings.ToLower(argv[1])] {
+				return nil, errors.New("that program is not allowed as the command: it would run a package or script named in its arguments")
+			}
+		}
 	}
 	id, ok := statID(prog)
 	if !ok {

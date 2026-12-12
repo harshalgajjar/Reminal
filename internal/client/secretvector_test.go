@@ -57,12 +57,20 @@ func TestSecretMatchesTheViewerVector(t *testing.T) {
 	if err := json.Unmarshal(raw, &v); err != nil {
 		t.Fatal(err)
 	}
-	canon, _ := canonicalJSON(func() protocol.SecretAsk { a := v.Ask; a.MachineSig = ""; return a }())
+	// The ask as the viewer has it: every key that came, as it came (a field
+	// this side added later is in its own asks, not in this one).
+	var whole struct {
+		Ask map[string]any `json:"ask"`
+	}
+	_ = json.Unmarshal(raw, &whole)
+	delete(whole.Ask, "machine_sig")
+	canon, _ := canonicalJSON(whole.Ask)
 	if v.Canonical != "" && string(canon) != v.Canonical {
 		t.Errorf("canonical JSON differs:\n go %s\n js %s", canon, v.Canonical)
 	}
-	h, err := secretAskHash(v.Ask)
-	if err != nil || hex.EncodeToString(h) != v.AskHash {
+	sum := sha256.Sum256(canon)
+	h := sum[:]
+	if hex.EncodeToString(h) != v.AskHash {
 		t.Fatalf("askHash %x, want %s", h, v.AskHash)
 	}
 	if hex.EncodeToString(secretAskSigMsg(v.SessionID, h)) != v.SigMsg {

@@ -22,6 +22,7 @@ import (
 type fileID struct {
 	dev, ino uint64
 	mtime    int64
+	ctime    int64 // moves on any change to the file, its mode included
 	size     int64
 }
 
@@ -30,7 +31,7 @@ func statID(p string) (fileID, bool) {
 	if unix.Stat(p, &st) != nil {
 		return fileID{}, false
 	}
-	return fileID{dev: uint64(st.Dev), ino: uint64(st.Ino), mtime: st.Mtim.Nano(), size: st.Size}, true
+	return fileID{dev: uint64(st.Dev), ino: uint64(st.Ino), mtime: st.Mtim.Nano(), ctime: st.Ctim.Nano(), size: st.Size}, true
 }
 
 // secretParentOK: the folder is this user's and no one else can write in it.

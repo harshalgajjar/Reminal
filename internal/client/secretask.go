@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -89,7 +90,7 @@ type SecretResult struct {
 type secretAsk struct {
 	ask     protocol.SecretAsk
 	hash    []byte
-	priv    *ecdh.PrivateKey
+	privRaw []byte // the one-time private key's bytes, zeroed when the ask ends
 	where   *secretWhere
 	expires time.Time
 	claimed bool
@@ -309,10 +310,19 @@ func (a *Agent) newSecretAsk(req SecretReq) (*secretAsk, error) {
 	if err != nil {
 		return nil, err
 	}
-	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
-	if err != nil {
+	// The one-time key is kept as its raw bytes only, so it can be zeroed:
+	// the ecdh key made from them to open the answer lives for that alone.
+	privRaw := make([]byte, 32)
+	if _, err := rand.Read(privRaw); err != nil {
 		return nil, err
 	}
+	priv, err := ecdh.X25519().NewPrivateKey(privRaw)
+	if err != nil {
+		wipe(privRaw)
+		return nil, err
+	}
+	pubRaw := priv.PublicKey().Bytes()
+	priv = nil
 	a.metaMu.Lock()
 	name := a.name
 	a.metaMu.Unlock()
@@ -333,10 +343,13 @@ func (a *Agent) newSecretAsk(req SecretReq) (*secretAsk, error) {
 		warnings = []string{}
 	}
 	ask := protocol.SecretAsk{
-		ID: id, Pub: base64.StdEncoding.EncodeToString(priv.PublicKey().Bytes()),
+		ID: id, Pub: base64.StdEncoding.EncodeToString(pubRaw),
 		Expires: now.Add(exp).Unix(),
 		Session: secretCleanText(name), Machine: secretCleanText(host), Harness: secretCleanText(strings.TrimPrefix(harness, "-")),
 		Name: req.Name, Why: req.Why, Dest: where.dest, Warnings: warnings, Confirm: where.confirm, MaxLen: secretMaxValue,
+		// On Linux a program of the same user can read the command's stdin
+		// while it runs (/proc/<pid>/fd/0): the person is told.
+		LinuxStdinNote: where.dest.Kind == "command" && runtime.GOOS == "linux",
 	}
 	hash, err := secretAskHash(ask)
 	if err != nil {
@@ -347,7 +360,7 @@ func (a *Agent) newSecretAsk(req SecretReq) (*secretAsk, error) {
 		return nil, errors.New("the machine key could not be read")
 	}
 	ask.MachineSig = base64.StdEncoding.EncodeToString(ed25519.Sign(mk, secretAskSigMsg(a.sessionID, hash)))
-	s := &secretAsk{ask: ask, hash: hash, priv: priv, where: where, expires: time.Unix(ask.Expires, 0), seen: map[string]bool{}, done: make(chan struct{})}
+	s := &secretAsk{ask: ask, hash: hash, privRaw: privRaw, where: where, expires: time.Unix(ask.Expires, 0), seen: map[string]bool{}, done: make(chan struct{})}
 
 	a.secrets.mu.Lock()
 	if a.secrets.open != nil {
@@ -380,11 +393,19 @@ func (a *Agent) expireSecret(s *secretAsk) {
 func (a *Agent) finishSecret(s *secretAsk, res SecretResult, done protocol.SecretDone, device string) {
 	defer a.secrets.finishing.Done()
 	a.secrets.mu.Lock()
-	s.priv = nil // the one-time key: nothing can open an answer to it now
+	wipe(s.privRaw) // the one-time key: nothing can open an answer to it now
+	s.privRaw = nil
 	if s.timer != nil {
 		s.timer.Stop()
 	}
 	a.secrets.mu.Unlock()
+	// Signed by the machine, as the ask is: a relay or a guest (who holds
+	// the session key) cannot make a done up.
+	if mk, err := loadOrCreateMachineKey(); err == nil {
+		if msg, err := secretDoneSigMsg(a.sessionID, done); err == nil {
+			done.MachineSig = base64.StdEncoding.EncodeToString(ed25519.Sign(mk, msg))
+		}
+	}
 	a.sendSecretMsg(protocol.TypeSecretDone, done)
 	a.secretAudit(s, done.Outcome, device)
 	a.secrets.mu.Lock()
@@ -541,7 +562,7 @@ func (a *Agent) handleSecretAnswer(msg protocol.Message) {
 	}
 	a.secrets.mu.Lock()
 	s := a.secrets.open
-	if s == nil || s.ask.ID != in.ID || s.claimed || s.priv == nil || !time.Now().Before(s.expires) {
+	if s == nil || s.ask.ID != in.ID || s.claimed || s.privRaw == nil || !time.Now().Before(s.expires) {
 		a.secrets.mu.Unlock()
 		return
 	}
@@ -563,14 +584,18 @@ func (a *Agent) handleSecretAnswer(msg protocol.Message) {
 		return
 	}
 	a.secrets.mu.Lock()
-	if a.secrets.open != s || s.claimed || s.priv == nil {
+	if a.secrets.open != s || s.claimed || s.privRaw == nil {
 		a.secrets.mu.Unlock()
 		return
 	}
 	a.secrets.claimLocked(s)
-	priv := s.priv
-	s.priv = nil // one answer: nothing after this one can be opened
+	// One answer: the key is taken out of the ask and zeroed as soon as
+	// the answer is opened, so nothing after this one can be opened.
+	privRaw := s.privRaw
+	s.privRaw = nil
 	a.secrets.mu.Unlock()
+	priv, perr := ecdh.X25519().NewPrivateKey(privRaw)
+	wipe(privRaw)
 	device := deviceLabel(in.Proof.DevicePub)
 	id := s.ask.ID
 	if in.Decline {
@@ -578,8 +603,12 @@ func (a *Agent) handleSecretAnswer(msg protocol.Message) {
 			protocol.SecretDone{ID: id, Outcome: protocol.SecretOutcomeDeclined}, device)
 		return
 	}
-	value, err := openSecret(priv, s.hash, epk, ct)
-	if err != nil {
+	var value, outKey []byte
+	if perr == nil {
+		value, outKey, err = openSecretOut(priv, s.hash, epk, ct)
+	}
+	priv = nil
+	if perr != nil || err != nil {
 		a.finishSecret(s, SecretResult{Status: protocol.SecretOutcomeFailed, Handle: id, Message: "The answer could not be opened. You can ask again."},
 			protocol.SecretDone{ID: id, Outcome: protocol.SecretOutcomeFailed}, device)
 		return
@@ -588,6 +617,11 @@ func (a *Agent) handleSecretAnswer(msg protocol.Message) {
 	res, done := a.deliverSecret(s, value)
 	secretLeakControl(a, value)
 	wipe(value)
+	// What the command printed and why it failed go back to the device that
+	// answered only: every viewer, PIN guests too, reads a secret_done.
+	done.OutputCt, done.OutputNonce, _ = sealForDevice(outKey, s.hash, res.Output)
+	done.ReasonCt, done.ReasonNonce, _ = sealForDevice(outKey, s.hash, res.Reason)
+	wipe(outKey)
 	a.finishSecret(s, res, done, device)
 }
 
@@ -618,7 +652,7 @@ func (a *Agent) deliverSecret(s *secretAsk, value []byte) (SecretResult, protoco
 		if err := secretWriteFile(s.where, value); err != nil {
 			why := secretReason(err, value)
 			return SecretResult{Status: protocol.SecretOutcomeFailed, Handle: id, Failed: protocol.SecretFailedFile, Reason: why, Message: "Not stored. You can ask again."},
-				protocol.SecretDone{ID: id, Outcome: protocol.SecretOutcomeFailed, Failed: protocol.SecretFailedFile, Reason: why}
+				protocol.SecretDone{ID: id, Outcome: protocol.SecretOutcomeFailed, Failed: protocol.SecretFailedFile}
 		}
 		p := s.where.dest.Resolved
 		return SecretResult{Status: protocol.SecretOutcomeStored, Handle: id, Length: n, Path: p, Message: "Stored. Do not read the file back or print it."},
@@ -633,7 +667,7 @@ func (a *Agent) deliverSecret(s *secretAsk, value []byte) (SecretResult, protoco
 			msg = "The command ran past 60 seconds and was stopped. The key was not kept. You can ask again."
 		}
 		return SecretResult{Status: protocol.SecretOutcomeFailed, Handle: id, Failed: failed, Reason: why, Message: msg},
-			protocol.SecretDone{ID: id, Outcome: protocol.SecretOutcomeFailed, Failed: failed, Reason: why}
+			protocol.SecretDone{ID: id, Outcome: protocol.SecretOutcomeFailed, Failed: failed}
 	}
 	c := code
 	res := SecretResult{Status: protocol.SecretOutcomeRan, Handle: id, Length: n, Exit: &c}
@@ -647,7 +681,6 @@ func (a *Agent) deliverSecret(s *secretAsk, value []byte) (SecretResult, protoco
 		done.Withheld = true
 	} else {
 		res.Output = clipUTF8(out, secretAgentOutCap)
-		done.Output = res.Output
 	}
 	wipe(out)
 	return res, done

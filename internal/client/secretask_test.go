@@ -435,7 +435,7 @@ func TestSecretTypesStayOffTheMachineChannel(t *testing.T) {
 func TestSecretCryptoAndCanonicalJSON(t *testing.T) {
 	ask := protocol.SecretAsk{ID: "sk_x", Name: "N", Why: "w <&>", Dest: protocol.SecretDest{Kind: "file", Argv: []string{}}, Warnings: []string{}}
 	b, _ := canonicalJSON(ask)
-	want := `{"confirm":false,"dest":{"argv":[],"cwd":"","kind":"file","overwrite":false,"path":"","resolved":""},"expires":0,"harness":"","id":"sk_x","machine":"","max_len":0,"name":"N","pub":"","session":"","warnings":[],"why":"w <&>"}`
+	want := `{"confirm":false,"dest":{"argv":[],"cwd":"","kind":"file","overwrite":false,"path":"","resolved":""},"expires":0,"harness":"","id":"sk_x","linux_stdin_note":false,"machine":"","max_len":0,"name":"N","pub":"","session":"","warnings":[],"why":"w <&>"}`
 	if string(b) != want {
 		t.Fatalf("canonical:\n%s\nwant\n%s", b, want)
 	}

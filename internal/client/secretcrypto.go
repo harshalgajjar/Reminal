@@ -11,6 +11,7 @@ import (
 	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -76,6 +77,22 @@ func secretAskSigMsg(sessionID string, askHash []byte) []byte {
 	return append(m, askHash...)
 }
 
+const secretDoneSigTag = "reminal-secret-done-v1"
+
+// secretDoneSigMsg is what the machine key signs for a secret_done:
+// the tag, the session id, and SHA-256 of the done's canonical JSON
+// without machine_sig.
+func secretDoneSigMsg(sessionID string, done protocol.SecretDone) ([]byte, error) {
+	done.MachineSig = ""
+	b, err := canonicalJSON(done)
+	if err != nil {
+		return nil, err
+	}
+	h := sha256.Sum256(b)
+	m := append([]byte(secretDoneSigTag), sessionID...)
+	return append(m, h[:]...), nil
+}
+
 // The owner-proof actions, bound to one ask (and, for a value, to its exact
 // ciphertext).
 func secretSeenAction(id string, askHash []byte) string {
@@ -137,11 +154,17 @@ func secretUnpad(p []byte) ([]byte, error) {
 // sealSecret encrypts value to an ask's public key, as a viewer does. Used
 // by the test answerer; the web viewer does the same in JS.
 func sealSecret(askPub, askHash, value []byte) (epk, ct []byte, err error) {
-	peer, err := ecdh.X25519().NewPublicKey(askPub)
+	eph, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, nil, err
 	}
-	eph, err := ecdh.X25519().GenerateKey(rand.Reader)
+	return sealSecretFrom(eph, askPub, askHash, value)
+}
+
+// sealSecretFrom is sealSecret with the viewer's one-time key given (it
+// keeps it to read what only it is sent back: output_ct).
+func sealSecretFrom(eph *ecdh.PrivateKey, askPub, askHash, value []byte) (epk, ct []byte, err error) {
+	peer, err := ecdh.X25519().NewPublicKey(askPub)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -177,19 +200,68 @@ func sealSecret(askPub, askHash, value []byte) (epk, ct []byte, err error) {
 // openSecret decrypts an answer with the ask's private key. The caller
 // wipes the returned value when done.
 func openSecret(priv *ecdh.PrivateKey, askHash, epk, ct []byte) ([]byte, error) {
+	v, outKey, err := openSecretOut(priv, askHash, epk, ct)
+	wipe(outKey)
+	return v, err
+}
+
+// secretOutInfo names the key what is sent back to the answering device
+// (output_ct, reason_ct) is encrypted with.
+const secretOutInfo = "reminal-secret-out-v1"
+
+// openSecretOut is openSecret that also gives the key for what goes back
+// to the device that answered: HKDF over the same ECDH, its own info.
+func openSecretOut(priv *ecdh.PrivateKey, askHash, epk, ct []byte) (value, outKey []byte, err error) {
 	peer, err := ecdh.X25519().NewPublicKey(epk)
 	if err != nil {
-		return nil, errors.New("bad answer key")
+		return nil, nil, errors.New("bad answer key")
 	}
 	shared, err := priv.ECDH(peer)
 	if err != nil {
-		return nil, errors.New("bad answer key")
+		return nil, nil, errors.New("bad answer key")
 	}
 	key, err := secretKey(shared, askHash)
+	if err != nil {
+		wipe(shared)
+		return nil, nil, err
+	}
+	outKey, err = hkdf.Key(sha256.New, shared, askHash, secretOutInfo, 32)
 	wipe(shared)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	value, err = openSecretWith(key, askHash, ct)
+	if err != nil {
+		wipe(outKey)
+		return nil, nil, err
+	}
+	return value, outKey, nil
+}
+
+// sealForDevice encrypts text to the answering device: ciphertext and tag,
+// and the nonce, both base64 ("" and "" for no text).
+func sealForDevice(outKey, askHash []byte, text string) (ct64, nonce64 string, err error) {
+	if text == "" {
+		return "", "", nil
+	}
+	blk, err := aes.NewCipher(outKey)
+	if err != nil {
+		return "", "", err
+	}
+	gcm, err := cipher.NewGCM(blk)
+	if err != nil {
+		return "", "", err
+	}
+	nonce := make([]byte, secretNonceBytes)
+	if _, err := rand.Read(nonce); err != nil {
+		return "", "", err
+	}
+	ct := gcm.Seal(nil, nonce, []byte(text), askHash)
+	return base64.StdEncoding.EncodeToString(ct), base64.StdEncoding.EncodeToString(nonce), nil
+}
+
+// openSecretWith opens an answer's ct with its key (wiped here).
+func openSecretWith(key, askHash, ct []byte) ([]byte, error) {
 	blk, err := aes.NewCipher(key)
 	wipe(key)
 	if err != nil {

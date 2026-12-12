@@ -13,19 +13,22 @@ package protocol
 // machine key's signature over "reminal-secret-ask-v1" || session id ||
 // askHash.
 type SecretAsk struct {
-	ID         string     `json:"id"`
-	Pub        string     `json:"pub"`     // base64 X25519 public key, one-time
-	Expires    int64      `json:"expires"` // unix seconds
-	Session    string     `json:"session"`
-	Machine    string     `json:"machine"`
-	Harness    string     `json:"harness"`
-	Name       string     `json:"name"`
-	Why        string     `json:"why"`
-	Dest       SecretDest `json:"dest"`
-	Warnings   []string   `json:"warnings"`
-	Confirm    bool       `json:"confirm"` // the person must tick "I understand"
-	MaxLen     int        `json:"max_len"`
-	MachineSig string     `json:"machine_sig,omitempty"`
+	ID       string     `json:"id"`
+	Pub      string     `json:"pub"`     // base64 X25519 public key, one-time
+	Expires  int64      `json:"expires"` // unix seconds
+	Session  string     `json:"session"`
+	Machine  string     `json:"machine"`
+	Harness  string     `json:"harness"`
+	Name     string     `json:"name"`
+	Why      string     `json:"why"`
+	Dest     SecretDest `json:"dest"`
+	Warnings []string   `json:"warnings"`
+	Confirm  bool       `json:"confirm"` // the person must tick "I understand"
+	MaxLen   int        `json:"max_len"`
+	// LinuxStdinNote: the command runs on Linux, where a program of the same
+	// user can read its stdin while it runs (/proc/<pid>/fd/0).
+	LinuxStdinNote bool   `json:"linux_stdin_note"`
+	MachineSig     string `json:"machine_sig,omitempty"`
 }
 
 // SecretDest is where the value goes: a file or one command's stdin.
@@ -71,15 +74,22 @@ type SecretDone struct {
 	Exit     *int   `json:"exit,omitempty"`
 	Withheld bool   `json:"withheld,omitempty"`
 	Path     string `json:"path,omitempty"`
-	// Output is a command's output (at most 4 KiB), only when it did not
-	// show the key.
-	Output string `json:"output,omitempty"`
 	// Failed says which failure a "failed" outcome with no exit was:
 	// SecretFailedFile, SecretFailedStart or SecretFailedTimeout.
 	Failed string `json:"failed,omitempty"`
-	// Reason is the system's short error text (at most 200 characters),
-	// never anything made from the value.
-	Reason string `json:"reason,omitempty"`
+	// OutputCt and ReasonCt are a command's output (at most 4 KiB, only
+	// when it did not show the key) and the system's short error text (at
+	// most 200 characters), encrypted to the device that answered (base64
+	// AES-256-GCM ciphertext and tag, with their 12-byte nonces): only that
+	// device can read them. Never sent in the clear: every viewer of a
+	// session, PIN guests too, reads a secret_done.
+	OutputCt    string `json:"output_ct,omitempty"`
+	OutputNonce string `json:"output_nonce,omitempty"`
+	ReasonCt    string `json:"reason_ct,omitempty"`
+	ReasonNonce string `json:"reason_nonce,omitempty"`
+	// MachineSig is the machine key's signature over the done (see
+	// WIRE.md): a relay or guest cannot make one up.
+	MachineSig string `json:"machine_sig,omitempty"`
 }
 
 // Which failure a "failed" ask with no exit was.

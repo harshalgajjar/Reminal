@@ -34,6 +34,7 @@ type secretRig struct {
 	dev     ed25519.PrivateKey
 	machine ed25519.PublicKey
 	v       *secretViewer
+	lastEph *ecdh.PrivateKey
 }
 
 type secretViewer struct {
@@ -45,7 +46,9 @@ type secretViewer struct {
 	mu    sync.Mutex
 	asks  chan protocol.SecretAsk
 	dones chan protocol.SecretDone
-	raw   chan []byte // every sealed frame this viewer wrote, for replays
+	// doneRaw is each secret_done as it came (decrypted from the session key).
+	doneRaw chan []byte
+	raw     chan []byte // every sealed frame this viewer wrote, for replays
 }
 
 func newSecretRig(t *testing.T) *secretRig {
@@ -96,10 +99,10 @@ func newSecretRig(t *testing.T) *secretRig {
 	// isolateHome) is removed: nothing of the session writes there after.
 	t.Cleanup(func() {
 		conn.Close()
-		<-readerDone           // no message is acted on after this
-		a.secrets.work.Wait()  // the answer handlers it started
-		a.endSecrets()         // the open ask ended, every finish written
-		stop()                 // the control socket's accept loop returned, its name gone
+		<-readerDone          // no message is acted on after this
+		a.secrets.work.Wait() // the answer handlers it started
+		a.endSecrets()        // the open ask ended, every finish written
+		stop()                // the control socket's accept loop returned, its name gone
 	})
 	r := &secretRig{t: t, a: a, dev: dev, machine: machine}
 	r.v = r.connectViewer(dev)
@@ -128,7 +131,7 @@ func (r *secretRig) connectViewer(priv ed25519.PrivateKey) *secretViewer {
 		FramesSig: base64.StdEncoding.EncodeToString(crypto.SignOwner(priv, crypto.OwnerClientTranscriptFor(sid, vEph, pub, true))),
 		Frames:    1,
 	})
-	v := &secretViewer{t: t, conn: conn, sid: sid, asks: make(chan protocol.SecretAsk, 16), dones: make(chan protocol.SecretDone, 16), raw: make(chan []byte, 64)}
+	v := &secretViewer{t: t, conn: conn, sid: sid, asks: make(chan protocol.SecretAsk, 16), dones: make(chan protocol.SecretDone, 16), doneRaw: make(chan []byte, 16), raw: make(chan []byte, 64)}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		_ = conn.SetReadDeadline(deadline)
@@ -204,6 +207,10 @@ func (v *secretViewer) read() {
 				case v.dones <- d:
 				default:
 				}
+				select {
+				case v.doneRaw <- pt:
+				default:
+				}
 			}
 		}
 	}
@@ -266,7 +273,9 @@ func (r *secretRig) proof(priv ed25519.PrivateKey, action string) protocol.Secre
 func (r *secretRig) answer(v *secretViewer, ask protocol.SecretAsk, value []byte) protocol.SecretAnswer {
 	h := r.checkAsk(ask)
 	pub, _ := base64.StdEncoding.DecodeString(ask.Pub)
-	epk, ct, err := sealSecret(pub, h, value)
+	eph, _ := ecdhGen()
+	r.lastEph = eph // what this device reads its output_ct with
+	epk, ct, err := sealSecretFrom(eph, pub, h, value)
 	if err != nil {
 		r.t.Fatal(err)
 	}
