@@ -1187,6 +1187,45 @@
     .cl-here::before, .cl-here::after { content: ""; height: 1px; background: #30363d; flex: 1; }
     .cl-foot { position: sticky; bottom: 0; background: #161b22; border-top: 1px solid #21262d; padding: 11px 16px; }
     .cl-empty { padding: 26px 16px; text-align: center; color: #8b949e; font-size: 12.5px; line-height: 1.6; }
+    /* ---- An agent asks for a key ---------------------------------------
+       Above everything the page shows (the tour too): while it is open it
+       has the keyboard, and nothing else may take a key typed into it. */
+    #kaback { z-index: 9010; }
+    .ka-sheet { z-index: 9011; width: min(480px, calc(100vw - 24px)); display: none; flex-direction: column; overflow: hidden; }
+    .ka-sheet.open { display: flex; }
+    .ka-body { padding: 4px 16px 12px; overflow: auto; flex: 1 1 auto; min-height: 0; }
+    .ka-rows { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; padding: 12px 0 4px; font-size: 12.5px; line-height: 1.5; }
+    .ka-label { color: #8b949e; }
+    .ka-value { color: #e6edf3; overflow-wrap: anywhere; min-width: 0; }
+    .ka-where { margin-top: 12px; padding: 10px 12px; border: 1px solid #30363d; border-radius: 8px; background: #0d1117; font-size: 12.5px; line-height: 1.5; color: #c9d1d9; }
+    .ka-where-title { color: #8b949e; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; margin-bottom: 4px; }
+    .ka-dest { display: block; margin: 4px 0; padding: 6px 8px; background: #161b22; border-radius: 6px; color: #e6edf3; font-family: ui-monospace, Menlo, monospace; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: auto; }
+    .ka-warns { margin: 12px 0 0; display: flex; flex-direction: column; gap: 6px; }
+    .ka-warn { font-size: 12.5px; line-height: 1.45; padding: 7px 10px; border-radius: 6px; }
+    .ka-warn.red { color: #ffa198; background: rgba(248,81,73,.12); border: 1px solid rgba(248,81,73,.4); }
+    .ka-warn.amber { color: #e3b341; background: rgba(187,128,9,.12); border: 1px solid rgba(187,128,9,.4); }
+    .ka-field { display: flex; gap: 8px; margin-top: 12px; }
+    .ka-field input { flex: 1 1 auto; min-width: 0; min-height: 40px; padding: 8px 10px; border-radius: 6px; border: 1px solid #30363d; background: #0d1117; color: #e6edf3;
+                      font-family: ui-monospace, Menlo, monospace; font-size: 16px; }
+    .ka-field input:focus { outline: none; border-color: #58a6ff; }
+    .ka-field button, .ka-foot button { min-height: 40px; padding: 0 14px; border-radius: 6px; border: 1px solid #30363d; background: #21262d; color: #e6edf3; font: inherit; font-size: 13px; cursor: pointer; }
+    .ka-help { margin: 8px 0 0; font-size: 12px; line-height: 1.5; color: #8b949e; }
+    .ka-tick { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 12.5px; color: #ffa198; cursor: pointer; }
+    .ka-tick input { width: 18px; height: 18px; margin: 0; }
+    .ka-foot { flex: none; display: flex; align-items: center; gap: 8px; padding: 11px 16px; border-top: 1px solid #21262d; background: #161b22; }
+    .ka-foot .ka-send { background: #238636; border-color: #2ea043; color: #fff; font-weight: 600; }
+    .ka-foot .ka-send:disabled { opacity: .45; cursor: default; }
+    .ka-ends { margin-left: auto; font-size: 12px; color: #8b949e; white-space: nowrap; }
+    .ka-outcome { padding: 18px 16px; font-size: 13px; line-height: 1.55; color: #e6edf3; }
+    .ka-outcome .ka-sub { margin-top: 8px; color: #8b949e; font-size: 12px; }
+    .ka-outcome .ka-dest { max-height: 220px; }
+    /* A phone: the whole screen, Send and Decline at the bottom, over the
+       keyboard (its height follows the visual viewport: --ka-vh). */
+    @media (max-width: 600px) {
+      .ka-sheet { left: 0; top: 0; transform: none; width: 100vw; height: var(--ka-vh, 100dvh); max-height: none; border-radius: 0; border: 0; }
+    }
+    #key-ask-note { flex: 0 0 auto; padding: 6px 12px; font-size: 12px; line-height: 1.4; color: #8b949e; background: #0d1117; border-bottom: 1px solid #21262d; }
+    body.key-ask-open #keybar { display: none !important; }
     /* ---- Alerts ------------------------------------------------------
        Same palette and rhythm as the rest of the viewer: #161b22 surfaces,
        #21262d hairlines, 16px sheet gutters, 44px touch rows, 28px icon tiles. */
@@ -2390,6 +2429,7 @@
   </header>
   <script data-build="header"></script>
   <div id="machine-notice" role="status"></div>
+  <div id="key-ask-note" role="status" hidden></div>
   <div id="terminal-wrap">
     <div id="terminal"></div>
     <div id="overlay"><span id="overlay-text">Connecting…</span></div>
@@ -2511,6 +2551,8 @@
   <div class="cl-sheet" id="clsheet" role="dialog" aria-modal="true" aria-label="What's new" hidden></div>
   <div class="cl-back" id="alback" hidden></div>
   <div class="cl-sheet al-sheet" id="alsheet" role="dialog" aria-modal="true" aria-label="Alerts" hidden></div>
+  <div class="cl-back" id="kaback" hidden></div>
+  <div class="cl-sheet ka-sheet" id="kasheet" role="dialog" aria-modal="true" aria-label="An agent asks for a key" hidden></div>
 
   <script src="/vendor/xterm-5.5.0.min.js" integrity="sha384-J4qzUjBl1FxyLsl/kQPQIOeINsmp17OHYXDOMpMxlKX53ZfYsL+aWHpgArvOuof9"></script>
   <script src="/vendor/xterm-addon-search-0.15.0.min.js" integrity="sha384-rZV6rh0SoMasxn3Q4xrTEgBKArJ47qXr2bxeT0S4mf6sqQCkvv99FnFKawCQUqUR"></script>

@@ -2015,6 +2015,500 @@
       return true;
     }
 
+    // ── an agent asks for a key (secret_ask) ──────────────────────────
+    // An agent in the session asks the person for a key, a token or a
+    // password, and never sees it. The session's process sends the ask
+    // (secret_ask), signed with the machine's key; an owner device shows it
+    // in a sheet, and what the person types there goes to that process
+    // encrypted to a one-time key only it holds (secret_answer), with this
+    // device's owner proof over the exact ciphertext. Every viewer of a
+    // session shares one session key, so neither "it came on the session"
+    // nor "it opened" proves who sent it: the machine's signature says the
+    // ask is the machine's, the device proof says the answer is an owner's.
+    //
+    // The field is outside the terminal's input path: no handler that types
+    // into the session listens to it (they all look for xterm's textarea),
+    // the tour does not open over it, voice is hushed and the key bar hidden
+    // while it is open, it is never in a <form>, and it is emptied on Send.
+    //
+    // Every word the person reads is here, in one place.
+    const KEY_ASK_WORDS = {
+      title: 'An agent asks for a key',
+      askedBy: 'Asked by',
+      askedByValue: (harness, session, machine) => harness + ' in "' + session + '" on ' + machine,
+      why: 'Why',
+      whyValue: (why) => 'In its words: "' + why + '"',
+      keyName: 'Key name',
+      whereGoes: 'Where it goes',
+      fileLead: 'Saved to a new file that only your account can open:',
+      fileNote: 'The agent runs as you, so it can open this file too.',
+      cmdLead: 'Given to this one command, and only to it:',
+      cmdNote: (machine) => 'It runs once on ' + machine + ', as you. The key goes in as its input, never on the command line.',
+      placeholder: 'Paste or type the key',
+      show: 'Show',
+      hide: 'Hide',
+      help: (machine) => 'The agent never sees what you type here. It goes straight to ' + machine + ', locked so only that machine can open it.',
+      send: 'Send key',
+      decline: 'Decline',
+      endsIn: (n) => 'Ends in ' + n + ' min',
+      tick: 'I understand, send it anyway',
+      sameComputer: 'You\'re on the computer the agent runs on. Type the key rather than paste it: anything copied here can be read by other programs, the agent too.',
+      stored: (path) => 'Sent. Saved to ' + path + '.',
+      ran: 'Sent. The command finished.',
+      failed: (exit) => 'Sent, but the command failed (exit ' + exit + '). The key wasn\'t kept, and the agent can ask again.',
+      printed: 'What it printed, with the key hidden:',
+      withheld: 'The command printed the key, so its output wasn\'t passed on.',
+      declined: 'Declined. The agent has been told.',
+      expired: 'This ask ran out of time. The agent can ask again.',
+      elsewhere: 'Answered on another of your devices.',
+      ended: 'This ask closed because the session ended.',
+      guest: 'The agent asked this machine\'s owner for a key.',
+      guestOwner: 'To answer, open this session from Machines.',
+    };
+    // The machine's warning lines (secret_ask.warnings) as the person reads
+    // them: each known line in the sheet's words, red (a copy of the key may
+    // end up elsewhere: the person ticks before Send) or amber (worth a
+    // look). A line not known here is shown as the machine wrote it.
+    const KEY_ASK_WARNINGS = [
+      { re: /^This folder syncs to (iCloud|Dropbox|OneDrive|Google Drive)\b/, tone: 'red',
+        text: (m) => 'This folder syncs to ' + (m[1] === 'iCloud' ? 'iCloud Drive' : m[1]) + ', so the key will be copied there too.' },
+      { re: /^This file is in a git project and is not ignored\b/, tone: 'red',
+        text: () => 'This file is in a git project and isn\'t ignored, so it could be committed.' },
+      { re: /^This replaces a file that is already there\b/, tone: 'amber',
+        text: () => 'This replaces a file that\'s already there.' },
+      { re: /^This command sends data over the internet to (.+)\.$/, tone: 'amber',
+        text: (m) => 'This command sends data over the internet, to ' + m[1] + '.' },
+      { re: /^This program is in the project folder\b/, tone: 'amber',
+        text: () => 'This program is inside the project folder, so the agent could have changed it.' },
+      { re: /^This program downloads and runs a package: (.+)\.$/, tone: 'amber',
+        text: (m) => 'This runs a package it downloads first: ' + m[1] + '.' },
+    ];
+    // The program in front (secret_ask.harness, its command name) by the
+    // name a person knows it by: as `reminal integrate` names them.
+    const KEY_ASK_HARNESS = {
+      claude: 'Claude Code', codex: 'Codex CLI', agy: 'Antigravity CLI', opencode: 'OpenCode',
+      kilo: 'Kilo Code CLI', 'cursor-agent': 'Cursor CLI', copilot: 'Copilot CLI', gemini: 'Gemini CLI',
+      qwen: 'Qwen Code', amp: 'Amp', pi: 'pi',
+    };
+    const KEY_ASK_BUCKETS = [1024, 4096, 16384];
+
+    // connMachineKey: the machine key (base64) this connection verified in
+    // its own owner handshake, the one that installed its session key; ''
+    // on a connection keyed by the PIN. Reset with each socket.
+    let connMachineKey = '';
+    // keyAsk: the ask on screen here, or null. { ask, hash, sid, sent,
+    // seenSent, timer, outcome }. keyAskNote: the id the one-line note is
+    // shown for.
+    let keyAsk = null, keyAskNote = '';
+
+    function keyAskSheetOpen() {
+      const s = document.getElementById('kasheet');
+      return !!(s && !s.hidden);
+    }
+    // What holds the first-visit tour off: it takes the keyboard (a window
+    // capture keydown), so it never opens over a menu, the share box, a
+    // moment, voice in use, or a sheet asking for a key.
+    function tourHeldOff() {
+      const share = document.getElementById('share-modal');
+      return !!(document.querySelector('details[open]') ||
+        (share && getComputedStyle(share).display !== 'none') ||
+        (window.reminalMoments && reminalMoments.isOpen()) ||
+        // Nor over voice in use: its mic and panel stay reachable.
+        (window.reminalVoice && reminalVoice.busy()) ||
+        keyAskSheetOpen());
+    }
+
+    function hexOf(bytes) {
+      let s = '';
+      for (const b of bytes) s += b.toString(16).padStart(2, '0');
+      return s;
+    }
+    // The ask as the machine hashed it: JSON with keys sorted at every
+    // depth, no whitespace, every key that came (machine_sig left out).
+    function keyAskCanon(v) {
+      if (Array.isArray(v)) return '[' + v.map(keyAskCanon).join(',') + ']';
+      if (v && typeof v === 'object') return '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + keyAskCanon(v[k])).join(',') + '}';
+      return JSON.stringify(v);
+    }
+    async function keyAskHash(ask) {
+      const o = Object.assign({}, ask);
+      delete o.machine_sig;
+      return new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(keyAskCanon(o))));
+    }
+    // An ask fit to show: every field there and of its kind, not past its
+    // end by this device's clock.
+    function keyAskWellFormed(ask, nowSec) {
+      if (!ask || typeof ask !== 'object') return false;
+      const str = (v) => typeof v === 'string';
+      if (!str(ask.id) || !/^sk_[a-z2-7]{1,64}$/.test(ask.id)) return false;
+      if (!str(ask.pub) || !str(ask.machine_sig) || !str(ask.session) || !str(ask.machine) || !str(ask.harness)) return false;
+      if (!str(ask.name) || !ask.name || !str(ask.why) || !ask.why) return false;
+      if (!Number.isInteger(ask.expires) || ask.expires <= nowSec) return false;
+      if (!Number.isInteger(ask.max_len) || ask.max_len < 1) return false;
+      if (!Array.isArray(ask.warnings) || !ask.warnings.every(str)) return false;
+      const d = ask.dest;
+      if (!d || typeof d !== 'object' || !str(d.resolved)) return false;
+      if (d.kind === 'file') return str(d.path) && !!d.path;
+      if (d.kind === 'command') return Array.isArray(d.argv) && d.argv.length > 0 && d.argv.every(str) && str(d.cwd);
+      return false;
+    }
+    // The machine's signature on the ask, under the machine key this
+    // connection verified as an owner: its askHash, or null.
+    async function keyAskVerify(ask, sid, machineB64) {
+      if (!machineB64) return null;
+      const hash = await keyAskHash(ask);
+      const msg = concatBytes(utf8('reminal-secret-ask-v1'), utf8(sid), hash);
+      let ok = false;
+      try { ok = await ed25519Verify(base64ToU8(machineB64), base64ToU8(ask.machine_sig), msg); } catch (_) { ok = false; }
+      return ok ? hash : null;
+    }
+    // What is typed, padded to a size bucket so the relay learns only that:
+    // u32be(n) || value || zeros, 4 + (1, 4 or 16 KiB) bytes.
+    function keyAskPad(value) {
+      const n = value.length;
+      const b = KEY_ASK_BUCKETS.find((x) => n <= x);
+      if (!n || !b) throw new Error('key length');
+      const out = new Uint8Array(4 + b);
+      new DataView(out.buffer).setUint32(0, n, false);
+      out.set(value, 4);
+      return out;
+    }
+    // The value encrypted to the ask's one-time key: X25519 with a fresh
+    // key of this device's, HKDF-SHA256 (salt askHash), AES-256-GCM (AAD
+    // askHash). eph and nonce are given only by a test.
+    async function keyAskSeal(ask, hash, value, eph, nonce) {
+      eph = eph || await newEphemeralX25519();
+      nonce = nonce || crypto.getRandomValues(new Uint8Array(12));
+      const shared = await eph.deriveShared(base64ToU8(ask.pub));
+      const ikm = await crypto.subtle.importKey('raw', shared, 'HKDF', false, ['deriveKey']);
+      shared.fill(0);
+      const key = await crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: hash, info: utf8('reminal-secret-v1') },
+        ikm, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
+      const padded = keyAskPad(value);
+      const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce, additionalData: hash }, key, padded));
+      padded.fill(0);
+      const ct = concatBytes(nonce, sealed);
+      return { epk: new Uint8Array(eph.pub), ct };
+    }
+    async function keyAskAnswerAction(id, hash, epk, ct) {
+      const bound = new Uint8Array(await crypto.subtle.digest('SHA-256', concatBytes(epk, ct)));
+      return 'secret-answer:' + id + ':' + hexOf(hash) + ':' + hexOf(bound);
+    }
+    // A value Send can take: 1 byte up to the ask's most (and the largest
+    // padding bucket), counted as the UTF-8 the machine gets.
+    function keyAskFits(text, maxLen) {
+      if (!text) return false;
+      const n = utf8(text).length;
+      return n <= Math.min(maxLen, KEY_ASK_BUCKETS[KEY_ASK_BUCKETS.length - 1]);
+    }
+    const keyAskDeclineAction = (id, hash) => 'secret-decline:' + id + ':' + hexOf(hash);
+    const keyAskSeenAction = (id, hash) => 'secret-seen:' + id + ':' + hexOf(hash);
+    function keyAskWarnLines(ask) {
+      return ask.warnings.map((w) => {
+        for (const k of KEY_ASK_WARNINGS) { const m = w.match(k.re); if (m) return { tone: k.tone, text: k.text(m) }; }
+        return { tone: 'amber', text: w };
+      }).sort((a, b) => (a.tone === b.tone ? 0 : a.tone === 'red' ? -1 : 1));
+    }
+    // This page runs on the computer the session does: it was opened from
+    // that computer's own relay (`reminal` serving on loopback).
+    function keyAskSameComputer() {
+      return /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+    }
+    // An argv as a shell would need it typed, to be read, never run.
+    function shellQuote(argv) {
+      return argv.map((a) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(a) ? a : '\'' + a.replace(/'/g, '\'\\\'\'') + '\'')).join(' ');
+    }
+
+    // A secret_ask on this session: the sheet on an owner device connected
+    // as one, the one-line note on any other, nothing for an ask that is
+    // malformed, past its end, or not signed by the machine.
+    async function onSecretAsk(ask) {
+      const sid = sessionId, sock = ws;
+      if (!keyAskWellFormed(ask, Math.floor(Date.now() / 1000))) { dbg('key ask: malformed or ended, not shown'); return; }
+      if (keyAsk && keyAsk.ask.id === ask.id && keyAsk.sid === sid) return; // sent again on a join: the same ask
+      if (!connMachineKey) {
+        // A PIN guest, or an owner here by the PIN: the ask is the owner's
+        // to answer, from a device connected as one.
+        const owner = !!(await loadDeviceKeyPair()) && await isOwnedMachine(sid);
+        if (ws !== sock || sessionId !== sid) return;
+        keyAskShowNote(ask, owner);
+        return;
+      }
+      const hash = await keyAskVerify(ask, sid, connMachineKey);
+      if (ws !== sock || sessionId !== sid) return;
+      if (!hash) { dbg('key ask: machine signature does not verify, not shown'); return; }
+      if (keyAsk && keyAsk.sid === sid && !keyAsk.outcome) return; // one at a time; the machine allows one
+      keyAskOpen(ask, hash, sid);
+    }
+    function onSecretDone(done) {
+      if (!done || typeof done.id !== 'string') return;
+      if (keyAskNote === done.id) keyAskHideNote();
+      const ka = keyAsk;
+      if (!ka || ka.ask.id !== done.id || ka.sid !== sessionId || ka.outcome) return;
+      const W = KEY_ASK_WORDS, exit = Number.isInteger(done.exit) ? done.exit : null;
+      const lines = [];
+      let sub = '', out = '';
+      const mine = ka.sent;
+      switch (done.outcome) {
+        case 'stored': lines.push(mine ? W.stored(String(done.path || ka.ask.dest.resolved)) : W.elsewhere); break;
+        case 'ran':
+          if (!mine) { lines.push(W.elsewhere); break; }
+          lines.push(W.ran);
+          if (done.withheld) lines.push(W.withheld);
+          break;
+        case 'failed':
+          if (!mine) { lines.push(W.elsewhere); break; }
+          if (exit !== null) lines.push(W.failed(exit));
+          if (done.withheld) lines.push(W.withheld);
+          else if (exit !== null && typeof done.output === 'string' && done.output) { sub = W.printed; out = done.output.slice(0, 4096); }
+          break;
+        case 'declined': lines.push(mine ? W.declined : W.elsewhere); break;
+        case 'expired': lines.push(W.expired); break;
+        case 'ended': lines.push(W.ended); break;
+        default: break; // cancelled by the agent: the sheet just goes
+      }
+      keyAskOutcome(lines, sub, out);
+    }
+
+    function keyAskShowNote(ask, owner) {
+      const el = document.getElementById('key-ask-note');
+      if (!el) return;
+      el.textContent = KEY_ASK_WORDS.guest + (owner ? ' ' + KEY_ASK_WORDS.guestOwner : '');
+      el.hidden = false;
+      keyAskNote = ask.id;
+      clearTimeout(el._end);
+      el._end = setTimeout(() => { if (keyAskNote === ask.id) keyAskHideNote(); }, Math.max(0, ask.expires * 1000 - Date.now()));
+    }
+    function keyAskHideNote() {
+      const el = document.getElementById('key-ask-note');
+      keyAskNote = '';
+      if (!el) return;
+      clearTimeout(el._end);
+      el.hidden = true;
+      el.textContent = '';
+    }
+
+    function keyAskEl(tag, cls, text) {
+      const e = document.createElement(tag);
+      if (cls) e.className = cls;
+      if (text !== undefined) e.textContent = text;
+      return e;
+    }
+    function keyAskOpen(ask, hash, sid) {
+      const back = document.getElementById('kaback'), sheet = document.getElementById('kasheet');
+      if (!back || !sheet) return;
+      keyAskClear();
+      const W = KEY_ASK_WORDS, d = ask.dest;
+      const ka = keyAsk = { ask, hash, sid, sent: false, busy: false, seenSent: false, timer: 0, outcome: false };
+      sheet.replaceChildren();
+      const head = keyAskEl('div', 'cl-head');
+      head.append(keyAskEl('div', 'cl-title', W.title));
+      const body = keyAskEl('div', 'ka-body');
+      const rows = keyAskEl('div', 'ka-rows');
+      const harness = KEY_ASK_HARNESS[ask.harness] || ask.harness;
+      const row = (k, v) => rows.append(keyAskEl('div', 'ka-label', k), keyAskEl('div', 'ka-value', v));
+      row(W.askedBy, harness ? W.askedByValue(harness, ask.session, ask.machine) : '"' + ask.session + '" on ' + ask.machine);
+      row(W.why, W.whyValue(ask.why));
+      row(W.keyName, ask.name);
+      body.append(rows);
+      const where = keyAskEl('div', 'ka-where');
+      where.append(keyAskEl('div', 'ka-where-title', W.whereGoes));
+      if (d.kind === 'file') {
+        where.append(keyAskEl('div', '', W.fileLead), keyAskEl('code', 'ka-dest', d.path));
+        if (d.resolved && d.resolved !== d.path) where.append(keyAskEl('code', 'ka-dest', d.resolved));
+        where.append(keyAskEl('div', '', W.fileNote));
+      } else {
+        const cmd = shellQuote([d.resolved || d.argv[0]].concat(d.argv.slice(1)));
+        where.append(keyAskEl('div', '', W.cmdLead), keyAskEl('code', 'ka-dest', cmd), keyAskEl('div', '', W.cmdNote(ask.machine)));
+      }
+      body.append(where);
+      const warns = keyAskWarnLines(ask);
+      if (keyAskSameComputer()) warns.push({ tone: 'amber', text: W.sameComputer });
+      if (warns.length) {
+        const box = keyAskEl('div', 'ka-warns');
+        for (const w of warns) box.append(keyAskEl('div', 'ka-warn ' + w.tone, w.text));
+        body.append(box);
+      }
+      const red = ask.confirm || warns.some((w) => w.tone === 'red');
+      // The field: never in a form, never filled by the browser or a
+      // password manager, masked until Show.
+      const fieldRow = keyAskEl('div', 'ka-field');
+      const field = keyAskEl('input');
+      field.id = 'ka-value';
+      field.type = 'password';
+      field.placeholder = W.placeholder;
+      field.setAttribute('aria-label', W.placeholder);
+      field.autocomplete = 'off';
+      field.setAttribute('autocapitalize', 'off');
+      field.setAttribute('autocorrect', 'off');
+      field.spellcheck = false;
+      field.setAttribute('data-1p-ignore', '');
+      field.setAttribute('data-lpignore', 'true');
+      field.setAttribute('data-bwignore', '');
+      field.setAttribute('data-form-type', 'other');
+      field.maxLength = ask.max_len;
+      const show = keyAskEl('button', 'ka-show', W.show);
+      show.type = 'button';
+      show.addEventListener('click', () => {
+        const masked = field.type === 'password';
+        field.type = masked ? 'text' : 'password';
+        show.textContent = masked ? W.hide : W.show;
+        field.focus();
+      });
+      fieldRow.append(field, show);
+      body.append(fieldRow, keyAskEl('p', 'ka-help', W.help(ask.machine)));
+      let tick = null;
+      if (red) {
+        const label = keyAskEl('label', 'ka-tick');
+        tick = keyAskEl('input');
+        tick.type = 'checkbox';
+        label.append(tick, document.createTextNode(W.tick));
+        body.append(label);
+      }
+      const foot = keyAskEl('div', 'ka-foot');
+      const send = keyAskEl('button', 'ka-send', W.send);
+      send.type = 'button';
+      const decline = keyAskEl('button', 'ka-decline', W.decline);
+      decline.type = 'button';
+      const ends = keyAskEl('span', 'ka-ends');
+      foot.append(send, decline, ends);
+      const canSend = () => { send.disabled = ka.busy || !keyAskFits(field.value, ask.max_len) || (!!tick && !tick.checked); };
+      field.addEventListener('input', canSend);
+      if (tick) tick.addEventListener('change', canSend);
+      field.addEventListener('keydown', (e) => {
+        // Enter sends (when Send would); nothing else here is the page's.
+        if (e.key === 'Enter') { e.preventDefault(); if (!send.disabled) keyAskSend(); }
+      });
+      send.addEventListener('click', () => keyAskSend());
+      decline.addEventListener('click', () => keyAskDecline());
+      canSend();
+      sheet.append(head, body, foot);
+      ka.field = field; ka.show = show; ka.send = send; ka.decline = decline; ka.tick = tick; ka.ends = ends; ka.canSend = canSend;
+      const tickEnds = () => {
+        if (keyAsk !== ka || ka.outcome) return;
+        if (sessionId !== ka.sid) { keyAskClose(); return; }
+        const left = ka.ask.expires * 1000 - Date.now();
+        if (left <= 0) { keyAskOutcome([W.expired], '', ''); return; }
+        ends.textContent = W.endsIn(Math.max(1, Math.ceil(left / 60000)));
+      };
+      tickEnds();
+      ka.timer = setInterval(tickEnds, 1000);
+      // On screen: everything that could take a key typed here stands down.
+      if (window.reminalTour && reminalTour.putAway) try { reminalTour.putAway(); } catch (_) {}
+      if (window.reminalVoice && reminalVoice.hush) try { reminalVoice.hush(true); } catch (_) {}
+      document.body.classList.add('key-ask-open');
+      try { if (typeof term !== 'undefined' && term) term.blur(); } catch (_) {}
+      back.hidden = false; sheet.hidden = false;
+      back.classList.add('open'); sheet.classList.add('open');
+      keyAskFit();
+      try { TermSize.schedule(); } catch (_) {}
+      field.focus();
+      keyAskSeen(ka);
+    }
+    // A phone's sheet is as tall as what is visible over its keyboard, so
+    // Send and Decline stay above it.
+    function keyAskFit() {
+      const sheet = document.getElementById('kasheet');
+      if (!sheet || sheet.hidden) return;
+      const vv = window.visualViewport;
+      if (vv) sheet.style.setProperty('--ka-vh', Math.round(vv.height) + 'px');
+    }
+    if (window.visualViewport) visualViewport.addEventListener('resize', keyAskFit);
+    // An owner device has the sheet on screen: the agent's wait can say so.
+    async function keyAskSeen(ka) {
+      if (ka.seenSent) return;
+      ka.seenSent = true;
+      const proof = await signOwnerAction(keyAskSeenAction(ka.ask.id, ka.hash), ka.sid);
+      if (!proof || keyAsk !== ka || sessionId !== ka.sid || !sealState) return;
+      sendWin('secret_seen', { id: ka.ask.id, proof });
+    }
+    async function keyAskSend() {
+      const ka = keyAsk;
+      if (!ka || ka.busy || ka.outcome || !ka.field) return;
+      if (ka.tick && !ka.tick.checked) return;
+      if (!keyAskFits(ka.field.value, ka.ask.max_len)) return;
+      // Taken out of the field at once, and the field emptied: what was
+      // typed lives only as these bytes until they are sealed, then zeroed.
+      const value = utf8(ka.field.value);
+      ka.field.value = '';
+      ka.field.type = 'password';
+      if (ka.show) ka.show.textContent = KEY_ASK_WORDS.show;
+      ka.busy = true;
+      ka.canSend();
+      ka.decline.disabled = true;
+      try {
+        // Sent only sealed (its own stream), and only on the session it is for.
+        if (!sealState || sessionId !== ka.sid) throw new Error('not sealed');
+        const { epk, ct } = await keyAskSeal(ka.ask, ka.hash, value);
+        value.fill(0);
+        const proof = await signOwnerAction(await keyAskAnswerAction(ka.ask.id, ka.hash, epk, ct), ka.sid);
+        if (!proof) throw new Error('no device key');
+        if (keyAsk !== ka || sessionId !== ka.sid || !sealState) throw new Error('moved on');
+        ka.sent = true;
+        await sendWin('secret_answer', { id: ka.ask.id, epk: u8ToBase64(epk), ct: u8ToBase64(ct), proof });
+      } catch (e) {
+        value.fill(0);
+        dbg('key ask: not sent (' + (e && e.message ? e.message : 'error') + ')');
+        ka.busy = false;
+        if (ka.decline) ka.decline.disabled = false;
+        if (ka.canSend) ka.canSend();
+      }
+    }
+    async function keyAskDecline() {
+      const ka = keyAsk;
+      if (!ka || ka.busy || ka.outcome) return;
+      if (ka.field) { ka.field.value = ''; ka.field.type = 'password'; }
+      ka.busy = true;
+      ka.canSend();
+      ka.decline.disabled = true;
+      const proof = await signOwnerAction(keyAskDeclineAction(ka.ask.id, ka.hash), ka.sid);
+      if (proof && keyAsk === ka && sessionId === ka.sid && sealState) {
+        ka.sent = true;
+        await sendWin('secret_answer', { id: ka.ask.id, decline: true, proof });
+        return;
+      }
+      ka.busy = false;
+      ka.decline.disabled = false;
+      ka.canSend();
+    }
+    // The sheet holds the outcome a moment, then closes.
+    function keyAskOutcome(lines, sub, out) {
+      const ka = keyAsk, sheet = document.getElementById('kasheet');
+      if (!ka || !sheet) return;
+      ka.outcome = true;
+      clearInterval(ka.timer);
+      if (ka.field) ka.field.value = '';
+      if (!lines.length) { keyAskClose(); return; }
+      const box = keyAskEl('div', 'ka-outcome');
+      for (const l of lines) box.append(keyAskEl('div', '', l));
+      if (sub) box.append(keyAskEl('div', 'ka-sub', sub), keyAskEl('code', 'ka-dest', out));
+      sheet.replaceChildren(keyAskEl('div', 'cl-head'), box);
+      sheet.firstChild.append(keyAskEl('div', 'cl-title', KEY_ASK_WORDS.title));
+      ka.timer = setTimeout(() => { if (keyAsk === ka) keyAskClose(); }, out ? 8000 : 3000);
+    }
+    function keyAskClear() {
+      const ka = keyAsk;
+      if (!ka) return;
+      clearInterval(ka.timer); clearTimeout(ka.timer);
+      if (ka.field) { ka.field.value = ''; ka.field.type = 'password'; }
+      keyAsk = null;
+    }
+    function keyAskClose() {
+      keyAskClear();
+      const back = document.getElementById('kaback'), sheet = document.getElementById('kasheet');
+      if (back) { back.classList.remove('open'); back.hidden = true; }
+      if (sheet) { sheet.classList.remove('open'); sheet.hidden = true; sheet.replaceChildren(); }
+      document.body.classList.remove('key-ask-open');
+      if (window.reminalVoice && reminalVoice.hush) try { reminalVoice.hush(false); } catch (_) {}
+      try { TermSize.schedule(); } catch (_) {}
+    }
+    // The session's connection changed: its ask (and its note) went with it;
+    // the machine sends an open ask again after the next handshake.
+    function keyAskReset() {
+      if (keyAsk) keyAskClose();
+      keyAskHideNote();
+    }
+
     function onChangelog(payload) {
       clearTimeout(changelogTimer);
       changelogPending = false;
@@ -4047,6 +4541,7 @@
       // In by PIN: not an owner here, even of a machine this device once owned
       // (ownership can be revoked on the host). Owner-only controls go.
       keyByPin = true;
+      connMachineKey = ''; // a key by the PIN: this connection is not an owner's
       if (iOwnThisMachine) { iOwnThisMachine = false; if (typeof renderHost === 'function') renderHost(); }
       pakeTimeouts = 0;
       pakeBusyTries = 0;
@@ -4452,6 +4947,7 @@
       if (cryptoKey) { ownerAttempts.delete(msg.ex_id); await noteOwnedHere(machineB64); return false; }
       sealState = st;
       cryptoKey = key;
+      connMachineKey = machineB64; // verified above, by this connection's own owner answer
       termOnHandshake(st); // stage 2: acks asked for, and this stream linked to the count before it
       dbg('✓ owner handshake complete — PIN-free' + (sealState ? ', sealed frames' : ''));
       // As the PIN path: a "Machine is busy — retrying…" on the way is over.
@@ -8492,7 +8988,7 @@
     function parkCurrent() {
       if (!ws || ws.readyState !== WebSocket.OPEN || !cryptoKey || !agentLive || !sessionId || !ownsTerminal) return false;
       const sock = ws;
-      const e = { sid: sessionId, ws: sock, cryptoKey, sealState, iOwn: iOwnThisMachine, parked: false, lastPingAt: Date.now() };
+      const e = { sid: sessionId, ws: sock, cryptoKey, sealState, iOwn: iOwnThisMachine, machKey: connMachineKey, byPin: keyByPin, parked: false, lastPingAt: Date.now() };
       if (!sock.sendRaw) return false;
       sock.sendRaw(JSON.stringify({ type: 'park' }));
       const old = warmSockets.get(e.sid);
@@ -8553,6 +9049,8 @@
       earlyResume = null;
       keyExID = 'warm';
       iOwnThisMachine = e.iOwn;
+      keyAskReset(); // the ask shown was the last session's
+      connMachineKey = e.byPin ? '' : (e.machKey || '');
       teardownWebRTC();
       rtcRetryAt = 0;
       setStatus('Connecting…', 'warn connecting');
@@ -8734,6 +9232,12 @@
       // owner connect, but prime it from the pin store so a machine we already own
       // hides the enroll offer immediately instead of flashing it.
       keyByPin = false;
+      // Only this connection's own owner answer says which machine it is
+      // talking to (a key ask is checked against it); its ask, shown or
+      // noted, went with the last connection and comes again after this
+      // one's handshake.
+      connMachineKey = '';
+      keyAskReset();
       // What a check on the last connection found is not this one's; a
       // warning about this same session is held for this connection to
       // settle (holdOwnWarning), so its band and dot do not go and come back.
@@ -9120,6 +9624,10 @@
               // may be the same process back on the relay (a laptop waking), so
               // nothing is taken as undelivered yet: the next offer's tag says
               // (termProcWaitStart).
+              // A key ask goes with the key: the machine is said again by the
+              // next handshake, and an ask still open is sent again after it.
+              connMachineKey = '';
+              keyAskReset();
               const waitTag = msg.type === 'agent_online' && termProcWaitStart();
               liveLost(sealState, !waitTag);
               cryptoKey = null;
@@ -9213,6 +9721,18 @@
             const payload = JSON.parse(new TextDecoder().decode(bytes));
             if (window.reminalVoice) reminalVoice.speech(payload.text || '', payload.notice || '');
           } catch (_) {}
+          break;
+        }
+        case 'secret_ask':
+        case 'secret_done': {
+          // An agent asking for a key, and how that ended. Only as sealed
+          // frames: a connection without them shows nothing of either.
+          if (!cryptoKey || !sealState) break;
+          let payload = null;
+          try { payload = JSON.parse(new TextDecoder().decode(await decrypt(cryptoKey, msg.data))); } catch (_) { break; }
+          if (ws !== msgSock) break;
+          if (msg.type === 'secret_ask') await onSecretAsk(payload);
+          else onSecretDone(payload);
           break;
         }
         case 'window_notes': {
@@ -16345,6 +16865,8 @@
 
       function onKey(e) {
         if (!active) return;
+        // A sheet asking for a key has the keyboard: the tour takes no key.
+        if (keyAskSheetOpen()) return;
         // A key for the terminal (it has the keyboard): the terminal's, Enter
         // and the arrows and Escape too — never taken for the tour.
         if (termKeeps && isTermKeys(e.target)) return;
@@ -16368,6 +16890,9 @@
 
       function start() {
         if (active) return;
+        // Never over a sheet asking for a key (Take the tour, or a start
+        // timed from a poll that found nothing open half a second ago).
+        if (keyAskSheetOpen()) return;
         closeMenus();
         // Drop steps whose controls are not on this screen (a hidden key bar,
         // a desktop without a Tour button) before the counter is computed.
@@ -16395,10 +16920,12 @@
         go(0, 1);
       }
 
+      // completed: true, false (skipped), or null: put away for something
+      // that needs the screen (a key ask), not seen, so it shows again.
       function finish(completed) {
         if (!active) return;
         active = false;
-        try { localStorage.setItem(DONE_KEY, completed ? 'done' : 'skipped'); } catch (_) {}
+        if (completed !== null) try { localStorage.setItem(DONE_KEY, completed ? 'done' : 'skipped'); } catch (_) {}
         setMock(null);
         scrollKeybar(false);
         clearInterval(tick);
@@ -16410,7 +16937,8 @@
         ringEl.classList.add('intro', 'empty');
         cardEl.style.opacity = '0';
         setTimeout(() => els.forEach((el) => el.remove()), 380);
-        try { if (connected() && !touchUI()) term.focus(); } catch (_) {}
+        // Put away for a sheet: the keyboard is the sheet's, not the terminal's.
+        if (completed !== null) try { if (connected() && !touchUI()) term.focus(); } catch (_) {}
       }
 
       function confetti() {
@@ -16444,7 +16972,7 @@
         })(t0);
       }
 
-      window.reminalTour = { start };
+      window.reminalTour = { start, putAway: () => finish(null) };
 
       // First visit: show it once. A join link waits for the session to come
       // up (or give up) so the tour can show the connected UI; a bare visit
@@ -16468,11 +16996,7 @@
       document.addEventListener('keydown', (e) => { if (isTermKeys(e.target) || isField(e.target)) lastTermKeyAt = Date.now(); }, true);
       (function poll() {
         const el = document.activeElement;
-        const busy = document.querySelector('details[open]') ||
-          ($('share-modal') && getComputedStyle($('share-modal')).display !== 'none') ||
-          (window.reminalMoments && reminalMoments.isOpen()) ||
-          // Nor over voice in use: its mic and panel stay reachable.
-          (window.reminalVoice && reminalVoice.busy()) ||
+        const busy = tourHeldOff() ||
           Date.now() - lastTermKeyAt < TOUR_TYPING_PAUSE_MS ||
           (!connected() && isField(el) && !isTermKeys(el) && el.value !== '');
         const ready = !waitForSession || connected() || Date.now() - t0 > 6000;
