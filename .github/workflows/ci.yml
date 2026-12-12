@@ -245,3 +245,19 @@ jobs:
           cache: true
       - name: A key asked for lands only where the person said, on Windows
         run: go test -count=1 -v -run "TestSecret|TestRequestSecret" ./internal/client ./cmd/reminal
+
+  # A session's control channel on macOS: its short socket path (104 bytes
+  # at most there), the runtime folder's checks, and sessions found in the
+  # old place and the new.
+  macos-control-channel:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: true
+      - name: A session's control channel starts and is found, on macOS
+        run: go test -count=1 -v -run "Control|Socket|Sock|Rekey|SessionUser|Sweep|Notes|TestSecret|LongHome|OldPlace|RuntimeFolder|Private|Doctor|Repin|Restart" ./internal/client
+      - name: What reaches a session from the command line and MCP, on macOS
+        run: go test -count=1 -v -run "MCP|Notes|Speak|RequestSecret|Send|Rename|Stop|Kill" ./cmd/reminal ./internal/session
