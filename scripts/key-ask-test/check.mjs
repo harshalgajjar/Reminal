@@ -243,6 +243,16 @@ const tourShown = (page) => page.evaluate(() => !!document.querySelector('.tour-
   check(grey === 'The agent took this ask back. Nothing was sent.', `cancelled: the grey line ("${grey}")`);
   await page.waitForFunction(() => document.getElementById('kasheet').hidden, null, { timeout: 6000 });
   check(true, 'and the sheet closes');
+
+  // A failure with no exit: a red line held in the sheet, the reason grey under it.
+  const { ask: fail } = makeAsk('sk_hhhhhhhhhhhhhhhhhhhhhhhhhh');
+  await page.evaluate((a) => onSecretAsk(a), fail);
+  await page.waitForSelector('#kasheet.open');
+  await page.evaluate((id) => { keyAsk.sent = true; onSecretDone({ id, outcome: 'failed', failed: 'timeout', reason: 'signal: killed' }); }, fail.id);
+  const f = await page.evaluate(() => ({ red: (document.querySelector('.ka-outcome .ka-red') || {}).textContent || '', note: (document.querySelector('.ka-outcome .ka-sub') || {}).textContent || '' }));
+  check(f.red === 'The command took longer than 60 seconds and was stopped. Nothing was kept, and the agent can ask again.' && f.note === 'signal: killed', `failed, no exit: the red line and the reason (${JSON.stringify(f)})`);
+  await page.waitForTimeout(3500);
+  check(await page.evaluate(() => !document.getElementById('kasheet').hidden), 'held, not closed in silence');
   await ctx.close();
 }
 

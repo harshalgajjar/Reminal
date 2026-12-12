@@ -2057,6 +2057,9 @@
       stored: (path) => 'Sent. Saved to ' + path + '.',
       ran: 'Sent. The command finished.',
       failed: (exit) => 'Sent, but the command failed (exit ' + exit + '). The key wasn\'t kept, and the agent can ask again.',
+      failedFile: (path) => 'Couldn\'t save the key to ' + path + '. Nothing was kept, and the agent can ask again.',
+      failedStart: 'The command couldn\'t start. Nothing was kept, and the agent can ask again.',
+      failedTimeout: 'The command took longer than 60 seconds and was stopped. Nothing was kept, and the agent can ask again.',
       printed: 'What it printed, with the key hidden:',
       withheld: 'The command printed the key, so its output wasn\'t passed on.',
       declined: 'Declined. The agent has been told.',
@@ -2276,14 +2279,25 @@
           break;
         case 'failed':
           if (!mine) { lines.push(W.elsewhere); break; }
-          if (exit !== null) lines.push(W.failed(exit));
+          if (exit === null) {
+            // Never closed in silence: which failure (done.failed), red, held
+            // like any outcome, with the system's reason grey under it. One
+            // this page cannot name is said by where the key was to go.
+            const kind = ['file', 'start', 'timeout'].includes(done.failed) ? done.failed : (ka.ask.dest.kind === 'file' ? 'file' : 'start');
+            const line = kind === 'file' ? W.failedFile(String(done.path || ka.ask.dest.resolved || ka.ask.dest.path || ''))
+              : kind === 'timeout' ? W.failedTimeout : W.failedStart;
+            const reason = typeof done.reason === 'string' ? done.reason.slice(0, 400) : '';
+            keyAskOutcome([line], '', '', 'red', reason);
+            return;
+          }
+          lines.push(W.failed(exit));
           if (done.withheld) lines.push(W.withheld);
           else if (exit !== null && typeof done.output === 'string' && done.output) { sub = W.printed; out = done.output.slice(0, 4096); }
           break;
         case 'declined': lines.push(mine ? W.declined : W.elsewhere); break;
         case 'expired': lines.push(W.expired); break;
         case 'ended': lines.push(W.ended); break;
-        case 'cancelled': keyAskOutcome([W.cancelled], '', '', true); return; // grey, then it closes
+        case 'cancelled': keyAskOutcome([W.cancelled], '', '', 'grey'); return; // grey, then it closes
         default: break;
       }
       keyAskOutcome(lines, sub, out);
@@ -2501,7 +2515,9 @@
     }
     // The sheet holds the outcome a moment, then closes.
     // grey: a line about the ask, not about a key sent (the agent took it back).
-    function keyAskOutcome(lines, sub, out, grey) {
+    // tone: 'grey' (a line about the ask: the agent took it back) or 'red'
+    // (a failure); note: grey words under the lines (a reason the system gave).
+    function keyAskOutcome(lines, sub, out, tone, note) {
       const ka = keyAsk, sheet = document.getElementById('kasheet');
       if (!ka || !sheet) return;
       ka.outcome = true;
@@ -2509,11 +2525,12 @@
       if (ka.field) ka.field.value = '';
       if (!lines.length) { keyAskClose(); return; }
       const box = keyAskEl('div', 'ka-outcome');
-      for (const l of lines) box.append(keyAskEl('div', grey ? 'ka-grey' : '', l));
+      for (const l of lines) box.append(keyAskEl('div', tone === 'grey' ? 'ka-grey' : tone === 'red' ? 'ka-red' : '', l));
+      if (note) box.append(keyAskEl('div', 'ka-sub', note));
       if (sub) box.append(keyAskEl('div', 'ka-sub', sub), keyAskEl('code', 'ka-dest', out));
       sheet.replaceChildren(keyAskEl('div', 'cl-head'), box);
       sheet.firstChild.append(keyAskEl('div', 'cl-title', KEY_ASK_WORDS.title));
-      ka.timer = setTimeout(() => { if (keyAsk === ka) keyAskClose(); }, out ? 8000 : 3000);
+      ka.timer = setTimeout(() => { if (keyAsk === ka) keyAskClose(); }, out || tone === 'red' ? 8000 : 3000);
     }
     function keyAskClear() {
       const ka = keyAsk;

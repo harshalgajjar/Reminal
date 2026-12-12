@@ -161,7 +161,7 @@ function askPage({ sid = 'ABCD2345', machineKey = '', device = null, owned = fal
     loadDeviceKeyPair: async () => device, isOwnedMachine: async () => owned,
     // As the page's: the ask is the one on screen from now.
     keyAskOpen: (ask, hash, s) => { opened.push({ id: ask.id, hash: Buffer.from(hash).toString('hex'), sid: s }); ctx.keyAsk = { ask, hash, sid: s, outcome: false }; },
-    keyAskOutcome: (lines, sub, out, grey) => outcomes.push(grey ? { lines, sub, out, grey } : { lines, sub, out }),
+    keyAskOutcome: (lines, sub, out, tone, note) => outcomes.push(Object.assign({ lines, sub, out }, tone ? { tone } : {}, note ? { note } : {})),
   };
   ctx.window = ctx;
   let glue = '';
@@ -421,9 +421,24 @@ test('outcome lines: as sent from here, and as answered elsewhere', async () => 
   assert.deepEqual(run({ outcome: 'ran', exit: 0, withheld: false, output: 'Set secret X for o/r' }, true),
     [{ lines: [W.ran], sub: W.printed, out: 'Set secret X for o/r' }]);
   assert.deepEqual(run({ outcome: 'ran', exit: 0, output: 'y'.repeat(5000) }, true)[0].out.length, 4096, 'at most 4 KiB');
-  // Failed with no exit (a file not written, a command that did not start):
-  // no signed line yet, so the sheet only closes.
-  assert.deepEqual(run({ outcome: 'failed' }, true), [{ lines: [], sub: '', out: '' }]);
+  // Empty output: no label.
+  assert.deepEqual(run({ outcome: 'ran', exit: 0, withheld: false, output: '' }, true), [{ lines: [W.ran], sub: '', out: '' }]);
+  // Failed with no exit: which failure (failed: file, start, timeout) in a red
+  // line, held like any outcome; the system's reason, if any, grey under it.
+  assert.deepEqual(run({ outcome: 'failed', failed: 'file', path: '/h/p/.k', reason: 'Permission denied' }, true),
+    [{ lines: ['Couldn\'t save the key to /h/p/.k. Nothing was kept, and the agent can ask again.'], sub: '', out: '', tone: 'red', note: 'Permission denied' }]);
+  assert.deepEqual(run({ outcome: 'failed', failed: 'file' }, true),
+    [{ lines: ['Couldn\'t save the key to /r/f. Nothing was kept, and the agent can ask again.'], sub: '', out: '', tone: 'red' }], 'the ask\'s own path when done has none');
+  assert.deepEqual(run({ outcome: 'failed', failed: 'start', reason: 'no such file' }, true),
+    [{ lines: ['The command couldn\'t start. Nothing was kept, and the agent can ask again.'], sub: '', out: '', tone: 'red', note: 'no such file' }]);
+  assert.deepEqual(run({ outcome: 'failed', failed: 'timeout' }, true),
+    [{ lines: ['The command took longer than 60 seconds and was stopped. Nothing was kept, and the agent can ask again.'], sub: '', out: '', tone: 'red' }]);
+  // Never a silent close: a failure the page cannot name says it by the
+  // ask's destination (a file could not be saved; a command did not run).
+  assert.equal(run({ outcome: 'failed' }, true)[0].lines.length, 1);
+  assert.equal(run({ outcome: 'failed' }, true)[0].tone, 'red');
+  // Answered elsewhere: as before.
+  assert.deepEqual(run({ outcome: 'failed', failed: 'start' }, false), [{ lines: [W.elsewhere], sub: '', out: '' }]);
   assert.deepEqual(run({ outcome: 'failed', exit: 1, withheld: false, output: 'no such repo' }, true),
     [{ lines: ['Sent, but the command failed (exit 1). The key wasn\'t kept, and the agent can ask again.'], sub: W.printed, out: 'no such repo' }]);
   assert.deepEqual(run({ outcome: 'failed', exit: 2, withheld: true, output: 'x' }, true), [{ lines: [W.failed(2), W.withheld], sub: '', out: '' }]);
@@ -432,7 +447,7 @@ test('outcome lines: as sent from here, and as answered elsewhere', async () => 
   assert.deepEqual(run({ outcome: 'expired' }, false), [{ lines: [W.expired], sub: '', out: '' }]);
   assert.deepEqual(run({ outcome: 'ended' }, false), [{ lines: [W.ended], sub: '', out: '' }]);
   // The agent took it back: a grey line, then the sheet closes.
-  assert.deepEqual(run({ outcome: 'cancelled' }, false), [{ lines: ['The agent took this ask back. Nothing was sent.'], sub: '', out: '', grey: true }]);
+  assert.deepEqual(run({ outcome: 'cancelled' }, false), [{ lines: ['The agent took this ask back. Nothing was sent.'], sub: '', out: '', tone: 'grey' }]);
   // Another ask's done: nothing.
   const p = askPage();
   p.ctx.keyAsk = { ask: { id: 'sk_a', dest: {} }, sid: 'ABCD2345', sent: true, outcome: false };
