@@ -20,7 +20,14 @@ import (
 // its hook having said "done".
 func claudeAutoModeScreen(t *testing.T, name string, cols, rows int) *Agent {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("testdata", "claude-automode-2.1.341", fmt.Sprintf("%s-%dx%d.ansi", name, cols, rows)))
+	return claudeRecordedScreen(t, "claude-automode-2.1.341", name, cols, rows)
+}
+
+// claudeRecordedScreen is claudeAutoModeScreen for a recording in
+// testdata/<dir>.
+func claudeRecordedScreen(t *testing.T, dir, name string, cols, rows int) *Agent {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", dir, fmt.Sprintf("%s-%dx%d.ansi", name, cols, rows)))
 	if err != nil {
 		t.Fatal(err)
 	}
