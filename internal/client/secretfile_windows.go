@@ -23,30 +23,134 @@ import (
 type fileID struct {
 	vol, idx uint64
 	mtime    int64
+	ctime    int64 // ChangeTime: moves on any change, its security included
 	size     int64
 }
 
 func statID(p string) (fileID, bool) {
-	h, err := windows.CreateFile(windows.StringToUTF16Ptr(p), 0, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	h, err := windows.CreateFile(windows.StringToUTF16Ptr(p), windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
 	if err != nil {
 		return fileID{}, false
 	}
 	defer windows.CloseHandle(h)
+	return handleID(h)
+}
+
+func handleID(h windows.Handle) (fileID, bool) {
 	var fi windows.ByHandleFileInformation
 	if windows.GetFileInformationByHandle(h, &fi) != nil {
+		return fileID{}, false
+	}
+	var bi fileBasicInfo
+	if windows.GetFileInformationByHandleEx(h, windows.FileBasicInfo, (*byte)(unsafe.Pointer(&bi)), uint32(unsafe.Sizeof(bi))) != nil {
 		return fileID{}, false
 	}
 	return fileID{
 		vol:   uint64(fi.VolumeSerialNumber),
 		idx:   uint64(fi.FileIndexHigh)<<32 | uint64(fi.FileIndexLow),
 		mtime: fi.LastWriteTime.Nanoseconds(),
+		ctime: bi.ChangeTime,
 		size:  int64(fi.FileSizeHigh)<<32 | int64(fi.FileSizeLow),
 	}, true
 }
 
+// FILE_BASIC_INFO, FILE_DISPOSITION_INFO and two access rights, as the
+// Windows headers define them (x/sys/windows does not).
+type fileBasicInfo struct {
+	CreationTime, LastAccessTime, LastWriteTime, ChangeTime int64
+	FileAttributes                                          uint32
+	_                                                       uint32
+}
+
+type fileDispositionInfo struct {
+	DeleteFile uint8
+}
+
+const (
+	fileAddFile     = 0x0002
+	fileDeleteChild = 0x0040
+)
+
+// Write access of any kind, to a file or a folder.
+const secretWriteMask = windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA | windows.FILE_WRITE_EA |
+	fileDeleteChild | windows.FILE_WRITE_ATTRIBUTES | windows.DELETE | windows.WRITE_DAC |
+	windows.WRITE_OWNER | windows.GENERIC_WRITE | windows.GENERIC_ALL
+
+const (
+	sidSystem         = "S-1-5-18"
+	sidAdministrators = "S-1-5-32-544"
+	sidEveryone       = "S-1-1-0"
+	sidAuthUsers      = "S-1-5-11"
+	sidUsers          = "S-1-5-32-545"
+	sidInteractive    = "S-1-5-4"
+)
+
+func currentUserSID() (string, error) {
+	u, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return "", err
+	}
+	return u.User.Sid.String(), nil
+}
+
+// secretACL reads p's owner and the SIDs its DACL lets write it (allow
+// entries that apply to p itself).
+func secretACL(p string) (owner string, writers []string, err error) {
+	sd, err := windows.GetNamedSecurityInfo(p, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return "", nil, err
+	}
+	o, _, err := sd.Owner()
+	if err != nil || o == nil {
+		return "", nil, errors.New("no owner")
+	}
+	owner = o.String()
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		return "", nil, err
+	}
+	if dacl == nil {
+		// No DACL at all: everyone may do anything.
+		return owner, []string{sidEveryone}, nil
+	}
+	for i := uint32(0); i < uint32(dacl.AceCount); i++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if windows.GetAce(dacl, i, &ace) != nil || ace == nil {
+			continue
+		}
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE || ace.Header.AceFlags&windows.INHERIT_ONLY_ACE != 0 {
+			continue
+		}
+		if uint32(ace.Mask)&secretWriteMask == 0 {
+			continue
+		}
+		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+		writers = append(writers, sid.String())
+	}
+	return owner, writers, nil
+}
+
+// secretParentOK: the folder is not a link, is owned by this user, and no
+// one but this user, SYSTEM and Administrators may write in it.
 func secretParentOK(dir string, st os.FileInfo) string {
 	if st.Mode()&os.ModeSymlink != 0 {
 		return "the folder for the file is a link"
+	}
+	me, err := currentUserSID()
+	if err != nil {
+		return "cannot tell who this user is"
+	}
+	owner, writers, err := secretACL(dir)
+	if err != nil {
+		return "the folder's permissions cannot be read"
+	}
+	if owner != me {
+		return "the folder for the file is not yours"
+	}
+	for _, w := range writers {
+		if w != me && w != sidSystem && w != sidAdministrators {
+			return "the folder for the file can be written by others"
+		}
 	}
 	return ""
 }
@@ -59,15 +163,27 @@ func secretReplaceOK(p string) string {
 	return ""
 }
 
+// userCanChange: the program, or its folder, may be written by this user
+// or by a group every user is in. Read from the permissions: nothing is
+// written to find out.
 func userCanChange(p string) bool {
-	f, err := os.OpenFile(filepath.Join(filepath.Dir(p), ".reminal-wtest-"+randHex()), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	me, err := currentUserSID()
 	if err != nil {
-		return false
+		return true
 	}
-	name := f.Name()
-	f.Close()
-	_ = os.Remove(name)
-	return true
+	for _, q := range []string{p, filepath.Dir(p)} {
+		_, writers, err := secretACL(q)
+		if err != nil {
+			return true
+		}
+		for _, w := range writers {
+			switch w {
+			case me, sidEveryone, sidAuthUsers, sidUsers, sidInteractive:
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func randHex() string {
@@ -76,46 +192,101 @@ func randHex() string {
 	return hex.EncodeToString(b[:])
 }
 
-// secretOwnerOnlySA is a security descriptor granting the file to this user
+// secretOwnerOnlySD is a security descriptor granting the file to this user
 // and SYSTEM only, with no inherited entries.
-func secretOwnerOnlySA() (*windows.SecurityAttributes, error) {
-	tok := windows.GetCurrentProcessToken()
-	u, err := tok.GetTokenUser()
+func secretOwnerOnlySD() (*windows.SECURITY_DESCRIPTOR, error) {
+	me, err := currentUserSID()
 	if err != nil {
 		return nil, err
 	}
-	sd, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;" + u.User.Sid.String() + ")(A;;FA;;;SY)")
-	if err != nil {
-		return nil, err
-	}
-	return &windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}, nil
+	return windows.SecurityDescriptorFromString("D:P(A;;FA;;;" + me + ")(A;;FA;;;SY)")
 }
 
-// secretWriteFile creates the file new (CREATE_NEW: never through an
-// existing name or a link) with a DACL of this user and SYSTEM only, in the
-// folder seen at ask time; or a temp beside it moved over the old one.
-func secretWriteFile(w *secretWhere, value []byte) error {
-	if id, ok := statID(w.parentReal); !ok || id.vol != w.parentID.vol || id.idx != w.parentID.idx {
-		return errors.New("the folder changed after the ask, so nothing was written")
-	}
-	if fi, err := os.Lstat(w.parentReal); err != nil || fi.Mode()&os.ModeSymlink != 0 {
-		return errors.New("the folder changed after the ask, so nothing was written")
-	}
-	sa, err := secretOwnerOnlySA()
+// fileRenameInfo is FILE_RENAME_INFO, its name following it.
+type fileRenameInfo struct {
+	Flags          uint32 // ReplaceIfExists in its first byte
+	RootDirectory  windows.Handle
+	FileNameLength uint32
+	FileName       [1]uint16
+}
+
+// secretCreateIn creates name new in the folder dir is a handle to (never
+// a path walked again), with sd, no link followed.
+func secretCreateIn(dir windows.Handle, name string, sd *windows.SECURITY_DESCRIPTOR) (windows.Handle, error) {
+	uname, err := windows.NewNTUnicodeString(name)
 	if err != nil {
-		return errors.New("the file could not be made private")
+		return 0, err
 	}
-	target := filepath.Join(w.parentReal, w.base)
-	name := target
+	oa := windows.OBJECT_ATTRIBUTES{
+		RootDirectory:      dir,
+		ObjectName:         uname,
+		Attributes:         windows.OBJ_CASE_INSENSITIVE,
+		SecurityDescriptor: sd,
+	}
+	oa.Length = uint32(unsafe.Sizeof(oa))
+	var h windows.Handle
+	var iosb windows.IO_STATUS_BLOCK
+	err = windows.NtCreateFile(&h, windows.GENERIC_WRITE|windows.SYNCHRONIZE|windows.DELETE, &oa, &iosb, nil,
+		windows.FILE_ATTRIBUTE_NORMAL, 0, windows.FILE_CREATE,
+		windows.FILE_NON_DIRECTORY_FILE|windows.FILE_SYNCHRONOUS_IO_NONALERT|windows.FILE_OPEN_REPARSE_POINT, 0, 0)
+	if err != nil {
+		return 0, err
+	}
+	return h, nil
+}
+
+// secretRenameIn renames the open file h to name in the folder dir,
+// replacing what is there.
+func secretRenameIn(h, dir windows.Handle, name string) error {
+	u := windows.StringToUTF16(name) // with its NUL
+	off := unsafe.Offsetof(fileRenameInfo{}.FileName)
+	buf := make([]byte, off+uintptr(len(u))*2)
+	ri := (*fileRenameInfo)(unsafe.Pointer(&buf[0]))
+	ri.Flags = 1
+	ri.RootDirectory = dir
+	ri.FileNameLength = uint32((len(u) - 1) * 2)
+	copy(unsafe.Slice((*uint16)(unsafe.Pointer(&buf[off])), len(u)), u)
+	return windows.SetFileInformationByHandle(h, windows.FileRenameInfo, &buf[0], uint32(len(buf)))
+}
+
+// secretWriteFile writes the value in the folder seen at ask time, opened
+// once by handle (not a link, the same folder) and everything else done
+// relative to that handle: the file created new (no existing name, no
+// link), with a DACL of this user and SYSTEM only; or a temp beside it
+// renamed over the old one.
+func secretWriteFile(w *secretWhere, value []byte) error {
+	dir, err := windows.CreateFile(windows.StringToUTF16Ptr(w.parentReal),
+		windows.FILE_LIST_DIRECTORY|fileAddFile|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return fmt.Errorf("the folder could not be opened: %w", err)
+	}
+	defer windows.CloseHandle(dir)
+	var fi windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(dir, &fi); err != nil {
+		return fmt.Errorf("the folder could not be read: %w", err)
+	}
+	if fi.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return errors.New("the folder changed after the ask, so nothing was written")
+	}
+	if id, ok := handleID(dir); !ok || id.vol != w.parentID.vol || id.idx != w.parentID.idx {
+		return errors.New("the folder changed after the ask, so nothing was written")
+	}
+	sd, err := secretOwnerOnlySD()
+	if err != nil {
+		return fmt.Errorf("the file could not be made private: %w", err)
+	}
+	name := w.base
 	if w.replace {
-		name = filepath.Join(w.parentReal, "."+w.base+".reminal-"+randHex())
-		if secretReplaceOK(target) != "" {
+		name = "." + w.base + ".reminal-" + randHex()
+		if secretReplaceOK(filepath.Join(w.parentReal, w.base)) != "" {
 			return errors.New("the file there changed, so it was not replaced")
 		}
 	}
-	h, err := windows.CreateFile(windows.StringToUTF16Ptr(name), windows.GENERIC_WRITE, 0, sa, windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	h, err := secretCreateIn(dir, name, sd)
 	if err != nil {
-		if errors.Is(err, windows.ERROR_FILE_EXISTS) || errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+		if errors.Is(err, windows.STATUS_OBJECT_NAME_COLLISION) {
 			return errors.New("a file is already there, so nothing was written")
 		}
 		return fmt.Errorf("the file could not be created: %w", err)
@@ -123,17 +294,21 @@ func secretWriteFile(w *secretWhere, value []byte) error {
 	f := os.NewFile(uintptr(h), name)
 	ok := false
 	defer func() {
-		f.Close()
 		if !ok {
-			_ = os.Remove(name)
+			// Marked for deletion through the handle: no path is walked.
+			info := fileDispositionInfo{DeleteFile: 1}
+			_ = windows.SetFileInformationByHandle(h, windows.FileDispositionInfo, (*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)))
 		}
+		f.Close()
 	}()
-	if _, err := f.Write(value); err != nil || f.Sync() != nil {
-		return errors.New("the file could not be written")
+	if _, err := f.Write(value); err != nil {
+		return fmt.Errorf("the file could not be written: %w", err)
+	}
+	if err := f.Sync(); err != nil {
+		return fmt.Errorf("the file could not be written: %w", err)
 	}
 	if w.replace {
-		f.Close()
-		if err := windows.MoveFileEx(windows.StringToUTF16Ptr(name), windows.StringToUTF16Ptr(target), windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH); err != nil {
+		if err := secretRenameIn(h, dir, w.base); err != nil {
 			return fmt.Errorf("the file could not be replaced: %w", err)
 		}
 	}
