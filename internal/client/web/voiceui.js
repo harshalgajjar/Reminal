@@ -91,7 +91,7 @@
       frame = document.createElement('iframe');
       frame.title = 'Voice';
       frame.allow = 'microphone; autoplay';
-      frame.src = '/voice/voice.html';
+      frame.src = new URL('voice/voice.html', document.baseURI).href; // beside the page (/voice/ for the page at /)
       ready = false;
       panel.appendChild(frame);
       // Shown once the frame says how tall it is (at once, before its
