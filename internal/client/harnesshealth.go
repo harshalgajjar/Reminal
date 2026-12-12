@@ -726,7 +726,16 @@ var harnessKeyRefusals = map[string][]loginRow{
 	// Codex with an OpenAI key the service refuses: "■ unexpected status 401
 	// Unauthorized: Incorrect API key provided: …", from the row's start (the
 	// same words in a sentence, or a tool's output at a shell, are not it).
-	"codex": loginOpen(`^[^a-z0-9]*(unexpectedstatus40[13][a-z]*:)?incorrectapikeyprovided`),
+	// Codex 0.177.3 with no key reaching the service, or a provider turning
+	// away the one it has: "■ unexpected status 401 Unauthorized: Missing
+	// bearer or basic authentication in header, url: …" (recorded in Docker,
+	// testdata/codex-401-0.177.3), then its prompt again: it read as done. A
+	// 401 is always a sign-in problem; only on Codex's own error row, led by
+	// its "■" (a tool's output or an answer quoting it is not it).
+	"codex": loginAll(
+		loginOpen(`^[^a-z0-9]*(unexpectedstatus40[13][a-z]*:)?incorrectapikeyprovided`),
+		loginOpen(`^■unexpectedstatus401unauthorized:`),
+	),
 	// Qwen Code with a key its service refuses, by the plan the key is for,
 	// and its provider's credentials refused; in an API error
 	// ("API Error: … (Status: 401)").
