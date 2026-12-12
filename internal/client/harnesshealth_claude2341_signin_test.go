@@ -41,30 +41,24 @@ var claude2341SignIn = map[string]struct {
 	"forcelogin-unverified": {prog: "", rule: "exit notice"},
 }
 
-var claude2341SignInName = regexp.MustCompile(`^(.+)-(\d+)x(\d+)\.ansi$`)
+var claudeRecordedName = regexp.MustCompile(`^(.+)-(\d+)x(\d+)\.ansi$`)
 
-func TestClaude2341SignInWallsReadAsSignedOut(t *testing.T) {
-	files, err := filepath.Glob(filepath.Join("testdata", "claude-signin-2.1.341", "*.ansi"))
+// claudeRecordedScreens draws each screen recorded from the CLI in
+// testdata/<dir> (<case>-<cols>x<rows>.ansi) at its size, as the session
+// holds it, and hands its case and the rendered screen to each.
+func claudeRecordedScreens(t *testing.T, dir string, each func(name, kase, render string)) {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join("testdata", dir, "*.ansi"))
 	if err != nil || len(files) == 0 {
-		t.Fatalf("no screens: %v", err)
+		t.Fatalf("no screens in %s: %v", dir, err)
 	}
-	restore := harnessNow
-	defer func() { harnessNow = restore }()
-	t0 := time.Unix(1_800_000_000, 0)
-	seen := map[string]int{}
 	for _, f := range files {
 		name := filepath.Base(f)
-		m := claude2341SignInName.FindStringSubmatch(name)
+		m := claudeRecordedName.FindStringSubmatch(name)
 		if m == nil {
 			t.Errorf("%s: not <case>-<cols>x<rows>.ansi", name)
 			continue
 		}
-		want, ok := claude2341SignIn[m[1]]
-		if !ok {
-			t.Errorf("%s: no expectation for %q", name, m[1])
-			continue
-		}
-		seen[m[1]]++
 		cols, _ := strconv.Atoi(m[2])
 		rows, _ := strconv.Atoi(m[3])
 		raw, err := os.ReadFile(f)
@@ -73,7 +67,35 @@ func TestClaude2341SignInWallsReadAsSignedOut(t *testing.T) {
 		}
 		s := testScreen(t, cols, rows)
 		s.Write([]byte(strings.Join(strings.Split(strings.TrimRight(string(raw), "\n"), "\n"), "\r\n")))
-		render := s.Render()
+		each(name, m[1], s.Render())
+	}
+}
+
+// harnessHeldOn is the session after a screen has held across
+// harnessDownFor: down or not, and refused or not.
+func harnessHeldOn(render, prog string) (down bool, refused string) {
+	restore := harnessNow
+	defer func() { harnessNow = restore }()
+	t0 := time.Unix(1_800_000_000, 0)
+	a := &Agent{}
+	harnessNow = func() time.Time { return t0 }
+	a.noteHarnessHealth(render, prog, false)
+	harnessNow = func() time.Time { return t0.Add(harnessDownFor + time.Second) }
+	a.noteHarnessHealth(render, prog, false)
+	a.metaMu.Lock()
+	defer a.metaMu.Unlock()
+	return a.harness.down, a.harness.refused
+}
+
+func TestClaude2341SignInWallsReadAsSignedOut(t *testing.T) {
+	seen := map[string]int{}
+	claudeRecordedScreens(t, "claude-signin-2.1.341", func(name, kase, render string) {
+		want, ok := claude2341SignIn[kase]
+		if !ok {
+			t.Errorf("%s: no expectation for %q", name, kase)
+			return
+		}
+		seen[kase]++
 
 		// The reader the agent goes by, its rule named.
 		tail := harnessHealthTail(stripANSI(render), harnessRowsFor(want.prog))
@@ -88,22 +110,14 @@ func TestClaude2341SignInWallsReadAsSignedOut(t *testing.T) {
 		}
 		if rule != want.rule {
 			t.Errorf("%s: read by %q, want %q\n%s", name, rule, want.rule, tail)
-			continue
+			return
 		}
 
 		// And the session: down once the wall has held, and refused or not.
-		a := &Agent{}
-		harnessNow = func() time.Time { return t0 }
-		a.noteHarnessHealth(render, want.prog, false)
-		harnessNow = func() time.Time { return t0.Add(harnessDownFor + time.Second) }
-		a.noteHarnessHealth(render, want.prog, false)
-		a.metaMu.Lock()
-		down, refused := a.harness.down, a.harness.refused
-		a.metaMu.Unlock()
-		if !down || refused != want.refused {
+		if down, refused := harnessHeldOn(render, want.prog); !down || refused != want.refused {
 			t.Errorf("%s: down=%v refused=%q, want down, refused=%q", name, down, refused, want.refused)
 		}
-	}
+	})
 	for c := range claude2341SignIn {
 		if seen[c] != 2 {
 			t.Errorf("%s: %d screens in testdata, want both sizes", c, seen[c])
