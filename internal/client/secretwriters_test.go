@@ -5,6 +5,7 @@ package client
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -57,7 +58,8 @@ func TestSecretCommandCwdIsSigned(t *testing.T) {
 		t.Fatalf("the ask's dest.cwd %q, want %q", ask.Dest.Cwd, dir)
 	}
 	b, _ := canonicalJSON(ask)
-	if !bytes.Contains(b, []byte(`"cwd":"`+dir+`"`)) {
+	enc, _ := json.Marshal(dir) // as JSON writes it (a Windows path's \ escaped)
+	if !bytes.Contains(b, append([]byte(`"cwd":`), enc...)) {
 		t.Errorf("cwd is not in the hashed form: %s", b)
 	}
 	other := ask

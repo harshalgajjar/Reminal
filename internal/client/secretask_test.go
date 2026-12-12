@@ -79,7 +79,10 @@ func captureStd(t *testing.T) func() []byte {
 	oldOut, oldErr := os.Stdout, os.Stderr
 	os.Stdout, os.Stderr = f, f
 	restore := func() { os.Stdout, os.Stderr = oldOut, oldErr }
-	t.Cleanup(restore) // a test that fails early still gives them back
+	// A test that fails early still gives them back, and closes the file
+	// (registered after its TempDir, so before it is removed: Windows
+	// cannot remove a file that is still open).
+	t.Cleanup(func() { restore(); _ = f.Close() })
 	return func() []byte {
 		restore()
 		f.Close()

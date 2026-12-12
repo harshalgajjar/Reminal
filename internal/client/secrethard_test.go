@@ -118,8 +118,11 @@ func TestSecretHardenBannedFoldersIgnoreCase(t *testing.T) {
 	if !secretUnderFold("/home/u/.SSH/authorized_keys", "/home/u/.ssh", true) {
 		t.Error("~/.SSH not taken for ~/.ssh with case folded")
 	}
-	if secretUnderFold("/home/u/.SSH/x", "/home/u/.ssh", false) {
-		t.Error("case folded where the file system keeps case")
+	// Without fold the comparison keeps case, except on Windows: there
+	// filepath.Rel itself ignores case (NTFS keeps case in names but does
+	// not tell names apart by it), so ~/.SSH is ~/.ssh either way.
+	if got := secretUnderFold("/home/u/.SSH/x", "/home/u/.ssh", false); got != (runtime.GOOS == "windows") {
+		t.Errorf("~/.SSH under ~/.ssh without fold = %v on %s", got, runtime.GOOS)
 	}
 	if secretUnderFold("/home/u/.sshx/k", "/home/u/.ssh", true) {
 		t.Error("a sibling with a longer name taken as inside")
