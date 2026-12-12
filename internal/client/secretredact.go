@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"syscall"
+	"unicode"
 )
 
 // secretReason is the system's short words for a failure (an errno's text
@@ -49,6 +50,84 @@ func secretOutputHas(out, value []byte) bool {
 	if len(value) == 0 || len(out) == 0 {
 		return false
 	}
+	if secretOutputHasAsIs(out, value) {
+		return true
+	}
+	return secretOutputHasNormalised(out, value)
+}
+
+// secretSeparators are what output puts between characters to lay them
+// out (hex's colons, dumps' escapes, quoting): dropped before comparing.
+const secretSeparators = ":-_.,;|'\"`\\/"
+
+// secretNorm is b with everything that can sit between the key's own
+// characters taken out: zero-width, bidi and control characters
+// (secretBadRune), all white space, and secretSeparators. An agent strips
+// these to read a key spread out by them, so the check does too.
+func secretNorm(b []byte) []byte {
+	return bytes.Map(func(r rune) rune {
+		if secretBadRune(r) || unicode.IsSpace(r) || strings.ContainsRune(secretSeparators, r) {
+			return -1
+		}
+		return r
+	}, b)
+}
+
+// secretOutputHasNormalised looks for every form of the value (as it is,
+// reversed, any secretPartLen run of either, hex, URL-encoded, base64,
+// base32) in the normalised output, all normalised the same way and
+// compared without letter case.
+func secretOutputHasNormalised(out, value []byte) bool {
+	text := bytes.ToLower(secretNorm(out))
+	defer wipe(text)
+	if len(text) == 0 {
+		return false
+	}
+	rev := make([]byte, len(value))
+	for i := range value {
+		rev[len(value)-1-i] = value[i]
+	}
+	defer wipe(rev)
+	for _, v := range [][]byte{value, rev} {
+		nv := bytes.ToLower(secretNorm(v))
+		hit := len(nv) > 0 && (bytes.Contains(text, nv) || secretHasPart(text, nv))
+		wipe(nv)
+		if hit {
+			return true
+		}
+	}
+	// Hex is also written with a 0x or \x before each byte: x is no hex
+	// digit, so it is dropped for the hex form alone.
+	hexText := bytes.ReplaceAll(text, []byte("x"), nil)
+	defer wipe(hexText)
+	if bytes.Contains(hexText, []byte(hex.EncodeToString(value))) {
+		return true
+	}
+	var forms []string
+	forms = append(forms, url.QueryEscape(string(value)), url.PathEscape(string(value)))
+	for skip := 0; skip < 3 && skip < len(value); skip++ {
+		part := value[skip:]
+		if whole := len(part) / 3 * 3; whole >= 3 {
+			forms = append(forms, base64.StdEncoding.EncodeToString(part[:whole]), base64.URLEncoding.EncodeToString(part[:whole]))
+		}
+	}
+	for skip := 0; skip < 5 && skip < len(value); skip++ {
+		part := value[skip:]
+		if whole := len(part) / 5 * 5; whole >= 5 {
+			forms = append(forms, base32.StdEncoding.EncodeToString(part[:whole]), base32.HexEncoding.EncodeToString(part[:whole]))
+		}
+	}
+	for _, f := range forms {
+		nf := bytes.ToLower(secretNorm([]byte(f)))
+		if len(nf) > 0 && bytes.Contains(text, nf) {
+			return true
+		}
+	}
+	return false
+}
+
+// secretOutputHasAsIs is the check on the output as it came.
+func secretOutputHasAsIs(out, value []byte) bool {
 	rev := make([]byte, len(value))
 	for i := range value {
 		rev[len(value)-1-i] = value[i]
