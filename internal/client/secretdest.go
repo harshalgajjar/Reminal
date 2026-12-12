@@ -76,6 +76,10 @@ var secretRefusedPrograms = map[string]bool{
 	"awk": true, "gawk": true, "mawk": true, "nawk": true, "sed": true,
 	"find": true, "make": true, "gmake": true, "git": true,
 	"uvx": true, "pipx": true,
+	// Given the value on stdin, they write it wherever their arguments say.
+	"dd": true, "cp": true, "mv": true, "install": true, "rsync": true,
+	"ln": true, "cat": true, "truncate": true, "split": true, "csplit": true,
+	"shred": true, "sftp": true,
 }
 
 // secretRefusedPrefixes are interpreters, matched with any version after
