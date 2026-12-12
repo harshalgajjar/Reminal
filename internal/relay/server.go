@@ -189,6 +189,10 @@ var forwardableTypes = map[protocol.MessageType]bool{
 	protocol.TypeNotify: true, protocol.TypeDownload: true,
 	// Voice: what the agent says, and what a viewer said back (speech.go).
 	protocol.TypeSpeech: true, protocol.TypeSpeechIn: true,
+	// Asking the person for a key (request_secret). They ride inside sealed
+	// frames in practice; listed so this relay matches the hosted one.
+	protocol.TypeSecretAsk: true, protocol.TypeSecretSeen: true,
+	protocol.TypeSecretAnswer: true, protocol.TypeSecretDone: true,
 	protocol.TypeWindowNotes: true, protocol.TypeWindowNoteAct: true,
 	protocol.TypeUpload: true, protocol.TypeUploadAck: true,
 	protocol.TypeChangelog: true, protocol.TypeUpgrade: true, protocol.TypeSwitchChannel: true,

@@ -131,7 +131,9 @@ func (a *Agent) listenControl() (cleanup func()) {
 
 	var stopOnce sync.Once
 	stop := make(chan struct{})
+	exited := make(chan struct{})
 	go func() {
+		defer close(exited)
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
@@ -150,9 +152,14 @@ func (a *Agent) listenControl() (cleanup func()) {
 		}
 	}()
 
+	// Stopped, the accept loop has returned and the socket's name is gone
+	// (the listener removes it, if still its own) before this returns.
 	return func() {
-		stopOnce.Do(func() { close(stop) })
-		_ = ln.Close() // and its name, if still its own
+		stopOnce.Do(func() {
+			close(stop)
+			_ = ln.Close()
+			<-exited
+		})
 	}
 }
 
@@ -294,6 +301,24 @@ func (a *Agent) handleControlConn(conn net.Conn) {
 		// The MCP browser_* tools: this session asks the person's Chrome,
 		// through the daemon's browser hub (browserd.go), as itself.
 		out, err := a.handleBrowserControl(conn, strings.TrimPrefix(line, "browser "))
+		if err != nil {
+			_, _ = fmt.Fprintln(conn, "error:", err)
+			return
+		}
+		_, _ = fmt.Fprintln(conn, "ok", out)
+	case strings.HasPrefix(line, "secret "), strings.HasPrefix(line, "secret-wait "), strings.HasPrefix(line, "secret-cancel "):
+		// request_secret (secretask.go): ask the person for a key; the
+		// reply is the outcome, never the value.
+		var out string
+		var err error
+		switch {
+		case strings.HasPrefix(line, "secret "):
+			out, err = a.handleSecretControl(conn, strings.TrimPrefix(line, "secret "))
+		case strings.HasPrefix(line, "secret-wait "):
+			out, err = a.handleSecretWaitControl(conn, strings.TrimPrefix(line, "secret-wait "))
+		default:
+			out, err = a.handleSecretCancelControl(conn, strings.TrimPrefix(line, "secret-cancel "))
+		}
 		if err != nil {
 			_, _ = fmt.Fprintln(conn, "error:", err)
 			return

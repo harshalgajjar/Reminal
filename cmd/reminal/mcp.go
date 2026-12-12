@@ -566,6 +566,7 @@ func mcpToolList() []map[string]any {
 		},
 		mcpIssueTool(obj, str),
 		speakTool(obj, str),
+		requestSecretTool(obj, str),
 		{
 			"name": "list_windows",
 			"description": "List the windows open on the user's screen with the window_id the other tools need. " +
@@ -674,6 +675,8 @@ func (s *mcpServer) callTool(name string, args map[string]any) (string, error) {
 		return mcpSearchSessions(argStr(args, "pattern", argStr(args, "regex", "")))
 	case "speak":
 		return mcpSpeak(argStr(args, "text", ""))
+	case "request_secret":
+		return mcpRequestSecret(args)
 	case "report_issue":
 		return mcpReportIssue(argStr(args, "title", ""), argStr(args, "what_happened", argStr(args, "what", "")), argStr(args, "expected", ""))
 	case "read_transcript":

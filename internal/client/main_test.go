@@ -30,6 +30,11 @@ func TestMain(m *testing.M) {
 	if p := os.Getenv("REMINAL_TEST_DIAL"); p != "" {
 		os.Exit(dialAndRead(p))
 	}
+	// A request_secret command (secretask_test.go): the mode and where to
+	// write are in its arguments (its environment loses REMINAL_*).
+	if len(os.Args) > 2 && os.Args[1] == "secret-sink" {
+		os.Exit(secretSink(os.Args[2], os.Args[3:]))
+	}
 	// A test's machine in a process of its own (REMINAL_TEST_HOME: this
 	// binary run by a test, as that machine) keeps the home it was given.
 	if h := os.Getenv("REMINAL_TEST_HOME"); h != "" {

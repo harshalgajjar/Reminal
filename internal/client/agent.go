@@ -683,6 +683,8 @@ type Agent struct {
 	// termAck holds the acknowledgements of numbered terminal input owed
 	// (termchannel.go).
 	termAck termAcks
+	// secrets is the open request_secret ask, if any (secretask.go).
+	secrets secretStore
 }
 
 // AgentOptions configures startup behaviour. Zero-value runs the
@@ -884,6 +886,9 @@ func NewAgentWith(version string, opts AgentOptions) (*Agent, error) {
 func (a *Agent) Run() error {
 	a.keepCrashOutput()
 	err := a.run()
+	// An open key ask ends with the session: its viewers and its caller are
+	// told, and its audit line written.
+	a.endSecrets()
 	if !a.restarting.Load() {
 		a.logEnded(err)
 	}
@@ -3590,6 +3595,8 @@ func (a *Agent) runReader(conn *websocket.Conn, cursorCh chan uint64) error {
 			a.viewerSizeMu.Unlock()
 			a.noteSnapshotJoiner(msg.Viewer, msg.Snap, msg.SnapAck, cursor)
 			pushCursor(cursorCh, cursor)
+			// A viewer back: the open key ask, if any, again.
+			go a.resendSecretAsk()
 		case protocol.TypeSnapshotAck:
 			plaintext, err := a.box.Decrypt(msg.Data)
 			if err != nil {
@@ -3631,6 +3638,17 @@ func (a *Agent) runReader(conn *websocket.Conn, cursorCh chan uint64) error {
 			// Voice: what a viewer said (typed in for it, as its keystrokes
 			// would be), that it talked over the agent, or that it listens.
 			a.handleSpeechIn(msg.Data)
+		case protocol.TypeSecretAnswer:
+			// request_secret: an owner's answer. Off the reader: it may
+			// run the approved command for up to a minute.
+			// Counted (secrets.work), so the session's end can wait for it.
+			m := msg
+			a.secrets.work.Add(1)
+			go func() { defer a.secrets.work.Done(); a.handleSecretAnswer(m) }()
+		case protocol.TypeSecretSeen:
+			m := msg
+			a.secrets.work.Add(1)
+			go func() { defer a.secrets.work.Done(); a.handleSecretSeen(m) }()
 		case protocol.TypeWindowCtl:
 			d := msg.Data
 			a.enqueueWinOp(func() { a.handleWindowCtl(d) })
@@ -4433,6 +4451,7 @@ func (a *Agent) handlePakeInit(conn *websocket.Conn, exIDHex, dataB64, framesB64
 		resp.Frames = 1 // which element was answered; the key says it anyway
 	}
 	_ = a.writeMsg(conn, resp)
+	go a.resendSecretAsk()
 }
 
 // ownerEphWindow is how long an answered owner handshake's viewer ephemeral
@@ -4585,6 +4604,7 @@ func (a *Agent) handleOwnerInit(conn *websocket.Conn, msg protocol.Message) {
 		Seal:       seal,
 		Frames:     map[bool]int{true: 1}[bound], // which transcript was signed
 	})
+	a.resendSecretAsk() // an owner just joined: the open key ask, if any
 }
 
 func (a *Agent) writeMsg(conn *websocket.Conn, msg protocol.Message) error {

@@ -25,7 +25,7 @@ func speakTool(obj func(map[string]any, ...string) map[string]any, str func(stri
 			"Details, code and anything long stay in your reply on screen: say that they are there. " +
 			"A message starting with \"[voice, continues]\" is part of what they are still saying (it comes every few seconds while they talk at length): do not answer it; answer once the closing \"[voice]\" message comes. You can cut in on long talk: speaking in answer to a part is heard at once, over them; do it only if they asked you to (\"stop me if...\"), and then briefly; they first hear \"Sorry,\" and the rest only if they stop for it, and if they talk on your next message says so. " +
 			"If it answers that you were talked over, stop and wait for what they say next; do not repeat it. " +
-			"Never ask for or accept an approval or a password by voice: ask for those on screen. " +
+			"Never ask for or accept an approval or a password by voice: ask for an approval on screen, and for a password, key or token with request_secret. " +
 			"Works only inside a reminal session.",
 		"inputSchema": obj(map[string]any{
 			"text": str("What to say, as plain spoken sentences."),
