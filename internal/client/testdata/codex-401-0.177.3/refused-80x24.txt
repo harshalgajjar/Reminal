@@ -1,0 +1,24 @@
+
+  >_ OpenAI Codex (v0.177.3)
+     ~/w
+  permissions: YOLO mode
+
+
+› hello
+
+
+■ unexpected status 401 Unauthorized: Missing bearer or basic authentication in
+header, url: http://127.0.0.1:8899/v1/responses
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+› Ask Codex to do anything
+────────────────────────────────────────────────────────────────────────────────
+  m default · ~/w · hello
+  ← for agents · ? for shortcuts                       ⚠ 1 warning · f2 to view
