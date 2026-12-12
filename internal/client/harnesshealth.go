@@ -674,14 +674,30 @@ const droidEntraRefused = `(?:couldnotacquireamicrosoftentraidtokenfromthedefaul
 	"|theazurecli\\(az\\)wasnotfound\\.installitandsigninwith`?azlogin`?,orswitchazure\\.entracredentialto`?managed-identity`?or`?service-principal`?,thentryagain" +
 	"|theazureclicouldnotgetamicrosoftentraidtoken\\.signinwith`?azlogin`?\\(add`?--tenant`?foranothertenant\\)andensurethesigned-inidentityhasthecognitiveservicesuserroleontheazureaifoundryresource,thentryagain)"
 
-// droidEntraRows read droidEntraRefused as a whole paragraph, from the row
-// its words start on: after "BYOK Error: " where a turn ends on it, or bare,
-// as Droid shows it when it starts with that model chosen. The hint it draws
-// under a turn's ("If this persists, …") is a paragraph of its own.
-var droidEntraRows = func() []loginRow {
+// droidOIDCRefused is Droid 1.33.0 on a custom model that signs in through
+// Computer OIDC, when the credential it is set to use is turned away: its
+// identity token refused for its key (HTTP 401) or its setup (HTTP 403), no
+// issuer to mint one, the gateway token it got already expired, or that
+// token refused by the BYOK gateway. Each is one whole string in its binary,
+// its HTTP code written into it, read to its last word. Its timeouts and
+// network errors are a network fault, not a refusal: not read.
+const droidOIDCRefused = `(?:premrejectedcomputeroidcidentitytokenminting\(http401\)\.checkthatfactory_api_keyisvalidandboundtothiscomputer` +
+	`|premrejectedcomputeroidcidentitytokenminting\(http403\)\.verifythatcomputeroidcisenabledforyourorganization,theconfiguredaudienceisallowlisted,factory_api_keyisboundtothiscomputer,anditsownerhasaverifiedemail` +
+	`|computeroidcissuerisnotconfiguredortemporarilyunavailableonprem\.contactyouradministrator` +
+	`|theconfiguredtokenbrokerreturnedanalready-expiredgatewaytoken` +
+	`|thebyokgatewayrejectedthetokenexchangedviacomputeroidc\.checkthetokenbrokerclaims,scope,andgatewayauthorizationpolicy,thentryagain)`
+
+// droidCredentialRows read droidEntraRefused and droidOIDCRefused as a whole
+// paragraph, from the row its words start on: after "BYOK Error: " where a
+// turn ends on it, or bare, as Droid shows it when it starts with that model
+// chosen. The hint it draws under a turn's ("If this persists, …") is a
+// paragraph of its own.
+var droidCredentialRows = func() []loginRow {
+	refused := `(?:byokerror:)?(?:` + droidEntraRefused + `|` + droidOIDCRefused + `)`
 	var rs []loginRow
-	for _, start := range []string{"byokerror:", "couldnotacquireamicrosoftentraidtoken", "azureserviceprincipal", "azuremanagedidentity/", "theazurecli"} {
-		rs = append(rs, loginParagraphs("", start, `(?:byokerror:)?`+droidEntraRefused)...)
+	for _, start := range []string{"byokerror:", "couldnotacquireamicrosoftentraidtoken", "azureserviceprincipal", "azuremanagedidentity/", "theazurecli",
+		"premrejectedcomputeroidc", "computeroidcissuer", "theconfiguredtokenbroker", "thebyokgateway"} {
+		rs = append(rs, loginParagraphs("", start, refused)...)
 	}
 	return rs
 }()
@@ -694,9 +710,10 @@ var droidEntraRows = func() []loginRow {
 var harnessKeyRefusals = map[string][]loginRow{
 	"cursor-agent": loginRows(cursorKeyRefused),
 	// Droid 1.31.0 with a custom Azure model's Entra ID credential that gives
-	// it no token (droidEntraRefused): a system message in its conversation,
-	// read as the whole paragraph (droidEntraRows).
-	"droid": droidEntraRows,
+	// it no token (droidEntraRefused), and Droid 1.33.0 with a Computer OIDC
+	// credential turned away (droidOIDCRefused): a system message in its
+	// conversation, read as the whole paragraph (droidCredentialRows).
+	"droid": droidCredentialRows,
 	// Claude Code turned away by the login it was given ("● Please run
 	// /login · API Error: 401 OAuth access token is invalid"): it has one,
 	// and it was refused — not one it never had. A line of its own, from
