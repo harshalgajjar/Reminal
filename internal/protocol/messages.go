@@ -219,6 +219,19 @@ const (
 	// {"kind":"cut","text":"..."} (the person talked over it; text =
 	// what they had heard).
 	TypeSpeechIn MessageType = "speech_in"
+	// Asking the person for a key without the agent seeing it (request_secret,
+	// internal/client/secretask.go). All four travel sealed only; payloads
+	// (after decrypt) are SecretAsk, SecretSeen, SecretAnswer and SecretDone.
+	//
+	// TypeSecretAsk is agent→viewer: what is asked, signed by the machine.
+	TypeSecretAsk MessageType = "secret_ask"
+	// TypeSecretSeen is viewer→agent: an owner device has the ask on screen.
+	TypeSecretSeen MessageType = "secret_seen"
+	// TypeSecretAnswer is viewer→agent: the value, encrypted to the ask's
+	// one-time key, or a decline; either with an owner proof.
+	TypeSecretAnswer MessageType = "secret_answer"
+	// TypeSecretDone is agent→viewer: how the ask ended.
+	TypeSecretDone MessageType = "secret_done"
 	// TypeUploadAck is sent by the agent after a viewer-initiated upload
 	// is written to disk. Broadcast to all viewers (so the originator
 	// gets it back), but only the viewer whose upload_id matches will
