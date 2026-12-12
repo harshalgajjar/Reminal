@@ -461,6 +461,11 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "request-secret":
+			// Ask the person, in reminal, for a key the agent never sees
+			// (requestsecret.go).
+			requestSecretMain()
+			return
 		case "notify":
 			if len(os.Args) < 3 {
 				fmt.Fprintln(os.Stderr, "usage: reminal notify <message>")
@@ -987,6 +992,7 @@ func printHelp() {
 		{"reminal copy [--ttl <dur>] [-f] <file|folder>", "Offer a file or folder for pickup elsewhere; prints a one-time code"},
 		{"reminal paste <code> [dest]", "Fetch a file offered by 'reminal copy' (default dest: .)"},
 		{"reminal notify <message>", "Push a notification to viewers (browser notification on web)"},
+		{"reminal request-secret --name N --why W (--to-file P | --to-cmd -- CMD...)", "Ask the person in reminal for a key that goes to a file or a command, never to you"},
 		{"reminal connections", "List currently attached viewers with connect time"},
 		{"reminal info [id|name] [--qr|--json]", "Show connect details (ID/PIN/URL/QR)"},
 		{"reminal qr [id|name]", "Print just the join QR"},
