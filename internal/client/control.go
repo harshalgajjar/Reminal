@@ -299,6 +299,24 @@ func (a *Agent) handleControlConn(conn net.Conn) {
 			return
 		}
 		_, _ = fmt.Fprintln(conn, "ok", out)
+	case strings.HasPrefix(line, "secret "), strings.HasPrefix(line, "secret-wait "), strings.HasPrefix(line, "secret-cancel "):
+		// request_secret (secretask.go): ask the person for a key; the
+		// reply is the outcome, never the value.
+		var out string
+		var err error
+		switch {
+		case strings.HasPrefix(line, "secret "):
+			out, err = a.handleSecretControl(conn, strings.TrimPrefix(line, "secret "))
+		case strings.HasPrefix(line, "secret-wait "):
+			out, err = a.handleSecretWaitControl(conn, strings.TrimPrefix(line, "secret-wait "))
+		default:
+			out, err = a.handleSecretCancelControl(conn, strings.TrimPrefix(line, "secret-cancel "))
+		}
+		if err != nil {
+			_, _ = fmt.Fprintln(conn, "error:", err)
+			return
+		}
+		_, _ = fmt.Fprintln(conn, "ok", out)
 	case strings.HasPrefix(line, "notify "):
 		msg := strings.TrimSpace(strings.TrimPrefix(line, "notify "))
 		if err := a.broadcastNotify(msg); err != nil {
