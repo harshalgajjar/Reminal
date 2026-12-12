@@ -558,6 +558,8 @@ var harnessLimitNotices = map[string][]limitNotice{
 		`ai:outofcredits`,
 	)), onCased("Your organization", wholeRows(`\.?`,
 		`yourorganization.?sprepaidbalanceisinsufficient\.contactyouradministratortoaddfunds`,
+		// 1.5.30 says it this way too (prepaid AI credits gone).
+		`yourorganizationisoutofprepaidaicredits\.contactyouradministratortoaddmorecredits`,
 	))...), onCased("You have exhausted your quota", wholeRows(`\.?`,
 		`youhaveexhaustedyourquotaonthismodel`,
 	))...), onCased("You've reached your", wholeRows(`\.?`,

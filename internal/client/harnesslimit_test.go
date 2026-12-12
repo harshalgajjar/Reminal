@@ -263,6 +263,9 @@ var limitScreens = []struct {
 	// Antigravity 1.5.18 changed its wording.
 	{"agy", "  Your organization's prepaid balance is insufficient. Contact your administrator to add funds.\n", time.Time{}},
 	{"agy", "  Your organization's prepaid balance is insufficient. Contact your\n  administrator to add funds.\n", time.Time{}},
+	// Antigravity 1.5.30's wording for prepaid credits gone (the exact row
+	// is from the binary's strings, not a recorded screen).
+	{"agy", "  Your organization is out of prepaid AI credits. Contact your administrator to add more credits.\n", time.Time{}},
 	{"agy", "  You have exhausted your quota on this model.\n", time.Time{}},
 	// Antigravity 1.5.29: a quota used up until a time it names.
 	{"agy", "  You've reached your quota limit. Resets 3:00 PM.\n", limitLA(2026, 10, 19, 15, 0)},
