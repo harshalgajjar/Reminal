@@ -7262,6 +7262,19 @@
       }
       return false;
     }
+    // snapshotPaint is a snapshot's bytes with any hyperlink (OSC 8) it left
+    // open ended after them, ESC ] 8 ; ; BEL. xterm draws every cell written
+    // inside a link underlined, and a reset (SGR 0) does not end one: a link
+    // a snapshot left open underlined everything the program wrote after it.
+    // The machine ends its links itself; this keeps any it did not (an older
+    // machine, a future change) from reaching the program's output.
+    function snapshotPaint(bytes) {
+      const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      const out = new Uint8Array(u8.byteLength + 6);
+      out.set(u8);
+      out.set([0x1b, 0x5d, 0x38, 0x3b, 0x3b, 0x07], u8.byteLength);
+      return out;
+    }
     function enqueueData(bytes) {
       // Skip any prefix the user already saw via local echo (mosh-
       // style predictive). When predictions match, this prefix is the
@@ -8104,7 +8117,7 @@
         snapLive = h.more ? { id: h.id, seq, n: 0, parts: null, got: 0, held: [], heldBytes: 0 } : null;
         awaitingSnapshotUntil = 0;
         if (seq > lastSeq || lastSeq === 0) lastSeq = seq;
-        enqueueData(body);
+        enqueueData(snapshotPaint(body));
         bytesReceived += body.byteLength;
         return;
       }
@@ -8155,7 +8168,7 @@
       const modes = terminalModes();
       pendingChunks.push(new TextEncoder().encode('\x1b[!p\x1b[r'));
       diag('snap', 'applied, paced, ' + a.n + ' parts');
-      pendingChunks.push(whole);
+      pendingChunks.push(snapshotPaint(whole));
       if (modes) pendingChunks.push(new TextEncoder().encode(modes));
       bytesReceived += whole.byteLength;
       for (const f of a.held) if (f.seq > a.seq) pendingChunks.push(f.bytes);
@@ -8231,7 +8244,7 @@
       awaitingSnapshotUntil = 0;
       if (a.seq > lastSeq || lastSeq === 0) lastSeq = a.seq;
       diag('snap', 'applied, ' + a.n + ' parts');
-      enqueueData(whole);
+      enqueueData(snapshotPaint(whole));
       bytesReceived += whole.byteLength;
       for (const f of a.held) {
         if (f.seq > a.seq) {
@@ -9430,8 +9443,9 @@
             // between each one, producing the multi-second "scrolling
             // through every line" effect. enqueueData coalesces all
             // chunks received within an animation frame into a single
-            // term.write() call.
-            enqueueData(bytes);
+            // term.write() call. A snapshot (one frame, its wipe first) ends
+            // any link it left open (snapshotPaint).
+            enqueueData(hasWipeSignature(bytes) ? snapshotPaint(bytes) : bytes);
             bytesReceived += bytes.byteLength;
           } catch (_) { /* decrypt failure: skip */ }
           break;

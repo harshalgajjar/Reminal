@@ -191,6 +191,7 @@ func refBuildSnapshot(e screenView, history, screenRows []string, maxBytes int, 
 		b.WriteString(row)
 		b.WriteString("\x1b[0m")
 	}
+	b.WriteString("\x1b]8;;\x1b\\") // mirrors paintSnapshot: no link left open
 
 	pos := e.CursorPosition()
 	if len(history) > 0 && !alt {

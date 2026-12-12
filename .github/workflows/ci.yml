@@ -49,6 +49,11 @@ jobs:
       - name: Test that the terminal's own answers are not typing
         run: node --test scripts/term-replies-not-typed.test.mjs
 
+      # A snapshot the viewer paints never leaves a hyperlink open for the
+      # program's output after it (snapshotPaint, lifted from app.js).
+      - name: Test that a snapshot ends the links it left open
+        run: node --test scripts/snapshot-ends-links.test.mjs
+
       # The viewer's typed-keys ledger across machine restarts (functions
       # lifted from internal/client/web/app.js): plain Node.
       - name: Test lost keys across restarts
