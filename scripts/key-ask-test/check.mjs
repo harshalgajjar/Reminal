@@ -236,8 +236,12 @@ const tourShown = (page) => page.evaluate(() => !!document.querySelector('.tour-
   await page.evaluate((a) => onSecretAsk(a), warned);
   await page.waitForSelector('#kasheet.open');
   const shown = await page.evaluate(() => ({ warns: [...document.querySelectorAll('#kasheet .ka-warn:not(.ka-toolong)')].map((e) => e.className.replace('ka-warn ', '') + ': ' + e.textContent), tick: !!document.querySelector('.ka-tick input') }));
-  check(shown.warns.length >= 3 && shown.warns[0].startsWith('red: This file is in a git project') && shown.warns.every((w) => !/_|some_future/.test(w)),
-    `codes shown as the signed lines, red first, no code raw (${shown.warns.join(' | ')})`);
+  check(shown.warns.length >= 4 && shown.warns[0] === 'red: test-box raised a warning this page can\'t describe yet. Reload this page to see it. If this line is still here, don\'t send until you know why.'
+    && shown.warns[1].startsWith('red: This file is in a git project') && shown.warns.every((w) => !/_|some_future/.test(w)),
+    `codes shown as the signed lines, red first, an unknown one as the red line not as a code (${shown.warns.join(' | ')})`);
+  const cmdNote = await page.evaluate(() => { const e = document.querySelector('.ka-where .ka-cmdnote'); return e ? { text: e.textContent, code: (e.querySelector('code.ka-cwd') || {}).textContent } : null; });
+  check(cmdNote && cmdNote.text === 'It runs once on test-box, as you, in /home/u/proj. The key goes in as its input, never on the command line.' && cmdNote.code === '/home/u/proj',
+    `the folder it runs in, in the command's sentence, as code (${JSON.stringify(cmdNote)})`);
   check(shown.tick, 'a red line brings the tick');
   check(await page.evaluate(() => !document.querySelector('.ka-linux')), 'no Linux line unless the ask says so');
   await page.evaluate(() => keyAskClose());

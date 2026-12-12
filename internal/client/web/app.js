@@ -2043,7 +2043,10 @@
       fileLead: 'Saved to a new file that only your account can open:',
       fileNote: 'The agent runs as you, so it can open this file too.',
       cmdLead: 'Given to this one command, and only to it:',
-      linuxStdin: 'On Linux, while this command reads the key, other programs running as you, the agent too, could read it as well.',
+      // With the folder it runs in: the same sentence, the path as code.
+      cmdNoteIn: (machine) => ['It runs once on ' + machine + ', as you, in ', '. The key goes in as its input, never on the command line.'],
+      unknownWarning: (machine) => machine + ' raised a warning this page can\'t describe yet. Reload this page to see it. If this line is still here, don\'t send until you know why.',
+      linuxStdin:'On Linux, while this command reads the key, other programs running as you, the agent too, could read it as well.',
       cmdNote: (machine) => 'It runs once on ' + machine + ', as you. The key goes in as its input, never on the command line.',
       placeholder: 'Paste or type the key',
       show: 'Show',
@@ -2242,16 +2245,19 @@
     // The ask's warning codes as lines, red first (the sort keeps the
     // machine's order within each). A code this page does not know, or one
     // without the fill it needs (or with one it takes none of), is never
-    // shown as it came: it is dropped and said on the console.
+    // shown as it came and never dropped in silence: it is said on the
+    // console, and the sheet shows one generic red line (with the tick).
     function keyAskWarnLines(ask) {
       const out = [];
+      let unknown = false;
       for (const w of ask.warnings) {
         const i = w.indexOf(':');
         const kind = i < 0 ? w : w.slice(0, i), fill = i < 0 ? '' : w.slice(i + 1).trim();
         const k = Object.prototype.hasOwnProperty.call(KEY_ASK_WARNINGS, kind) ? KEY_ASK_WARNINGS[kind] : null;
-        if (!k || (k.fill === 'need' && !fill) || (!k.fill && i >= 0)) { console.warn('key ask: warning not shown (unknown to this page):', w); continue; }
+        if (!k || (k.fill === 'need' && !fill) || (!k.fill && i >= 0)) { console.warn('key ask: warning unknown to this page:', w); unknown = true; continue; }
         out.push({ tone: k.tone, text: k.text(fill) });
       }
+      if (unknown) out.unshift({ tone: 'red', text: KEY_ASK_WORDS.unknownWarning(ask.machine) });
       return out.sort((a, b) => (a.tone === b.tone ? 0 : a.tone === 'red' ? -1 : 1));
     }
     // The person ticks "I understand" before Send: the machine says so
@@ -2263,6 +2269,13 @@
     // that computer's own relay (`reminal` serving on loopback).
     function keyAskSameComputer() {
       return /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+    }
+    // The command's sentence as parts: strings, and { code } for the folder
+    // it runs in (shown whole, as code). No folder: the sentence as signed.
+    function keyAskCmdNote(machine, cwd) {
+      if (!cwd) return [KEY_ASK_WORDS.cmdNote(machine)];
+      const [a, b] = KEY_ASK_WORDS.cmdNoteIn(machine);
+      return [a, { code: cwd }, b];
     }
     // An argv as a shell would need it typed, to be read, never run.
     function shellQuote(argv) {
@@ -2393,7 +2406,12 @@
         where.append(keyAskEl('div', '', W.fileNote));
       } else {
         const cmd = shellQuote([d.resolved || d.argv[0]].concat(d.argv.slice(1)));
-        where.append(keyAskEl('div', '', W.cmdLead), keyAskEl('code', 'ka-dest', cmd), keyAskEl('div', '', W.cmdNote(ask.machine)));
+        // The folder it runs in, in full, in its sentence: what the program
+        // reads there is part of what the person approves (signed with the
+        // rest, askHash).
+        const note = keyAskEl('div', 'ka-cmdnote');
+        for (const part of keyAskCmdNote(ask.machine, d.cwd)) note.append(typeof part === 'string' ? document.createTextNode(part) : keyAskEl('code', 'ka-cwd', part.code));
+        where.append(keyAskEl('div', '', W.cmdLead), keyAskEl('code', 'ka-dest', cmd), note);
         // The machine says the command reads the key where others running
         // as this user could too (Linux).
         if (ask.linux_stdin_note === true) where.append(keyAskEl('div', 'ka-warn amber ka-linux', W.linuxStdin));

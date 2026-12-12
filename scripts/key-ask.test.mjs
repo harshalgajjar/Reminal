@@ -171,7 +171,7 @@ function askPage({ sid = 'ABCD2345', machineKey = '', device = null, owned = fal
     'keyAskSheetOpen', 'tourHeldOff', 'hexOf', 'keyAskCanon', 'keyAskHash', 'keyAskWellFormed', 'keyAskVerify', 'keyAskPad',
     'keyAskSeal', 'keyAskAnswerAction', 'keyAskFits', 'keyAskWarnLines', 'keyAskSameComputer', 'shellQuote',
     'onSecretAsk', 'onSecretDone', 'keyAskShowNote', 'keyAskHideNote']) glue += need(n) + '\n';
-  for (const n of ['keyAskTooLong', 'keyAskNeedsTick', 'keyAskOpenOut', 'keyAskDoneVerified']) glue += fnSrc(app, n) + '\n'; // asserted where used
+  for (const n of ['keyAskTooLong', 'keyAskNeedsTick', 'keyAskOpenOut', 'keyAskDoneVerified', 'keyAskCmdNote']) glue += fnSrc(app, n) + '\n'; // asserted where used
   glue += 'let _x25519Native = null;\n';
   vm.runInNewContext(glue + '\nthis.__keep = { utf8, KEY_ASK_WORDS, KEY_ASK_BUCKETS, keyAskDeclineAction, keyAskSeenAction };', ctx);
   Object.assign(ctx, ctx.__keep);
@@ -354,15 +354,19 @@ test('warnings: every code the machine sends, in the sheet\'s words, red first',
   assert.deepEqual(plain(c.keyAskWarnLines({ warnings: ['downloads:pnpm dlx foo'] })), [{ tone: 'amber', text: 'This runs a package it downloads first: pnpm dlx foo.' }]);
   assert.deepEqual(plain(c.keyAskWarnLines({ warnings: ['downloads:npx'] })), [{ tone: 'amber', text: 'This runs a package it downloads first: npx.' }]);
   // A code this page does not know (or one missing its fill) is never shown
-  // raw: it is dropped, and said on the console.
+  // raw and never dropped in silence: one generic red line (with the tick),
+  // and each such code said on the console.
   const logged = [];
   c.console = { warn: (...a) => logged.push(a.join(' ')), log() {}, error() {} };
   const before = p.ctx.keyAskWarnLines({ warnings: ['writable_program'] }).length;
-  assert.deepEqual(plain(c.keyAskWarnLines({ warnings: ['brand_new_code', 'synced:', 'downloads:', 'This replaces a file that is already there.', 'overwrite'] })),
-    [{ tone: 'amber', text: 'This replaces a file that\'s already there.' }]);
+  const unknown = { tone: 'red', text: 'test-box raised a warning this page can\'t describe yet. Reload this page to see it. If this line is still here, don\'t send until you know why.' };
+  assert.equal(c.KEY_ASK_WORDS.unknownWarning('test-box'), unknown.text);
+  assert.deepEqual(plain(c.keyAskWarnLines({ machine: 'test-box', warnings: ['brand_new_code', 'synced:', 'downloads:', 'This replaces a file that is already there.', 'overwrite'] })),
+    [unknown, { tone: 'amber', text: 'This replaces a file that\'s already there.' }], 'once, however many');
   assert.equal(before, 1);
-  assert.equal(logged.length, 4, 'each dropped code is logged: ' + logged.join(' | '));
+  assert.equal(logged.length, 4, 'each code not known is logged: ' + logged.join(' | '));
   assert.ok(logged.some((l) => l.includes('brand_new_code')));
+  assert.equal(c.keyAskNeedsTick({ confirm: false, warnings: ['brand_new_code'] }), true, 'an unknown code needs the tick');
   for (const l of c.keyAskWarnLines({ warnings: ['brand_new_code', 'writable_program', 'git_tracked', 'net:h'] })) {
     assert.doesNotMatch(l.text, /^[a-z_]+(:|$)/, 'no code shown raw: ' + l.text);
   }
@@ -396,7 +400,7 @@ test('no emoji, ellipsis or em dash, and never the word "secret", in what the pe
   const words = [];
   const walk = (v) => {
     if (typeof v === 'string') words.push(v);
-    else if (typeof v === 'function') words.push(v('X', 'Y', 'Z'));
+    else if (typeof v === 'function') walk(v('X', 'Y', 'Z')); // a string, or parts of a sentence
     else if (v && typeof v === 'object') Object.values(v).forEach(walk);
   };
   walk(c.KEY_ASK_WORDS);
@@ -450,6 +454,17 @@ test('secret_done is shown only when the machine signed it', async () => {
   noKey.ctx.keyAsk = { ask: { id: 'sk_a', dest: {} }, sid: 'ABCD2345', sent: true, outcome: false };
   await noKey.ctx.onSecretDone(signDone(done));
   assert.equal(noKey.outcomes.length, 0, 'no machine key on this connection: nothing');
+});
+
+test('where it goes: the folder a command runs in, in its sentence', () => {
+  const c = askPage().ctx, W = c.KEY_ASK_WORDS;
+  // The sentence as parts: words, and the path in monospace (code).
+  const text = (parts) => parts.map((p) => typeof p === 'string' ? p : p.code).join('');
+  assert.equal(text(c.keyAskCmdNote('test-box', '/home/u/proj')),
+    'It runs once on test-box, as you, in /home/u/proj. The key goes in as its input, never on the command line.');
+  assert.deepEqual(plain(c.keyAskCmdNote('test-box', '/home/u/my proj')).filter((p) => typeof p !== 'string'), [{ code: '/home/u/my proj' }], 'the path in full, as code');
+  assert.equal(text(c.keyAskCmdNote('test-box', '')), W.cmdNote('test-box'), 'no folder: the sentence as before');
+  assert.match(need('keyAskOpen'), /keyAskCmdNote\(ask\.machine, d\.cwd\)/);
 });
 
 test('the Linux line: amber, in where it goes, for a command whose ask says so', async () => {
