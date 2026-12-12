@@ -168,6 +168,7 @@ func (r *secretRig) connectViewer(priv ed25519.PrivateKey) *secretViewer {
 }
 
 func (v *secretViewer) read() {
+	seen := map[string]bool{}
 	for {
 		var m protocol.Message
 		if err := v.conn.ReadJSON(&m); err != nil {
@@ -186,7 +187,11 @@ func (v *secretViewer) read() {
 		switch in.Type {
 		case protocol.TypeSecretAsk:
 			var ask protocol.SecretAsk
-			if json.Unmarshal(pt, &ask) == nil {
+			// An ask comes again when a viewer joins (the owner handshake
+			// re-sends the open one, and under load that can land after the
+			// ask was first sent): a viewer takes each id once (WIRE.md).
+			if json.Unmarshal(pt, &ask) == nil && !seen[ask.ID] {
+				seen[ask.ID] = true
 				select { // never blocks the reader: its end is waited for
 				case v.asks <- ask:
 				default:
