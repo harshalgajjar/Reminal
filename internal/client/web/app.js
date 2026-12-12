@@ -2035,7 +2035,7 @@
     const KEY_ASK_WORDS = {
       title: 'An agent asks for a key',
       askedBy: 'Asked by',
-      askedByValue: (harness, session, machine) => harness + ' in "' + session + '" on ' + machine,
+      askedByValue: (harness, session, machine) => (harness || 'An agent') + ' in "' + session + '" on ' + machine,
       why: 'Why',
       whyValue: (why) => 'In its words: "' + why + '"',
       keyName: 'Key name',
@@ -2052,6 +2052,7 @@
       decline: 'Decline',
       endsIn: (n) => 'Ends in ' + n + ' min',
       tick: 'I understand, send it anyway',
+      tooLong: 'That\'s too long for a key here. It can be up to 16 KB.',
       sameComputer: 'You\'re on the computer the agent runs on. Type the key rather than paste it: anything copied here can be read by other programs, the agent too.',
       stored: (path) => 'Sent. Saved to ' + path + '.',
       ran: 'Sent. The command finished.',
@@ -2062,6 +2063,7 @@
       expired: 'This ask ran out of time. The agent can ask again.',
       elsewhere: 'Answered on another of your devices.',
       ended: 'This ask closed because the session ended.',
+      cancelled: 'The agent took this ask back. Nothing was sent.',
       guest: 'The agent asked this machine\'s owner for a key.',
       guestOwner: 'To answer, open this session from Machines.',
     };
@@ -2078,8 +2080,12 @@
         text: () => 'This replaces a file that\'s already there.' },
       { re: /^This command sends data over the internet to (.+)\.$/, tone: 'amber',
         text: (m) => 'This command sends data over the internet, to ' + m[1] + '.' },
+      { re: /^This command sends data over the internet\.$/, tone: 'amber',
+        text: () => 'This command sends data over the internet.' },
       { re: /^This program is in the project folder\b/, tone: 'amber',
         text: () => 'This program is inside the project folder, so the agent could have changed it.' },
+      { re: /^This program is in a folder you can change\b/, tone: 'amber',
+        text: () => 'This program is in a folder that programs on this computer can change, so the agent could have changed it.' },
       { re: /^This program downloads and runs a package: (.+)\.$/, tone: 'amber',
         text: (m) => 'This runs a package it downloads first: ' + m[1] + '.' },
     ];
@@ -2201,6 +2207,10 @@
       const n = utf8(text).length;
       return n <= Math.min(maxLen, KEY_ASK_BUCKETS[KEY_ASK_BUCKETS.length - 1]);
     }
+    // More than Send can take: the sheet says so under the field at once.
+    function keyAskTooLong(text, maxLen) {
+      return !!text && utf8(text).length > Math.min(maxLen, KEY_ASK_BUCKETS[KEY_ASK_BUCKETS.length - 1]);
+    }
     const keyAskDeclineAction = (id, hash) => 'secret-decline:' + id + ':' + hexOf(hash);
     const keyAskSeenAction = (id, hash) => 'secret-seen:' + id + ':' + hexOf(hash);
     function keyAskWarnLines(ask) {
@@ -2265,7 +2275,8 @@
         case 'declined': lines.push(mine ? W.declined : W.elsewhere); break;
         case 'expired': lines.push(W.expired); break;
         case 'ended': lines.push(W.ended); break;
-        default: break; // cancelled by the agent: the sheet just goes
+        case 'cancelled': keyAskOutcome([W.cancelled], '', '', true); return; // grey, then it closes
+        default: break;
       }
       keyAskOutcome(lines, sub, out);
     }
@@ -2307,7 +2318,7 @@
       const rows = keyAskEl('div', 'ka-rows');
       const harness = KEY_ASK_HARNESS[ask.harness] || ask.harness;
       const row = (k, v) => rows.append(keyAskEl('div', 'ka-label', k), keyAskEl('div', 'ka-value', v));
-      row(W.askedBy, harness ? W.askedByValue(harness, ask.session, ask.machine) : '"' + ask.session + '" on ' + ask.machine);
+      row(W.askedBy, W.askedByValue(harness, ask.session, ask.machine));
       row(W.why, W.whyValue(ask.why));
       row(W.keyName, ask.name);
       body.append(rows);
@@ -2346,7 +2357,9 @@
       field.setAttribute('data-lpignore', 'true');
       field.setAttribute('data-bwignore', '');
       field.setAttribute('data-form-type', 'other');
-      field.maxLength = ask.max_len;
+      // No maxLength: a browser would cut a long paste short without a word
+      // (and counts characters, not the bytes the machine gets). Past the
+      // limit the sheet says so and Send is off (canSend).
       const show = keyAskEl('button', 'ka-show', W.show);
       show.type = 'button';
       show.addEventListener('click', () => {
@@ -2356,7 +2369,9 @@
         field.focus();
       });
       fieldRow.append(field, show);
-      body.append(fieldRow, keyAskEl('p', 'ka-help', W.help(ask.machine)));
+      const tooLong = keyAskEl('div', 'ka-warn red ka-toolong', W.tooLong);
+      tooLong.hidden = true;
+      body.append(fieldRow, tooLong, keyAskEl('p', 'ka-help', W.help(ask.machine)));
       let tick = null;
       if (red) {
         const label = keyAskEl('label', 'ka-tick');
@@ -2372,7 +2387,12 @@
       decline.type = 'button';
       const ends = keyAskEl('span', 'ka-ends');
       foot.append(send, decline, ends);
-      const canSend = () => { send.disabled = ka.busy || !keyAskFits(field.value, ask.max_len) || (!!tick && !tick.checked); };
+      // Checked on every keystroke: past the limit, the red line shows at once.
+      const canSend = () => {
+        const over = keyAskTooLong(field.value, ask.max_len);
+        tooLong.hidden = !over;
+        send.disabled = ka.busy || over || !keyAskFits(field.value, ask.max_len) || (!!tick && !tick.checked);
+      };
       field.addEventListener('input', canSend);
       if (tick) tick.addEventListener('change', canSend);
       field.addEventListener('keydown', (e) => {
@@ -2472,7 +2492,8 @@
       ka.canSend();
     }
     // The sheet holds the outcome a moment, then closes.
-    function keyAskOutcome(lines, sub, out) {
+    // grey: a line about the ask, not about a key sent (the agent took it back).
+    function keyAskOutcome(lines, sub, out, grey) {
       const ka = keyAsk, sheet = document.getElementById('kasheet');
       if (!ka || !sheet) return;
       ka.outcome = true;
@@ -2480,7 +2501,7 @@
       if (ka.field) ka.field.value = '';
       if (!lines.length) { keyAskClose(); return; }
       const box = keyAskEl('div', 'ka-outcome');
-      for (const l of lines) box.append(keyAskEl('div', '', l));
+      for (const l of lines) box.append(keyAskEl('div', grey ? 'ka-grey' : '', l));
       if (sub) box.append(keyAskEl('div', 'ka-sub', sub), keyAskEl('code', 'ka-dest', out));
       sheet.replaceChildren(keyAskEl('div', 'cl-head'), box);
       sheet.firstChild.append(keyAskEl('div', 'cl-title', KEY_ASK_WORDS.title));

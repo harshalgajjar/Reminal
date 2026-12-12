@@ -212,6 +212,27 @@ const tourShown = (page) => page.evaluate(() => !!document.querySelector('.tour-
   await page.evaluate((a) => onSecretAsk(a), forged);
   await page.waitForTimeout(300);
   check(await page.evaluate(() => document.getElementById('kasheet').hidden && document.getElementById('key-ask-note').hidden), 'an ask changed after the machine signed it shows nothing');
+
+  // Past 16 KiB: the red line under the field at once, Send off; back under, both go.
+  const { ask: big } = makeAsk('sk_ffffffffffffffffffffffffff');
+  await page.evaluate((a) => onSecretAsk(a), big);
+  await page.waitForSelector('#kasheet.open');
+  const lenState = () => page.evaluate(() => ({ line: !document.querySelector('.ka-toolong').hidden, text: document.querySelector('.ka-toolong').textContent, send: document.querySelector('.ka-send').disabled }));
+  await page.fill('#ka-value', 'x'.repeat(16384));
+  const at = await lenState();
+  check(!at.line && !at.send, `at 16 KiB: no line, Send on (${JSON.stringify({ line: at.line, send: at.send })})`);
+  await page.keyboard.type('x');
+  const over = await lenState();
+  check(over.line && over.send && over.text === 'That\'s too long for a key here. It can be up to 16 KB.', `one byte over: the red line, Send off (${JSON.stringify(over)})`);
+  await page.keyboard.press('Backspace');
+  const back = await lenState();
+  check(!back.line && !back.send, 'back under: the line goes, Send on');
+  // The agent takes it back: a grey line, then the sheet closes.
+  await page.evaluate((id) => onSecretDone({ id, outcome: 'cancelled' }), big.id);
+  const grey = await page.evaluate(() => { const e = document.querySelector('.ka-outcome .ka-grey'); return e ? e.textContent : ''; });
+  check(grey === 'The agent took this ask back. Nothing was sent.', `cancelled: the grey line ("${grey}")`);
+  await page.waitForFunction(() => document.getElementById('kasheet').hidden, null, { timeout: 6000 });
+  check(true, 'and the sheet closes');
   await ctx.close();
 }
 

@@ -161,7 +161,7 @@ function askPage({ sid = 'ABCD2345', machineKey = '', device = null, owned = fal
     loadDeviceKeyPair: async () => device, isOwnedMachine: async () => owned,
     // As the page's: the ask is the one on screen from now.
     keyAskOpen: (ask, hash, s) => { opened.push({ id: ask.id, hash: Buffer.from(hash).toString('hex'), sid: s }); ctx.keyAsk = { ask, hash, sid: s, outcome: false }; },
-    keyAskOutcome: (lines, sub, out) => outcomes.push({ lines, sub, out }),
+    keyAskOutcome: (lines, sub, out, grey) => outcomes.push(grey ? { lines, sub, out, grey } : { lines, sub, out }),
   };
   ctx.window = ctx;
   let glue = '';
@@ -171,6 +171,7 @@ function askPage({ sid = 'ABCD2345', machineKey = '', device = null, owned = fal
     'keyAskSheetOpen', 'tourHeldOff', 'hexOf', 'keyAskCanon', 'keyAskHash', 'keyAskWellFormed', 'keyAskVerify', 'keyAskPad',
     'keyAskSeal', 'keyAskAnswerAction', 'keyAskFits', 'keyAskWarnLines', 'keyAskSameComputer', 'shellQuote',
     'onSecretAsk', 'onSecretDone', 'keyAskShowNote', 'keyAskHideNote']) glue += need(n) + '\n';
+  for (const n of ['keyAskTooLong']) glue += fnSrc(app, n) + '\n'; // asserted where used
   glue += 'let _x25519Native = null;\n';
   vm.runInNewContext(glue + '\nthis.__keep = { utf8, KEY_ASK_WORDS, KEY_ASK_BUCKETS, keyAskDeclineAction, keyAskSeenAction };', ctx);
   Object.assign(ctx, ctx.__keep);
@@ -355,6 +356,30 @@ test('warnings: the machine\'s lines in the sheet\'s words, red first, and the t
   }
   // A line this page does not know is shown as the machine wrote it.
   assert.deepEqual(plain(c.keyAskWarnLines({ warnings: ['Something new.'] })), [{ tone: 'amber', text: 'Something new.' }]);
+  // The signed words for the two lines added later.
+  assert.deepEqual(plain(c.keyAskWarnLines({ warnings: ['This command sends data over the internet.'] })),
+    [{ tone: 'amber', text: 'This command sends data over the internet.' }]);
+  assert.deepEqual(plain(c.keyAskWarnLines({ warnings: ['This program is in a folder you can change, so the agent could have changed it.'] })),
+    [{ tone: 'amber', text: 'This program is in a folder that programs on this computer can change, so the agent could have changed it.' }]);
+});
+
+test('asked by: with no program name, "An agent"', () => {
+  const W = askPage().ctx.KEY_ASK_WORDS;
+  assert.equal(W.askedByValue('', 'api-work', 'test-box'), 'An agent in "api-work" on test-box');
+  assert.equal(W.askedByValue('Claude Code', 'api-work', 'test-box'), 'Claude Code in "api-work" on test-box');
+});
+
+test('over 16 KiB: a red line under the field as soon as it passes, and Send off', () => {
+  const c = askPage().ctx;
+  assert.equal(c.KEY_ASK_WORDS.tooLong, 'That\'s too long for a key here. It can be up to 16 KB.');
+  assert.equal(c.keyAskTooLong('x'.repeat(16384), 16384), false, 'at the limit: fine');
+  assert.equal(c.keyAskTooLong('x'.repeat(16385), 16384), true, 'one byte over');
+  assert.equal(c.keyAskTooLong('é'.repeat(8193), 16384), true, 'counted as UTF-8 bytes');
+  assert.equal(c.keyAskTooLong('', 16384), false);
+  // The sheet's own check, on every input: the line shown, Send off.
+  const open = need('keyAskOpen');
+  assert.match(open, /tooLong\.hidden = !over/);
+  assert.match(open, /send\.disabled = ka\.busy \|\| over \|\|/);
 });
 
 test('no emoji, ellipsis or em dash, and never the word "secret", in what the person reads', () => {
@@ -390,7 +415,8 @@ test('outcome lines: as sent from here, and as answered elsewhere', async () => 
   assert.deepEqual(run({ outcome: 'stored', path: '/x' }, false), [{ lines: [W.elsewhere], sub: '', out: '' }]);
   assert.deepEqual(run({ outcome: 'expired' }, false), [{ lines: [W.expired], sub: '', out: '' }]);
   assert.deepEqual(run({ outcome: 'ended' }, false), [{ lines: [W.ended], sub: '', out: '' }]);
-  assert.deepEqual(run({ outcome: 'cancelled' }, false), [{ lines: [], sub: '', out: '' }]);
+  // The agent took it back: a grey line, then the sheet closes.
+  assert.deepEqual(run({ outcome: 'cancelled' }, false), [{ lines: ['The agent took this ask back. Nothing was sent.'], sub: '', out: '', grey: true }]);
   // Another ask's done: nothing.
   const p = askPage();
   p.ctx.keyAsk = { ask: { id: 'sk_a', dest: {} }, sid: 'ABCD2345', sent: true, outcome: false };
