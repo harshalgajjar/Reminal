@@ -213,6 +213,16 @@ const tourShown = (page) => page.evaluate(() => !!document.querySelector('.tour-
   await page.waitForTimeout(300);
   check(await page.evaluate(() => document.getElementById('kasheet').hidden && document.getElementById('key-ask-note').hidden), 'an ask changed after the machine signed it shows nothing');
 
+  // Warning codes as the machine sends them: the signed lines, never a code.
+  const { ask: warned } = makeAsk('sk_gggggggggggggggggggggggggg', { warnings: ['writable_program', 'git_tracked', 'net:api.github.com', 'some_future_code'], confirm: true });
+  await page.evaluate((a) => onSecretAsk(a), warned);
+  await page.waitForSelector('#kasheet.open');
+  const shown = await page.evaluate(() => ({ warns: [...document.querySelectorAll('#kasheet .ka-warn:not(.ka-toolong)')].map((e) => e.className.replace('ka-warn ', '') + ': ' + e.textContent), tick: !!document.querySelector('.ka-tick input') }));
+  check(shown.warns.length >= 3 && shown.warns[0].startsWith('red: This file is in a git project') && shown.warns.every((w) => !/_|some_future/.test(w)),
+    `codes shown as the signed lines, red first, no code raw (${shown.warns.join(' | ')})`);
+  check(shown.tick, 'a red line brings the tick');
+  await page.evaluate((id) => { onSecretDone({ id, outcome: 'cancelled' }); keyAskClose(); }, warned.id);
+
   // Past 16 KiB: the red line under the field at once, Send off; back under, both go.
   const { ask: big } = makeAsk('sk_ffffffffffffffffffffffffff');
   await page.evaluate((a) => onSecretAsk(a), big);

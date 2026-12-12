@@ -171,7 +171,7 @@ function askPage({ sid = 'ABCD2345', machineKey = '', device = null, owned = fal
     'keyAskSheetOpen', 'tourHeldOff', 'hexOf', 'keyAskCanon', 'keyAskHash', 'keyAskWellFormed', 'keyAskVerify', 'keyAskPad',
     'keyAskSeal', 'keyAskAnswerAction', 'keyAskFits', 'keyAskWarnLines', 'keyAskSameComputer', 'shellQuote',
     'onSecretAsk', 'onSecretDone', 'keyAskShowNote', 'keyAskHideNote']) glue += need(n) + '\n';
-  for (const n of ['keyAskTooLong']) glue += fnSrc(app, n) + '\n'; // asserted where used
+  for (const n of ['keyAskTooLong', 'keyAskNeedsTick']) glue += fnSrc(app, n) + '\n'; // asserted where used
   glue += 'let _x25519Native = null;\n';
   vm.runInNewContext(glue + '\nthis.__keep = { utf8, KEY_ASK_WORDS, KEY_ASK_BUCKETS, keyAskDeclineAction, keyAskSeenAction };', ctx);
   Object.assign(ctx, ctx.__keep);
@@ -332,15 +332,10 @@ test('an owner connected as one gets the sheet; a bad signature or an ended ask 
   assert.equal(p.noteEl.hidden, true);
 });
 
-test('warnings: the machine\'s lines in the sheet\'s words, red first, and the tick', async () => {
-  const c = askPage().ctx;
+test('warnings: every code the machine sends, in the sheet\'s words, red first', async () => {
+  const p = askPage(), c = p.ctx;
   const { ask } = await makeAsk({ confirm: true, warnings: [
-    'This replaces a file that is already there.',
-    'This folder syncs to iCloud. The key will be copied there.',
-    'This file is in a git project and is not ignored. It could be committed.',
-    'This command sends data over the internet to api.example.com.',
-    'This program downloads and runs a package: npx wrangler.',
-    'This program is in the project folder, so the agent could have changed it.',
+    'overwrite', 'synced:iCloud Drive', 'git_tracked', 'net:api.example.com', 'downloads:npx wrangler', 'project_program', 'writable_program', 'net',
   ] });
   assert.deepEqual(plain(c.keyAskWarnLines(ask)), [
     { tone: 'red', text: 'This folder syncs to iCloud Drive, so the key will be copied there too.' },
@@ -349,18 +344,32 @@ test('warnings: the machine\'s lines in the sheet\'s words, red first, and the t
     { tone: 'amber', text: 'This command sends data over the internet, to api.example.com.' },
     { tone: 'amber', text: 'This runs a package it downloads first: npx wrangler.' },
     { tone: 'amber', text: 'This program is inside the project folder, so the agent could have changed it.' },
+    { tone: 'amber', text: 'This program is in a folder that programs on this computer can change, so the agent could have changed it.' },
+    { tone: 'amber', text: 'This command sends data over the internet.' },
   ]);
-  for (const w of ['Dropbox', 'OneDrive', 'Google Drive']) {
-    assert.deepEqual(plain(c.keyAskWarnLines({ warnings: ['This folder syncs to ' + w + '. The key will be copied there.'] })),
+  for (const w of ['Dropbox', 'OneDrive', 'Google Drive', 'a cloud service']) {
+    assert.deepEqual(plain(c.keyAskWarnLines({ warnings: ['synced:' + w] })),
       [{ tone: 'red', text: 'This folder syncs to ' + w + ', so the key will be copied there too.' }]);
   }
-  // A line this page does not know is shown as the machine wrote it.
-  assert.deepEqual(plain(c.keyAskWarnLines({ warnings: ['Something new.'] })), [{ tone: 'amber', text: 'Something new.' }]);
-  // The signed words for the two lines added later.
-  assert.deepEqual(plain(c.keyAskWarnLines({ warnings: ['This command sends data over the internet.'] })),
-    [{ tone: 'amber', text: 'This command sends data over the internet.' }]);
-  assert.deepEqual(plain(c.keyAskWarnLines({ warnings: ['This program is in a folder you can change, so the agent could have changed it.'] })),
-    [{ tone: 'amber', text: 'This program is in a folder that programs on this computer can change, so the agent could have changed it.' }]);
+  assert.deepEqual(plain(c.keyAskWarnLines({ warnings: ['downloads:pnpm dlx foo'] })), [{ tone: 'amber', text: 'This runs a package it downloads first: pnpm dlx foo.' }]);
+  assert.deepEqual(plain(c.keyAskWarnLines({ warnings: ['downloads:npx'] })), [{ tone: 'amber', text: 'This runs a package it downloads first: npx.' }]);
+  // A code this page does not know (or one missing its fill) is never shown
+  // raw: it is dropped, and said on the console.
+  const logged = [];
+  c.console = { warn: (...a) => logged.push(a.join(' ')), log() {}, error() {} };
+  const before = p.ctx.keyAskWarnLines({ warnings: ['writable_program'] }).length;
+  assert.deepEqual(plain(c.keyAskWarnLines({ warnings: ['brand_new_code', 'synced:', 'downloads:', 'This replaces a file that is already there.', 'overwrite'] })),
+    [{ tone: 'amber', text: 'This replaces a file that\'s already there.' }]);
+  assert.equal(before, 1);
+  assert.equal(logged.length, 4, 'each dropped code is logged: ' + logged.join(' | '));
+  assert.ok(logged.some((l) => l.includes('brand_new_code')));
+  for (const l of c.keyAskWarnLines({ warnings: ['brand_new_code', 'writable_program', 'git_tracked', 'net:h'] })) {
+    assert.doesNotMatch(l.text, /^[a-z_]+(:|$)/, 'no code shown raw: ' + l.text);
+  }
+  // The tick: confirm, or any red line.
+  assert.equal(c.keyAskNeedsTick({ confirm: false, warnings: ['git_tracked'] }), true);
+  assert.equal(c.keyAskNeedsTick({ confirm: true, warnings: [] }), true);
+  assert.equal(c.keyAskNeedsTick({ confirm: false, warnings: ['overwrite', 'net:h', 'writable_program'] }), false);
 });
 
 test('asked by: with no program name, "An agent"', () => {
@@ -408,6 +417,13 @@ test('outcome lines: as sent from here, and as answered elsewhere', async () => 
   assert.deepEqual(run({ outcome: 'stored', path: '/h/p/.k' }, true), [{ lines: ['Sent. Saved to /h/p/.k.'], sub: '', out: '' }]);
   assert.deepEqual(run({ outcome: 'ran', exit: 0 }, true), [{ lines: [W.ran], sub: '', out: '' }]);
   assert.deepEqual(run({ outcome: 'ran', exit: 0, withheld: true }, true), [{ lines: [W.ran, W.withheld], sub: '', out: '' }]);
+  // What a command printed (redacted on the machine) shows under its line.
+  assert.deepEqual(run({ outcome: 'ran', exit: 0, withheld: false, output: 'Set secret X for o/r' }, true),
+    [{ lines: [W.ran], sub: W.printed, out: 'Set secret X for o/r' }]);
+  assert.deepEqual(run({ outcome: 'ran', exit: 0, output: 'y'.repeat(5000) }, true)[0].out.length, 4096, 'at most 4 KiB');
+  // Failed with no exit (a file not written, a command that did not start):
+  // no signed line yet, so the sheet only closes.
+  assert.deepEqual(run({ outcome: 'failed' }, true), [{ lines: [], sub: '', out: '' }]);
   assert.deepEqual(run({ outcome: 'failed', exit: 1, withheld: false, output: 'no such repo' }, true),
     [{ lines: ['Sent, but the command failed (exit 1). The key wasn\'t kept, and the agent can ask again.'], sub: W.printed, out: 'no such repo' }]);
   assert.deepEqual(run({ outcome: 'failed', exit: 2, withheld: true, output: 'x' }, true), [{ lines: [W.failed(2), W.withheld], sub: '', out: '' }]);

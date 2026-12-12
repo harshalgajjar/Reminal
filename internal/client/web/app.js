@@ -2067,28 +2067,20 @@
       guest: 'The agent asked this machine\'s owner for a key.',
       guestOwner: 'To answer, open this session from Machines.',
     };
-    // The machine's warning lines (secret_ask.warnings) as the person reads
-    // them: each known line in the sheet's words, red (a copy of the key may
-    // end up elsewhere: the person ticks before Send) or amber (worth a
-    // look). A line not known here is shown as the machine wrote it.
-    const KEY_ASK_WARNINGS = [
-      { re: /^This folder syncs to (iCloud|Dropbox|OneDrive|Google Drive)\b/, tone: 'red',
-        text: (m) => 'This folder syncs to ' + (m[1] === 'iCloud' ? 'iCloud Drive' : m[1]) + ', so the key will be copied there too.' },
-      { re: /^This file is in a git project and is not ignored\b/, tone: 'red',
-        text: () => 'This file is in a git project and isn\'t ignored, so it could be committed.' },
-      { re: /^This replaces a file that is already there\b/, tone: 'amber',
-        text: () => 'This replaces a file that\'s already there.' },
-      { re: /^This command sends data over the internet to (.+)\.$/, tone: 'amber',
-        text: (m) => 'This command sends data over the internet, to ' + m[1] + '.' },
-      { re: /^This command sends data over the internet\.$/, tone: 'amber',
-        text: () => 'This command sends data over the internet.' },
-      { re: /^This program is in the project folder\b/, tone: 'amber',
-        text: () => 'This program is inside the project folder, so the agent could have changed it.' },
-      { re: /^This program is in a folder you can change\b/, tone: 'amber',
-        text: () => 'This program is in a folder that programs on this computer can change, so the agent could have changed it.' },
-      { re: /^This program downloads and runs a package: (.+)\.$/, tone: 'amber',
-        text: (m) => 'This runs a package it downloads first: ' + m[1] + '.' },
-    ];
+    // The machine's warnings (secret_ask.warnings) are codes, `kind` or
+    // `kind:fill`; here each is the line the person reads: red (a copy of
+    // the key may end up elsewhere: the person ticks before Send) or amber
+    // (worth a look). fill: 'need' (the code must carry it), 'may' (a
+    // different line without), or absent (none).
+    const KEY_ASK_WARNINGS = {
+      synced: { tone: 'red', fill: 'need', text: (s) => 'This folder syncs to ' + s + ', so the key will be copied there too.' },
+      git_tracked: { tone: 'red', text: () => 'This file is in a git project and isn\'t ignored, so it could be committed.' },
+      overwrite: { tone: 'amber', text: () => 'This replaces a file that\'s already there.' },
+      net: { tone: 'amber', fill: 'may', text: (h) => h ? 'This command sends data over the internet, to ' + h + '.' : 'This command sends data over the internet.' },
+      project_program: { tone: 'amber', text: () => 'This program is inside the project folder, so the agent could have changed it.' },
+      writable_program: { tone: 'amber', text: () => 'This program is in a folder that programs on this computer can change, so the agent could have changed it.' },
+      downloads: { tone: 'amber', fill: 'need', text: (p) => 'This runs a package it downloads first: ' + p + '.' },
+    };
     // The program in front (secret_ask.harness, its command name) by the
     // name a person knows it by: as `reminal integrate` names them.
     const KEY_ASK_HARNESS = {
@@ -2213,11 +2205,25 @@
     }
     const keyAskDeclineAction = (id, hash) => 'secret-decline:' + id + ':' + hexOf(hash);
     const keyAskSeenAction = (id, hash) => 'secret-seen:' + id + ':' + hexOf(hash);
+    // The ask's warning codes as lines, red first (the sort keeps the
+    // machine's order within each). A code this page does not know, or one
+    // without the fill it needs (or with one it takes none of), is never
+    // shown as it came: it is dropped and said on the console.
     function keyAskWarnLines(ask) {
-      return ask.warnings.map((w) => {
-        for (const k of KEY_ASK_WARNINGS) { const m = w.match(k.re); if (m) return { tone: k.tone, text: k.text(m) }; }
-        return { tone: 'amber', text: w };
-      }).sort((a, b) => (a.tone === b.tone ? 0 : a.tone === 'red' ? -1 : 1));
+      const out = [];
+      for (const w of ask.warnings) {
+        const i = w.indexOf(':');
+        const kind = i < 0 ? w : w.slice(0, i), fill = i < 0 ? '' : w.slice(i + 1).trim();
+        const k = Object.prototype.hasOwnProperty.call(KEY_ASK_WARNINGS, kind) ? KEY_ASK_WARNINGS[kind] : null;
+        if (!k || (k.fill === 'need' && !fill) || (!k.fill && i >= 0)) { console.warn('key ask: warning not shown (unknown to this page):', w); continue; }
+        out.push({ tone: k.tone, text: k.text(fill) });
+      }
+      return out.sort((a, b) => (a.tone === b.tone ? 0 : a.tone === 'red' ? -1 : 1));
+    }
+    // The person ticks "I understand" before Send: the machine says so
+    // (confirm), or a red line is shown.
+    function keyAskNeedsTick(ask) {
+      return !!ask.confirm || keyAskWarnLines(ask).some((w) => w.tone === 'red');
     }
     // This page runs on the computer the session does: it was opened from
     // that computer's own relay (`reminal` serving on loopback).
@@ -2264,7 +2270,9 @@
         case 'ran':
           if (!mine) { lines.push(W.elsewhere); break; }
           lines.push(W.ran);
+          // What it printed (redacted on the machine), or that it was withheld.
           if (done.withheld) lines.push(W.withheld);
+          else if (typeof done.output === 'string' && done.output) { sub = W.printed; out = done.output.slice(0, 4096); }
           break;
         case 'failed':
           if (!mine) { lines.push(W.elsewhere); break; }
@@ -2340,7 +2348,7 @@
         for (const w of warns) box.append(keyAskEl('div', 'ka-warn ' + w.tone, w.text));
         body.append(box);
       }
-      const red = ask.confirm || warns.some((w) => w.tone === 'red');
+      const red = keyAskNeedsTick(ask);
       // The field: never in a form, never filled by the browser or a
       // password manager, masked until Show.
       const fieldRow = keyAskEl('div', 'ka-field');
