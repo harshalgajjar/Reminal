@@ -199,14 +199,14 @@ func secretFileDest(path string, overwrite bool, cwd string) (*secretWhere, erro
 			return nil, errors.New(why)
 		}
 		w.replace = true
-		w.warnings = append(w.warnings, "This replaces a file that is already there.")
+		w.warnings = append(w.warnings, "overwrite")
 	}
 	if svc := secretSyncedFolder(real, homeReal); svc != "" {
-		w.warnings = append(w.warnings, "This folder syncs to "+svc+". The key will be copied there.")
+		w.warnings = append(w.warnings, "synced:"+svc)
 		w.confirm = true
 	}
 	if secretGitNotIgnored(parentReal, base) {
-		w.warnings = append(w.warnings, "This file is in a git project and is not ignored. It could be committed.")
+		w.warnings = append(w.warnings, "git_tracked")
 		w.confirm = true
 	}
 	w.dest = protocol.SecretDest{Kind: "file", Path: abs, Argv: []string{}, Resolved: real, Overwrite: w.replace}
@@ -224,7 +224,7 @@ func secretSyncedFolder(p, home string) string {
 	rel = filepath.ToSlash(rel)
 	switch {
 	case strings.HasPrefix(rel, "Library/Mobile Documents/"), strings.HasPrefix(rel, "iCloudDrive/"):
-		return "iCloud"
+		return "iCloud Drive"
 	case strings.HasPrefix(rel, "Library/CloudStorage/"):
 		l := strings.ToLower(rel)
 		switch {
@@ -319,23 +319,23 @@ func secretCommandDest(argv []string, cwd string) (*secretWhere, error) {
 	w := &secretWhere{progID: id}
 	switch {
 	case secretPackageRunners[name] && len(argv) > 1:
-		w.warnings = append(w.warnings, "This program downloads and runs a package: "+name+" "+argv[1]+".")
+		w.warnings = append(w.warnings, "downloads:"+name+" "+argv[1])
 	case (name == "pnpm" || name == "yarn") && len(argv) > 2 && argv[1] == "dlx":
-		w.warnings = append(w.warnings, "This program downloads and runs a package: "+name+" dlx "+argv[2]+".")
+		w.warnings = append(w.warnings, "downloads:"+name+" dlx "+argv[2])
 	case secretPackageRunners[name]:
-		w.warnings = append(w.warnings, "This program downloads and runs a package: "+name+".")
+		w.warnings = append(w.warnings, "downloads:"+name)
 	}
 	if secretNetSenders[name] {
 		if host := secretHostInArgs(argv[1:]); host != "" {
-			w.warnings = append(w.warnings, "This command sends data over the internet to "+host+".")
+			w.warnings = append(w.warnings, "net:"+host)
 		} else {
-			w.warnings = append(w.warnings, "This command sends data over the internet.")
+			w.warnings = append(w.warnings, "net")
 		}
 	}
 	if secretUnder(real, cwd) || secretUnder(prog, cwd) {
-		w.warnings = append(w.warnings, "This program is in the project folder, so the agent could have changed it.")
+		w.warnings = append(w.warnings, "project_program")
 	} else if userCanChange(real) {
-		w.warnings = append(w.warnings, "This program is in a folder you can change, so the agent could have changed it.")
+		w.warnings = append(w.warnings, "writable_program")
 	}
 	w.dest = protocol.SecretDest{Kind: "command", Argv: append([]string{}, argv...), Resolved: prog, Cwd: cwd}
 	return w, nil

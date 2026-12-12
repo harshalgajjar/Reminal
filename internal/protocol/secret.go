@@ -71,6 +71,9 @@ type SecretDone struct {
 	Exit     *int   `json:"exit,omitempty"`
 	Withheld bool   `json:"withheld,omitempty"`
 	Path     string `json:"path,omitempty"`
+	// Output is a command's output (at most 4 KiB), only when it did not
+	// show the key.
+	Output string `json:"output,omitempty"`
 }
 
 // How an ask ends.

@@ -599,6 +599,7 @@ func (a *Agent) deliverSecret(s *secretAsk, value []byte) (SecretResult, protoco
 		done.Withheld = true
 	} else {
 		res.Output = clipUTF8(out, secretAgentOutCap)
+		done.Output = res.Output
 	}
 	wipe(out)
 	return res, done
