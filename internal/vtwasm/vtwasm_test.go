@@ -292,13 +292,24 @@ func TestACallPastItsTimeLimitIsAnError(t *testing.T) {
 // lines a resize took about 0.2 s here, 0.6 s under -race, and on a loaded
 // runner it passed callLimit (2 s): the instance was closed and the session's
 // terminal stopped for good. Still bounded: past formatLimit it fails.
+//
+// Both halves need a resize that outlasts the time a limit takes to stop a
+// call. A limit stops a call from other goroutines (its timer, then wazero's
+// watch on the call's context) while the call runs in the module's code, and
+// with one P (GOMAXPROCS=1) those wait for the scheduler to preempt the call,
+// which it does only once the call has run about 10 ms. A scrollback of 1000
+// lines re-wrapped in about 10 ms, so at -cpu 1 a resize under a 1 ms limit
+// often finished before the limit could reach it: the bound held, the test
+// failed (about 2 runs in 5). A full scrollback of 20000 long lines takes
+// about 0.15 s, 0.5 s under -race: many times that, and load only makes it
+// longer on the clock the limit is counted on here.
 func TestAResizeIsBoundedAsAFormatIsNotAsOneCall(t *testing.T) {
-	v, err := New(200, 50, 1000)
+	v, err := New(200, 50, 20000)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer v.Close()
-	if _, err := v.Write([]byte(strings.Repeat(strings.Repeat("alpha beta ", 17)+"\r\n", 2000))); err != nil {
+	if _, err := v.Write(long); err != nil {
 		t.Fatal(err)
 	}
 	savedCall, savedFormat := callLimit, formatLimit
