@@ -1,0 +1,84 @@
+{
+  "_": "request_secret wire test vector (WIRE.md sections 2 to 5), made with node:crypto from fixed keys. Every key below is a test key.",
+  "session_id": "ABCD2345",
+  "machine_seed_hex": "1111111111111111111111111111111111111111111111111111111111111111",
+  "machine_pub": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc=",
+  "ask_x25519_priv_hex": "2222222222222222222222222222222222222222222222222222222222222222",
+  "eph_x25519_priv_hex": "3333333333333333333333333333333333333333333333333333333333333333",
+  "device_seed_hex": "4444444444444444444444444444444444444444444444444444444444444444",
+  "device_pub": "11l5O7wTooGagnx2rbb7qKSa7gB/SfLQmS2ZuCWtLEg=",
+  "gcm_nonce_hex": "555555555555555555555555",
+  "proof_nonce": "ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZm",
+  "proof_unix": 1765440000,
+  "ask": {
+    "id": "sk_abcdefghijklmnopqrstuvwxyz",
+    "pub": "D6poTtKIZ7l/Smot7l34zpdOdrcBjj8iocTPJnhXDyA=",
+    "expires": 1765450000,
+    "session": "api-work",
+    "machine": "test-box",
+    "harness": "claude",
+    "name": "GH_DEPLOY_TOKEN",
+    "why": "To set the deploy token as a GitHub secret. \"Quoted\", \\ slashed, <b> & </b>, café.",
+    "dest": {
+      "kind": "command",
+      "path": "",
+      "argv": [
+        "gh",
+        "secret",
+        "set",
+        "GH_DEPLOY_TOKEN",
+        "--repo",
+        "o/r"
+      ],
+      "resolved": "/usr/bin/gh",
+      "cwd": "/home/u/proj",
+      "overwrite": false
+    },
+    "warnings": [
+      "This command sends data over the internet to api.github.com."
+    ],
+    "confirm": false,
+    "max_len": 16384,
+    "machine_sig": "XtzmdrIlkx0rqrBsz8CFNjfHf5QXhoOgiy7RPe2qAQziIy+fJi/6uNVgLKbR92lJm2FGWdpiue/k9D5n2crrBg=="
+  },
+  "canonical": "{\"confirm\":false,\"dest\":{\"argv\":[\"gh\",\"secret\",\"set\",\"GH_DEPLOY_TOKEN\",\"--repo\",\"o/r\"],\"cwd\":\"/home/u/proj\",\"kind\":\"command\",\"overwrite\":false,\"path\":\"\",\"resolved\":\"/usr/bin/gh\"},\"expires\":1765450000,\"harness\":\"claude\",\"id\":\"sk_abcdefghijklmnopqrstuvwxyz\",\"machine\":\"test-box\",\"max_len\":16384,\"name\":\"GH_DEPLOY_TOKEN\",\"pub\":\"D6poTtKIZ7l/Smot7l34zpdOdrcBjj8iocTPJnhXDyA=\",\"session\":\"api-work\",\"warnings\":[\"This command sends data over the internet to api.github.com.\"],\"why\":\"To set the deploy token as a GitHub secret. \\\"Quoted\\\", \\\\ slashed, <b> & </b>, café.\"}",
+  "ask_hash_hex": "af1beda3e48cf8257ed672bccc958fe44384ec0ac631eed5cedf8f920d51ddf8",
+  "sig_msg_hex": "72656d696e616c2d7365637265742d61736b2d76314142434432333435af1beda3e48cf8257ed672bccc958fe44384ec0ac631eed5cedf8f920d51ddf8",
+  "answers": [
+    {
+      "value": "ghp_0123456789abcdefghijklmnopqrstuvwxyzAB",
+      "epk": "ew1H2TQn+DERYHgcfHM/2J+IlwrvSQ2KoO4ZpMuKGxQ=",
+      "ct_sha256": "f1bcfbeb42ec4d87366aaadf1ac3f439ac3cbacbc11553b5f16e6f5753ecb7d9",
+      "ct_len": 1056,
+      "ct": "VVVVVVVVVVVVVVVVt+jWZ9dpc5Vw9eMRNuRYu7C2arwL9ECiUGvQXlb4gq/GnnSq6kzYHG9n7Bt2TvwRBRRb7YUk6Bn/rP3YTkrtzjUMD/GImqHdJtHZ4K81R7ioLMnQ3aoJ2D5LGKFoKJ3uN4I8+Gx+FveXAcwRBHWj2Zp4AgEB62NH/G8PIRfyqkj+sDwcVgy5acQ94j2Rdp0njWlkiK41rFMz5jHs5zxAdhQGWYyp1nSS8PYwLPfF5DxMprBoT6cZ0trEOnIVA1iRO0FJV1GJiTBOe9kKsfA1yqB5nCnQfDgcThrFLLBDXxsTdTe+XjmffJsyCkosyo0wwX5lBVG3WZGRoxLz4Kw20sCMnLiyYr/gg2MeoIpc5lN9ppyYKyjA4EIlCuZLdePj+25jl//YJc6Ji3RIdnwp8Jcd5cYWVJmhIk/TXlFWQRejUI37AdE++SXQFNZFJY7E2ipOhleV7/2+w98DQIOkhwQDdqLWeCVptF62LHIHRj8ZPSIUHNzjEZup+xa/t5vMYETnAkGswk3fka5gelh5S0yHvWPR2XVF4pOFXNoN7PunZ87aAu5NhaDNLFzQO+AXenFviAtpjPJh822z787Vach5Npx+HgpaudGiE1nELqRBcSUkWcWXg4/P7cXh9XjfdGVRUkZpEbWoxlMRyI36th/yly8EJa1TG/o35OJDPvkWKq44EyR/diU/P5ROqNI1g6S0zRGmg7nXgBIYxfT5/t9+x2xhLtha3a0a9BBSXa2UXAKxuu+8VpGKdgMwTPzCtBf8nCIF0HwQ5ASd5R5xhJaYe7VPJrJOST6YE4JE+nSDDMJ4w3jiZGRT66CIx9hJVp+d+9Tth5qzM3Vo0L+/hReWRSoobH4khE8AuVC8lpHuhVyRSZCRJmfi0P2N0At2MysF+K/xcuD9RsBmUbh6WjKLcnnwbh7sUjf/vocwK1N3PBJ7wjhj0AcdbjcmvV/KS6Fv2+pOKNBSXZXh0ZYqZtf32IGywfZ1psvjt48PjlbKTZJoBfhKDMaNGFjxpVwo4dH3bEDhhe/fnR50BsSyF8GNtmIsdHqHfLIhGeQBvhdhy193FQLICd7F4dyTMiHyyOliPxdAX+OKHU8Dy5cAjGGnUDC9LzQBBeq66w0bmYjFjbXXmf6XM739AqRn1sf0DKcgV8nE6JHD2B5pQTMZBaJ5p8RsfktS6BtpIPlg4rbjnXwnwtz0JrS3jI7NiAQ5uVObgMTpXJ8PQI5tTUYMT73vGaEJbhANLCeUrOomoQDUK98X4Jy1r8Da8nuqDLY4AfcqpfDZPrT3rwSVPcwnumX7XCTKoC3bEptXg2a7SDR9h1sziGSMsZkCBB31PORwZ6zKg2Yot+4a3j7lWgA5c66s7Mt2nUwmmVmcTIiWDZCSdsOE",
+      "action": "secret-answer:sk_abcdefghijklmnopqrstuvwxyz:af1beda3e48cf8257ed672bccc958fe44384ec0ac631eed5cedf8f920d51ddf8:5e38d7644a229fbca6018ab03f3e13ce89788100010443ebba10cd01c2acc42c",
+      "device_sig": "U8qyPDNr3kqyRcWDcxQlAw93ty3S6IyPSLePzqWEB9m4UsWpkY9Uf7lg907uvtpUmUh4N5jTXgHFJcH+EOXLDw=="
+    },
+    {
+      "value": "-----BEGIN KEY-----\nline two\n-----END KEY-----\n",
+      "epk": "ew1H2TQn+DERYHgcfHM/2J+IlwrvSQ2KoO4ZpMuKGxQ=",
+      "ct_sha256": "2760f76e73f95916755e69764f9b40be7494670e6cb36a7d46a8269347e46b7f",
+      "ct_len": 1056,
+      "ct": "VVVVVVVVVVVVVVVVt+jWYp0sLudthpRlS59Ox83WJvNFvQjOW2rXUR3gmK6jwyj1tBXoJFw/3iRuIdE8KDlR7YUk6Bn/rP3YTkrtzjUMD/GImqHdJtHZ4K81R7ioLMnQ3aoJ2D5LGKFoKJ3uN4I8+Gx+FveXAcwRBHWj2Zp4AgEB62NH/G8PIRfyqkj+sDwcVgy5acQ94j2Rdp0njWlkiK41rFMz5jHs5zxAdhQGWYyp1nSS8PYwLPfF5DxMprBoT6cZ0trEOnIVA1iRO0FJV1GJiTBOe9kKsfA1yqB5nCnQfDgcThrFLLBDXxsTdTe+XjmffJsyCkosyo0wwX5lBVG3WZGRoxLz4Kw20sCMnLiyYr/gg2MeoIpc5lN9ppyYKyjA4EIlCuZLdePj+25jl//YJc6Ji3RIdnwp8Jcd5cYWVJmhIk/TXlFWQRejUI37AdE++SXQFNZFJY7E2ipOhleV7/2+w98DQIOkhwQDdqLWeCVptF62LHIHRj8ZPSIUHNzjEZup+xa/t5vMYETnAkGswk3fka5gelh5S0yHvWPR2XVF4pOFXNoN7PunZ87aAu5NhaDNLFzQO+AXenFviAtpjPJh822z787Vach5Npx+HgpaudGiE1nELqRBcSUkWcWXg4/P7cXh9XjfdGVRUkZpEbWoxlMRyI36th/yly8EJa1TG/o35OJDPvkWKq44EyR/diU/P5ROqNI1g6S0zRGmg7nXgBIYxfT5/t9+x2xhLtha3a0a9BBSXa2UXAKxuu+8VpGKdgMwTPzCtBf8nCIF0HwQ5ASd5R5xhJaYe7VPJrJOST6YE4JE+nSDDMJ4w3jiZGRT66CIx9hJVp+d+9Tth5qzM3Vo0L+/hReWRSoobH4khE8AuVC8lpHuhVyRSZCRJmfi0P2N0At2MysF+K/xcuD9RsBmUbh6WjKLcnnwbh7sUjf/vocwK1N3PBJ7wjhj0AcdbjcmvV/KS6Fv2+pOKNBSXZXh0ZYqZtf32IGywfZ1psvjt48PjlbKTZJoBfhKDMaNGFjxpVwo4dH3bEDhhe/fnR50BsSyF8GNtmIsdHqHfLIhGeQBvhdhy193FQLICd7F4dyTMiHyyOliPxdAX+OKHU8Dy5cAjGGnUDC9LzQBBeq66w0bmYjFjbXXmf6XM739AqRn1sf0DKcgV8nE6JHD2B5pQTMZBaJ5p8RsfktS6BtpIPlg4rbjnXwnwtz0JrS3jI7NiAQ5uVObgMTpXJ8PQI5tTUYMT73vGaEJbhANLCeUrOomoQDUK98X4Jy1r8Da8nuqDLY4AfcqpfDZPrT3rwSVPcwnumX7XCTKoC3bEptXg2a7SDR9h1sziGSMsZkCBB31PORwZ6zKg2Yot+4a3j7lWgA5c66s7MtvZwSpwl7a1UO3mtpBtm95",
+      "action": "secret-answer:sk_abcdefghijklmnopqrstuvwxyz:af1beda3e48cf8257ed672bccc958fe44384ec0ac631eed5cedf8f920d51ddf8:ee3d1f72a82a6f9b200b241b28090dac2fe1e05492cb1b2801589b6a944022f7",
+      "device_sig": "9it/lZwXlj3pE7Kas0mBDz2AQSesK4wIF+30g9MQtb2lG+2uqAqRDYXqYKJRJWpgdDYFSU+8gX155GTFl2GTAg=="
+    },
+    {
+      "value_repeat": "x",
+      "value_len": 1025,
+      "epk": "ew1H2TQn+DERYHgcfHM/2J+IlwrvSQ2KoO4ZpMuKGxQ=",
+      "ct_sha256": "1d73136f370523a7952fa33cebd0e2ea1bc297f373bd1ed5e8abe0deecdac71c",
+      "ct_len": 4128,
+      "action": "secret-answer:sk_abcdefghijklmnopqrstuvwxyz:af1beda3e48cf8257ed672bccc958fe44384ec0ac631eed5cedf8f920d51ddf8:3f52cb65101e50cf1e15df39dc8144f7fb7f210b1023576777808a9707d20124",
+      "device_sig": "VfiwdhTEnE4tA6MbAhvHzjAgAhvoBlpB16geljQe5ENcdyDLqxqimOAe2JPMwkCgFLgm0wXseLUGRRdV82yxDg=="
+    }
+  ],
+  "decline": {
+    "action": "secret-decline:sk_abcdefghijklmnopqrstuvwxyz:af1beda3e48cf8257ed672bccc958fe44384ec0ac631eed5cedf8f920d51ddf8",
+    "device_sig": "1kT2hjiZNJIJqO84lGwdBoEV6hAZPUUYym/mBWS8smItUxaTWDexLPEHN2ba6cweI2GGo5Pow6Pfwb54/bWRDA=="
+  },
+  "seen": {
+    "action": "secret-seen:sk_abcdefghijklmnopqrstuvwxyz:af1beda3e48cf8257ed672bccc958fe44384ec0ac631eed5cedf8f920d51ddf8",
+    "device_sig": "WSsWZ+14kIxKA+Dgs+thuVr+CGmcODQCFGnMC7nTXBs9DnV9XHAyTweTS72d9PRc7OJTqc+HfZ9Ugn2/fVmXDg=="
+  }
+}
