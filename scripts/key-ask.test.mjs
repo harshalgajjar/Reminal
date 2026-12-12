@@ -171,7 +171,7 @@ function askPage({ sid = 'ABCD2345', machineKey = '', device = null, owned = fal
     'keyAskSheetOpen', 'tourHeldOff', 'hexOf', 'keyAskCanon', 'keyAskHash', 'keyAskWellFormed', 'keyAskVerify', 'keyAskPad',
     'keyAskSeal', 'keyAskAnswerAction', 'keyAskFits', 'keyAskWarnLines', 'keyAskSameComputer', 'shellQuote',
     'onSecretAsk', 'onSecretDone', 'keyAskShowNote', 'keyAskHideNote']) glue += need(n) + '\n';
-  for (const n of ['keyAskTooLong', 'keyAskNeedsTick']) glue += fnSrc(app, n) + '\n'; // asserted where used
+  for (const n of ['keyAskTooLong', 'keyAskNeedsTick', 'keyAskOpenOut', 'keyAskDoneVerified']) glue += fnSrc(app, n) + '\n'; // asserted where used
   glue += 'let _x25519Native = null;\n';
   vm.runInNewContext(glue + '\nthis.__keep = { utf8, KEY_ASK_WORDS, KEY_ASK_BUCKETS, keyAskDeclineAction, keyAskSeenAction };', ctx);
   Object.assign(ctx, ctx.__keep);
@@ -406,53 +406,145 @@ test('no emoji, ellipsis or em dash, and never the word "secret", in what the pe
   }
 });
 
+// The machine's side of output and reason: encrypted to the device that
+// answered, under outKey = HKDF-SHA256(X25519(ask private, the answer's epk),
+// salt askHash, info "reminal-secret-out-v1"), AES-256-GCM, AAD askHash.
+function machineSealsOut(text, epkB64) {
+  const askKey = nodeCrypto.createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b656e04220420', 'hex'), Buffer.from(vector.ask_x25519_priv_hex, 'hex')]), format: 'der', type: 'pkcs8' });
+  const epk = nodeCrypto.createPublicKey({ key: { kty: 'OKP', crv: 'X25519', x: Buffer.from(epkB64, 'base64').toString('base64url') }, format: 'jwk' });
+  const hash = Buffer.from(vector.ask_hash_hex, 'hex');
+  const key = Buffer.from(nodeCrypto.hkdfSync('sha256', nodeCrypto.diffieHellman({ privateKey: askKey, publicKey: epk }), hash, Buffer.from('reminal-secret-out-v1'), 32));
+  const nonce = nodeCrypto.randomBytes(12);
+  const c = nodeCrypto.createCipheriv('aes-256-gcm', key, nonce); c.setAAD(hash);
+  return { ct: Buffer.concat([c.update(Buffer.from(text, 'utf8')), c.final(), c.getAuthTag()]).toString('base64'), nonce: nonce.toString('base64') };
+}
+
+// The machine signs secret_done as it signs the ask: Ed25519 over
+// "reminal-secret-done-v1" || session id || SHA-256(canonical done without
+// machine_sig).
+function signDone(done, { sid = 'ABCD2345', signer = vector.machine_seed_hex } = {}) {
+  const canon = (v) => Array.isArray(v) ? '[' + v.map(canon).join(',') + ']'
+    : (v && typeof v === 'object') ? '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}' : JSON.stringify(v);
+  const d = Object.assign({}, done); delete d.machine_sig;
+  const h = nodeCrypto.createHash('sha256').update(canon(d)).digest();
+  const key = nodeCrypto.createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.from(signer, 'hex')]), format: 'der', type: 'pkcs8' });
+  d.machine_sig = nodeCrypto.sign(null, Buffer.concat([Buffer.from('reminal-secret-done-v1'), Buffer.from(sid), h]), key).toString('base64');
+  return d;
+}
+
+test('secret_done is shown only when the machine signed it', async () => {
+  const run = async (d) => {
+    const p = askPage({ machineKey: vector.machine_pub });
+    p.ctx.keyAsk = { ask: { id: 'sk_a', dest: { resolved: '/r/f' } }, sid: 'ABCD2345', sent: true, outcome: false };
+    await p.ctx.onSecretDone(d);
+    return p.outcomes.length;
+  };
+  const done = { id: 'sk_a', outcome: 'stored', path: '/h/p/.k' };
+  assert.equal(await run(signDone(done)), 1, 'control: signed by the machine, shown');
+  assert.equal(await run(done), 0, 'unsigned: nothing');
+  assert.equal(await run(signDone(done, { signer: '99'.repeat(32) })), 0, 'signed by another key: nothing');
+  assert.equal(await run(signDone(done, { sid: 'ZZZZ9999' })), 0, 'signed for another session: nothing');
+  const moved = signDone(done); moved.path = '/elsewhere';
+  assert.equal(await run(moved), 0, 'changed after signing: nothing');
+  const noKey = askPage({ machineKey: '' });
+  noKey.ctx.keyAsk = { ask: { id: 'sk_a', dest: {} }, sid: 'ABCD2345', sent: true, outcome: false };
+  await noKey.ctx.onSecretDone(signDone(done));
+  assert.equal(noKey.outcomes.length, 0, 'no machine key on this connection: nothing');
+});
+
+test('the Linux line: amber, in where it goes, for a command whose ask says so', async () => {
+  const W = askPage().ctx.KEY_ASK_WORDS;
+  assert.equal(W.linuxStdin, 'On Linux, while this command reads the key, other programs running as you, the agent too, could read it as well.');
+  const open = need('keyAskOpen');
+  assert.match(open, /ask\.linux_stdin_note === true/);
+  assert.match(open, /keyAskEl\('div', 'ka-warn amber ka-linux', W\.linuxStdin\)/);
+});
+
 test('outcome lines: as sent from here, and as answered elsewhere', async () => {
   const W = askPage().ctx.KEY_ASK_WORDS;
-  const run = (done, sent) => {
-    const p = askPage();
-    p.ctx.keyAsk = { ask: { id: 'sk_a', dest: { resolved: '/r/f' } }, sid: 'ABCD2345', sent, outcome: false };
-    p.ctx.onSecretDone(Object.assign({ id: 'sk_a' }, done));
-    return plain(p.outcomes);
+  // done: the secret_done; sent: this device answered; enc: {output, reason}
+  // the machine encrypts to this device's answer (to another's: other: true).
+  const run = async (done, sent, enc = {}) => {
+    const p = askPage({ machineKey: vector.machine_pub }), c = p.ctx;
+    const hash = await c.keyAskHash(vector.ask);
+    const mine = await c.keyAskSeal(vector.ask, hash, c.utf8('v'));
+    const theirs = await c.keyAskSeal(vector.ask, hash, c.utf8('v'));
+    const to = b64(enc.other ? theirs.epk : mine.epk);
+    const d = Object.assign({ id: 'sk_a' }, done);
+    if (enc.output !== undefined) { const o = machineSealsOut(enc.output, to); d.output_ct = o.ct; d.output_nonce = o.nonce; }
+    if (enc.reason !== undefined) { const o = machineSealsOut(enc.reason, to); d.reason_ct = o.ct; d.reason_nonce = o.nonce; }
+    const ka = { ask: { id: 'sk_a', pub: vector.ask.pub, dest: { resolved: '/r/f' } }, hash, sid: 'ABCD2345', sent, outcome: false, outKey: sent ? mine.outKey : null };
+    c.keyAsk = ka;
+    await c.onSecretDone(signDone(d));
+    p.ka = ka;
+    return Object.assign(plain(p.outcomes), { ka });
   };
-  assert.deepEqual(run({ outcome: 'stored', path: '/h/p/.k' }, true), [{ lines: ['Sent. Saved to /h/p/.k.'], sub: '', out: '' }]);
-  assert.deepEqual(run({ outcome: 'ran', exit: 0 }, true), [{ lines: [W.ran], sub: '', out: '' }]);
-  assert.deepEqual(run({ outcome: 'ran', exit: 0, withheld: true }, true), [{ lines: [W.ran, W.withheld], sub: '', out: '' }]);
-  // What a command printed (redacted on the machine) shows under its line.
-  assert.deepEqual(run({ outcome: 'ran', exit: 0, withheld: false, output: 'Set secret X for o/r' }, true),
-    [{ lines: [W.ran], sub: W.printed, out: 'Set secret X for o/r' }]);
-  assert.deepEqual(run({ outcome: 'ran', exit: 0, output: 'y'.repeat(5000) }, true)[0].out.length, 4096, 'at most 4 KiB');
+  assert.deepEqual(plain(await run({ outcome: 'stored', path: '/h/p/.k' }, true)), [{ lines: ['Sent. Saved to /h/p/.k.'], sub: '', out: '' }]);
+  assert.deepEqual(plain(await run({ outcome: 'ran', exit: 0 }, true)), [{ lines: [W.ran], sub: '', out: '' }]);
+  assert.deepEqual(plain(await run({ outcome: 'ran', exit: 0, withheld: true }, true)), [{ lines: [W.ran, W.withheld], sub: '', out: '' }]);
+  // What a command printed (redacted on the machine, encrypted to the device
+  // that answered) shows under its line, on that device only.
+  const r = await run({ outcome: 'ran', exit: 0, withheld: false }, true, { output: 'Set secret X for o/r' });
+  assert.deepEqual(plain(r), [{ lines: [W.ran], sub: W.printed, out: 'Set secret X for o/r' }]);
+  assert.equal(r.ka.outKey, null, 'the output key is let go once the outcome is in');
+  assert.equal((await run({ outcome: 'ran', exit: 0 }, true, { output: 'y'.repeat(5000) }))[0].out.length, 4096, 'at most 4 KiB');
+  // Never from a field in the clear, even if one comes.
+  assert.deepEqual(plain(await run({ outcome: 'ran', exit: 0, output: 'plain words' }, true)), [{ lines: [W.ran], sub: '', out: '' }]);
+  // Encrypted to another device's answer: this one cannot open it, and shows the line only.
+  assert.deepEqual(plain(await run({ outcome: 'ran', exit: 0 }, true, { output: 'theirs', other: true })), [{ lines: [W.ran], sub: '', out: '' }]);
   // Empty output: no label.
-  assert.deepEqual(run({ outcome: 'ran', exit: 0, withheld: false, output: '' }, true), [{ lines: [W.ran], sub: '', out: '' }]);
+  assert.deepEqual(plain(await run({ outcome: 'ran', exit: 0, withheld: false }, true, { output: '' })), [{ lines: [W.ran], sub: '', out: '' }]);
   // Failed with no exit: which failure (failed: file, start, timeout) in a red
   // line, held like any outcome; the system's reason, if any, grey under it.
-  assert.deepEqual(run({ outcome: 'failed', failed: 'file', path: '/h/p/.k', reason: 'Permission denied' }, true),
+  assert.deepEqual(plain(await run({ outcome: 'failed', failed: 'file', path: '/h/p/.k' }, true, { reason: 'Permission denied' })),
     [{ lines: ['Couldn\'t save the key to /h/p/.k. Nothing was kept, and the agent can ask again.'], sub: '', out: '', tone: 'red', note: 'Permission denied' }]);
-  assert.deepEqual(run({ outcome: 'failed', failed: 'file' }, true),
-    [{ lines: ['Couldn\'t save the key to /r/f. Nothing was kept, and the agent can ask again.'], sub: '', out: '', tone: 'red' }], 'the ask\'s own path when done has none');
-  assert.deepEqual(run({ outcome: 'failed', failed: 'start', reason: 'no such file' }, true),
+  assert.deepEqual(plain(await run({ outcome: 'failed', failed: 'file', reason: 'plain reason' }, true)),
+    [{ lines: ['Couldn\'t save the key to /r/f. Nothing was kept, and the agent can ask again.'], sub: '', out: '', tone: 'red' }], 'a reason in the clear is not shown; the ask\'s own path when done has none');
+  assert.deepEqual(plain(await run({ outcome: 'failed', failed: 'start' }, true, { reason: 'no such file' })),
     [{ lines: ['The command couldn\'t start. Nothing was kept, and the agent can ask again.'], sub: '', out: '', tone: 'red', note: 'no such file' }]);
-  assert.deepEqual(run({ outcome: 'failed', failed: 'timeout' }, true),
+  assert.deepEqual(plain(await run({ outcome: 'failed', failed: 'timeout' }, true)),
     [{ lines: ['The command took longer than 60 seconds and was stopped. Nothing was kept, and the agent can ask again.'], sub: '', out: '', tone: 'red' }]);
   // Never a silent close: a failure the page cannot name says it by the
   // ask's destination (a file could not be saved; a command did not run).
-  assert.equal(run({ outcome: 'failed' }, true)[0].lines.length, 1);
-  assert.equal(run({ outcome: 'failed' }, true)[0].tone, 'red');
+  const unnamed = await run({ outcome: 'failed' }, true);
+  assert.equal(unnamed[0].lines.length, 1);
+  assert.equal(unnamed[0].tone, 'red');
   // Answered elsewhere: as before.
-  assert.deepEqual(run({ outcome: 'failed', failed: 'start' }, false), [{ lines: [W.elsewhere], sub: '', out: '' }]);
-  assert.deepEqual(run({ outcome: 'failed', exit: 1, withheld: false, output: 'no such repo' }, true),
+  assert.deepEqual(plain(await run({ outcome: 'failed', failed: 'start' }, false)), [{ lines: [W.elsewhere], sub: '', out: '' }]);
+  assert.deepEqual(plain(await run({ outcome: 'failed', exit: 1, withheld: false }, true, { output: 'no such repo' })),
     [{ lines: ['Sent, but the command failed (exit 1). The key wasn\'t kept, and the agent can ask again.'], sub: W.printed, out: 'no such repo' }]);
-  assert.deepEqual(run({ outcome: 'failed', exit: 2, withheld: true, output: 'x' }, true), [{ lines: [W.failed(2), W.withheld], sub: '', out: '' }]);
-  assert.deepEqual(run({ outcome: 'declined' }, true), [{ lines: [W.declined], sub: '', out: '' }]);
-  assert.deepEqual(run({ outcome: 'stored', path: '/x' }, false), [{ lines: [W.elsewhere], sub: '', out: '' }]);
-  assert.deepEqual(run({ outcome: 'expired' }, false), [{ lines: [W.expired], sub: '', out: '' }]);
-  assert.deepEqual(run({ outcome: 'ended' }, false), [{ lines: [W.ended], sub: '', out: '' }]);
+  assert.deepEqual(plain(await run({ outcome: 'failed', exit: 2, withheld: true }, true)), [{ lines: [W.failed(2), W.withheld], sub: '', out: '' }]);
+  assert.deepEqual(plain(await run({ outcome: 'declined' }, true)), [{ lines: [W.declined], sub: '', out: '' }]);
+  assert.deepEqual(plain(await run({ outcome: 'stored', path: '/x' }, false)), [{ lines: [W.elsewhere], sub: '', out: '' }]);
+  assert.deepEqual(plain(await run({ outcome: 'expired' }, false)), [{ lines: [W.expired], sub: '', out: '' }]);
+  assert.deepEqual(plain(await run({ outcome: 'ended' }, false)), [{ lines: [W.ended], sub: '', out: '' }]);
   // The agent took it back: a grey line, then the sheet closes.
-  assert.deepEqual(run({ outcome: 'cancelled' }, false), [{ lines: ['The agent took this ask back. Nothing was sent.'], sub: '', out: '', tone: 'grey' }]);
+  assert.deepEqual(plain(await run({ outcome: 'cancelled' }, false)), [{ lines: ['The agent took this ask back. Nothing was sent.'], sub: '', out: '', tone: 'grey' }]);
   // Another ask's done: nothing.
-  const p = askPage();
+  const p = askPage({ machineKey: vector.machine_pub });
   p.ctx.keyAsk = { ask: { id: 'sk_a', dest: {} }, sid: 'ABCD2345', sent: true, outcome: false };
-  p.ctx.onSecretDone({ id: 'sk_b', outcome: 'stored' });
+  await p.ctx.onSecretDone(signDone({ id: 'sk_b', outcome: 'stored' }));
   assert.deepEqual(p.outcomes, []);
+});
+
+test('hardening: the field, and a sheet that goes with its connection', () => {
+  const open = need('keyAskOpen');
+  assert.match(open, /field\.autocomplete = 'one-time-code'/, 'one-time-code, so a password manager offers no save');
+  assert.doesNotMatch(open, /field\.autocomplete = 'off'/);
+  // Socket closed, session ended, agent gone, page parked: the sheet and
+  // its field go (the machine sends an open ask again on resume).
+  const onclose = app.slice(app.indexOf('sock.onclose = (e) => {'), app.indexOf('sock.onclose = (e) => {') + 600);
+  assert.match(onclose, /keyAskReset\(\)/, 'socket close');
+  const closed = app.slice(app.indexOf("case 'closed':"), app.indexOf("case 'closed':") + 400);
+  assert.match(closed, /keyAskReset\(\)/, 'session ended');
+  const offline = app.slice(app.indexOf("case 'agent_offline':"), app.indexOf("case 'agent_offline':") + 500);
+  assert.match(offline, /keyAskReset\(\)/, 'agent offline');
+  assert.match(need('parkCurrent'), /keyAskReset\(\)/, 'parked');
+  // Cleared and let go: the value, the field, the output key.
+  const clear = need('keyAskClear');
+  assert.match(clear, /ka\.field\.value = ''/);
+  assert.match(clear, /ka\.field = null/);
+  assert.match(clear, /ka\.outKey = null/);
 });
 
 // ------------------------------------------------------------------ the page
@@ -480,7 +572,7 @@ test('the sheet never types: no path from it to terminal input, only secret_* me
   }
   const open = need('keyAskOpen');
   assert.match(open, /field\.type = 'password'/);
-  assert.match(open, /field\.autocomplete = 'off'/);
+  assert.match(open, /field\.autocomplete = 'one-time-code'/);
   assert.match(open, /'autocorrect', 'off'/);
   assert.match(open, /spellcheck = false/);
   assert.doesNotMatch(open, /createElement\('form'\)|keyAskEl\('form'/, 'never a form');

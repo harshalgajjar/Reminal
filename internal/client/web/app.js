@@ -2043,6 +2043,7 @@
       fileLead: 'Saved to a new file that only your account can open:',
       fileNote: 'The agent runs as you, so it can open this file too.',
       cmdLead: 'Given to this one command, and only to it:',
+      linuxStdin: 'On Linux, while this command reads the key, other programs running as you, the agent too, could read it as well.',
       cmdNote: (machine) => 'It runs once on ' + machine + ', as you. The key goes in as its input, never on the command line.',
       placeholder: 'Paste or type the key',
       show: 'Show',
@@ -2177,6 +2178,13 @@
     // The value encrypted to the ask's one-time key: X25519 with a fresh
     // key of this device's, HKDF-SHA256 (salt askHash), AES-256-GCM (AAD
     // askHash). eph and nonce are given only by a test.
+    //
+    // outKey: what the machine encrypts the command's output and the
+    // failure's reason to, for this device alone (HKDF of the same shared
+    // secret, info "reminal-secret-out-v1"); decrypt-only, never
+    // extractable. It stands in for this one-time key's private half, which
+    // is dropped here: the page holds outKey until the outcome is in or
+    // the ask ends (keyAskClear), never the private key itself.
     async function keyAskSeal(ask, hash, value, eph, nonce) {
       eph = eph || await newEphemeralX25519();
       nonce = nonce || crypto.getRandomValues(new Uint8Array(12));
@@ -2185,11 +2193,34 @@
       shared.fill(0);
       const key = await crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: hash, info: utf8('reminal-secret-v1') },
         ikm, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
+      const outKey = await crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: hash, info: utf8('reminal-secret-out-v1') },
+        ikm, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
       const padded = keyAskPad(value);
       const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce, additionalData: hash }, key, padded));
       padded.fill(0);
       const ct = concatBytes(nonce, sealed);
-      return { epk: new Uint8Array(eph.pub), ct };
+      return { epk: new Uint8Array(eph.pub), ct, outKey };
+    }
+    // A field the machine encrypted to this device's answer (output_ct /
+    // output_nonce, reason_ct / reason_nonce): its words, or '' when there
+    // is none, it is not this device's, or it does not open.
+    async function keyAskOpenOut(ka, ctB64, nonceB64) {
+      if (!ka.outKey || typeof ctB64 !== 'string' || typeof nonceB64 !== 'string' || !ctB64) return '';
+      try {
+        const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: base64ToU8(nonceB64), additionalData: ka.hash }, ka.outKey, base64ToU8(ctB64));
+        return new TextDecoder().decode(pt);
+      } catch (_) { return ''; }
+    }
+    // The machine's signature on a secret_done, as on the ask: Ed25519 over
+    // "reminal-secret-done-v1" || session id || SHA-256(canonical done
+    // without machine_sig), under the machine key this connection verified.
+    async function keyAskDoneVerified(done, sid, machineB64) {
+      if (!machineB64 || typeof done.machine_sig !== 'string' || !done.machine_sig) return false;
+      const o = Object.assign({}, done);
+      delete o.machine_sig;
+      const h = new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(keyAskCanon(o))));
+      try { return await ed25519Verify(base64ToU8(machineB64), base64ToU8(done.machine_sig), concatBytes(utf8('reminal-secret-done-v1'), utf8(sid), h)); }
+      catch (_) { return false; }
     }
     async function keyAskAnswerAction(id, hash, epk, ct) {
       const bound = new Uint8Array(await crypto.subtle.digest('SHA-256', concatBytes(epk, ct)));
@@ -2259,15 +2290,26 @@
       if (keyAsk && keyAsk.sid === sid && !keyAsk.outcome) return; // one at a time; the machine allows one
       keyAskOpen(ask, hash, sid);
     }
-    function onSecretDone(done) {
+    // A secret_done: shown only when the machine signed it. Output and a
+    // reason are read only as the machine encrypted them to this device's
+    // answer; a plain `output` or `reason` is never shown.
+    async function onSecretDone(done) {
       if (!done || typeof done.id !== 'string') return;
+      // The guest's note goes with its ask (a guest holds no machine key to
+      // check the done by; the note says nothing either way).
       if (keyAskNote === done.id) keyAskHideNote();
       const ka = keyAsk;
       if (!ka || ka.ask.id !== done.id || ka.sid !== sessionId || ka.outcome) return;
+      if (!(await keyAskDoneVerified(done, ka.sid, connMachineKey))) { dbg('key ask: outcome not signed by the machine, not shown'); return; }
+      if (keyAsk !== ka || ka.outcome) return;
       const W = KEY_ASK_WORDS, exit = Number.isInteger(done.exit) ? done.exit : null;
       const lines = [];
       let sub = '', out = '';
       const mine = ka.sent;
+      const output = mine ? await keyAskOpenOut(ka, done.output_ct, done.output_nonce) : '';
+      const reason = mine ? await keyAskOpenOut(ka, done.reason_ct, done.reason_nonce) : '';
+      ka.outKey = null; // the outcome is in: the key for it is let go
+      if (keyAsk !== ka || ka.outcome) return;
       switch (done.outcome) {
         case 'stored': lines.push(mine ? W.stored(String(done.path || ka.ask.dest.resolved)) : W.elsewhere); break;
         case 'ran':
@@ -2275,7 +2317,7 @@
           lines.push(W.ran);
           // What it printed (redacted on the machine), or that it was withheld.
           if (done.withheld) lines.push(W.withheld);
-          else if (typeof done.output === 'string' && done.output) { sub = W.printed; out = done.output.slice(0, 4096); }
+          else if (output) { sub = W.printed; out = output.slice(0, 4096); }
           break;
         case 'failed':
           if (!mine) { lines.push(W.elsewhere); break; }
@@ -2286,13 +2328,12 @@
             const kind = ['file', 'start', 'timeout'].includes(done.failed) ? done.failed : (ka.ask.dest.kind === 'file' ? 'file' : 'start');
             const line = kind === 'file' ? W.failedFile(String(done.path || ka.ask.dest.resolved || ka.ask.dest.path || ''))
               : kind === 'timeout' ? W.failedTimeout : W.failedStart;
-            const reason = typeof done.reason === 'string' ? done.reason.slice(0, 400) : '';
-            keyAskOutcome([line], '', '', 'red', reason);
+            keyAskOutcome([line], '', '', 'red', reason.slice(0, 400));
             return;
           }
           lines.push(W.failed(exit));
           if (done.withheld) lines.push(W.withheld);
-          else if (exit !== null && typeof done.output === 'string' && done.output) { sub = W.printed; out = done.output.slice(0, 4096); }
+          else if (output) { sub = W.printed; out = output.slice(0, 4096); }
           break;
         case 'declined': lines.push(mine ? W.declined : W.elsewhere); break;
         case 'expired': lines.push(W.expired); break;
@@ -2353,6 +2394,9 @@
       } else {
         const cmd = shellQuote([d.resolved || d.argv[0]].concat(d.argv.slice(1)));
         where.append(keyAskEl('div', '', W.cmdLead), keyAskEl('code', 'ka-dest', cmd), keyAskEl('div', '', W.cmdNote(ask.machine)));
+        // The machine says the command reads the key where others running
+        // as this user could too (Linux).
+        if (ask.linux_stdin_note === true) where.append(keyAskEl('div', 'ka-warn amber ka-linux', W.linuxStdin));
       }
       body.append(where);
       const warns = keyAskWarnLines(ask);
@@ -2371,7 +2415,9 @@
       field.type = 'password';
       field.placeholder = W.placeholder;
       field.setAttribute('aria-label', W.placeholder);
-      field.autocomplete = 'off';
+      // one-time-code: a password manager neither fills it nor offers to
+      // save it (most ignore "off" on a masked field).
+      field.autocomplete = 'one-time-code';
       field.setAttribute('autocapitalize', 'off');
       field.setAttribute('autocorrect', 'off');
       field.spellcheck = false;
@@ -2481,12 +2527,13 @@
       try {
         // Sent only sealed (its own stream), and only on the session it is for.
         if (!sealState || sessionId !== ka.sid) throw new Error('not sealed');
-        const { epk, ct } = await keyAskSeal(ka.ask, ka.hash, value);
+        const { epk, ct, outKey } = await keyAskSeal(ka.ask, ka.hash, value);
         value.fill(0);
         const proof = await signOwnerAction(await keyAskAnswerAction(ka.ask.id, ka.hash, epk, ct), ka.sid);
         if (!proof) throw new Error('no device key');
         if (keyAsk !== ka || sessionId !== ka.sid || !sealState) throw new Error('moved on');
         ka.sent = true;
+        ka.outKey = outKey; // until the outcome is in, or the ask ends
         await sendWin('secret_answer', { id: ka.ask.id, epk: u8ToBase64(epk), ct: u8ToBase64(ct), proof });
       } catch (e) {
         value.fill(0);
@@ -2536,7 +2583,10 @@
       const ka = keyAsk;
       if (!ka) return;
       clearInterval(ka.timer); clearTimeout(ka.timer);
-      if (ka.field) { ka.field.value = ''; ka.field.type = 'password'; }
+      // What was typed, and the field holding it, let go; Send off.
+      if (ka.field) { ka.field.value = ''; ka.field.type = 'password'; ka.field = null; }
+      if (ka.send) ka.send.disabled = true;
+      ka.outKey = null;
       keyAsk = null;
     }
     function keyAskClose() {
@@ -9032,6 +9082,7 @@
     }
     function closeAllWarm() { for (const e of [...warmSockets.values()]) closeWarm(e); }
     function parkCurrent() {
+      keyAskReset(); // leaving this session: its key ask does not stay on screen
       if (!ws || ws.readyState !== WebSocket.OPEN || !cryptoKey || !agentLive || !sessionId || !ownsTerminal) return false;
       const sock = ws;
       const e = { sid: sessionId, ws: sock, cryptoKey, sealState, iOwn: iOwnThisMachine, machKey: connMachineKey, byPin: keyByPin, parked: false, lastPingAt: Date.now() };
@@ -9403,6 +9454,9 @@
 
       sock.onclose = (e) => {
         if (ws === sock) liveLost(sealState);
+        // A key ask goes with its connection: its sheet, and what was typed.
+        // The machine sends an open ask again on the next handshake.
+        if (ws === sock) keyAskReset();
         dbg('ws CLOSE' + (e && e.code ? ' code=' + e.code : ''));
         // Closed before it was live (a wrong PIN, an ended session, a refusal):
         // the screen remembered for it is not shown any longer.
@@ -9726,6 +9780,7 @@
           break;
         case 'agent_offline':
           agentLive = false;
+          keyAskReset(); // its ask is sent again when it is back
           // An owner handshake under way waits for the agent's return, which
           // starts a new one; time it was away is not counted against it.
           if (ownerTimer && !cryptoKey) { clearTimeout(ownerTimer); ownerTimer = 0; ownerAttempts.clear(); ownerSilentTries = 0; }
@@ -10021,6 +10076,7 @@
         // found or not ready" over an agent's footer).
         case 'closed':
           fatal = true;
+          keyAskReset(); // the session ended: its key ask with it
           settleUploadWaiters('ended');
           fatalWords = msg.error || 'Session ended';
           clearCred();

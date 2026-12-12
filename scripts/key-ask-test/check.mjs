@@ -52,6 +52,21 @@ function makeAsk(id, over = {}) {
   ask.machine_sig = crypto.sign(null, Buffer.concat([Buffer.from('reminal-secret-ask-v1'), Buffer.from(SID), hash]), machineKey).toString('base64');
   return { ask, hash };
 }
+// secret_done as the machine sends it: signed like the ask.
+function signDone(done) {
+  const d = Object.assign({}, done);
+  const h = crypto.createHash('sha256').update(canon(d)).digest();
+  d.machine_sig = crypto.sign(null, Buffer.concat([Buffer.from('reminal-secret-done-v1'), Buffer.from(SID), h]), machineKey).toString('base64');
+  return d;
+}
+// Output or a reason, encrypted to the device that answered (its epk).
+function sealOut(text, hash, epkB64) {
+  const epk = crypto.createPublicKey({ key: { kty: 'OKP', crv: 'X25519', x: Buffer.from(epkB64, 'base64').toString('base64url') }, format: 'jwk' });
+  const key = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({ privateKey: askPriv, publicKey: epk }), hash, Buffer.from('reminal-secret-out-v1'), 32));
+  const nonce = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', key, nonce); c.setAAD(hash);
+  return { ct: Buffer.concat([c.update(Buffer.from(text, 'utf8')), c.final(), c.getAuthTag()]).toString('base64'), nonce: nonce.toString('base64') };
+}
 function machineOpens(hash, epkB64, ctB64) {
   const epk = crypto.createPublicKey({ key: { kty: 'OKP', crv: 'X25519', x: Buffer.from(epkB64, 'base64').toString('base64url') }, format: 'jwk' });
   const key = Buffer.from(crypto.hkdfSync('sha256', crypto.diffieHellman({ privateKey: askPriv, publicKey: epk }), hash, Buffer.from('reminal-secret-v1'), 32));
@@ -111,7 +126,7 @@ const tourShown = (page) => page.evaluate(() => !!document.querySelector('.tour-
   check(kb === 'none', `the key bar is hidden while it is open (display: ${kb})`);
   check(await page.evaluate(() => reminalVoice.hushed()), 'voice is hushed while it is open');
   const attrs = await page.evaluate(() => { const f = document.getElementById('ka-value'); return { type: f.type, ac: f.autocomplete, sc: f.spellcheck, form: !!f.form, val: f.value }; });
-  check(attrs.type === 'password' && attrs.ac === 'off' && attrs.sc === false && !attrs.form && attrs.val === '', `masked, autocomplete off, no spellcheck, no form, empty (${JSON.stringify(attrs)})`);
+  check(attrs.type === 'password' && attrs.ac === 'one-time-code' && attrs.sc === false && !attrs.form && attrs.val === '', `masked, autocomplete one-time-code, no spellcheck, no form, empty (${JSON.stringify(attrs)})`);
   const sendOff = await page.evaluate(() => document.querySelector('.ka-send').disabled);
   check(sendOff, 'Send is off with nothing typed');
 
@@ -153,7 +168,10 @@ const tourShown = (page) => page.evaluate(() => !!document.querySelector('.tour-
   check(!typesAfter.includes('data'), 'still no terminal input after Send');
 
   // The machine says it is stored: the line, then the sheet goes.
+  // Unsigned first: nothing shown (control for the signed one after it).
   await page.evaluate((id) => onSecretDone({ id, outcome: 'stored', path: '/home/u/proj/.k' }), ask.id);
+  check(await page.evaluate(() => !document.querySelector('.ka-outcome')), 'an unsigned outcome shows nothing');
+  await page.evaluate((d) => onSecretDone(d), signDone({ id: ask.id, outcome: 'stored', path: '/home/u/proj/.k' }));
   const line = await page.evaluate(() => document.querySelector('.ka-outcome') && document.querySelector('.ka-outcome').textContent);
   check(line === 'Sent. Saved to /home/u/proj/.k.', `the outcome line ("${line}")`);
   await page.waitForFunction(() => document.getElementById('kasheet').hidden, null, { timeout: 6000 });
@@ -178,7 +196,7 @@ const tourShown = (page) => page.evaluate(() => !!document.querySelector('.tour-
   check(await page.evaluate(() => { reminalTour.start(); return !!document.querySelector('.tour-card'); }) === false, 'Take the tour does not open it over the sheet either');
   await page.click('.ka-decline');
   await page.waitForFunction(() => window.__sent.some((f) => f.type === 'secret_answer'));
-  await page.evaluate((id) => onSecretDone({ id, outcome: 'declined' }), ask.id);
+  await page.evaluate((d) => onSecretDone(d), signDone({ id: ask.id, outcome: 'declined' }));
   await page.waitForFunction(() => document.getElementById('kasheet').hidden, null, { timeout: 6000 });
   await page.waitForTimeout(3500);
   check(await tourShown(page), 'control: with the sheet gone, the tour opens');
@@ -221,7 +239,14 @@ const tourShown = (page) => page.evaluate(() => !!document.querySelector('.tour-
   check(shown.warns.length >= 3 && shown.warns[0].startsWith('red: This file is in a git project') && shown.warns.every((w) => !/_|some_future/.test(w)),
     `codes shown as the signed lines, red first, no code raw (${shown.warns.join(' | ')})`);
   check(shown.tick, 'a red line brings the tick');
-  await page.evaluate((id) => { onSecretDone({ id, outcome: 'cancelled' }); keyAskClose(); }, warned.id);
+  check(await page.evaluate(() => !document.querySelector('.ka-linux')), 'no Linux line unless the ask says so');
+  await page.evaluate(() => keyAskClose());
+  const { ask: lin } = makeAsk('sk_iiiiiiiiiiiiiiiiiiiiiiiiii', { linux_stdin_note: true });
+  await page.evaluate((a) => onSecretAsk(a), lin);
+  await page.waitForSelector('#kasheet.open');
+  const linux = await page.evaluate(() => { const e = document.querySelector('.ka-where .ka-linux'); return e ? e.className + ': ' + e.textContent : ''; });
+  check(linux === 'ka-warn amber ka-linux: On Linux, while this command reads the key, other programs running as you, the agent too, could read it as well.', `the Linux line, amber, in where it goes (${linux})`);
+  await page.evaluate(() => keyAskClose());
 
   // Past 16 KiB: the red line under the field at once, Send off; back under, both go.
   const { ask: big } = makeAsk('sk_ffffffffffffffffffffffffff');
@@ -238,17 +263,27 @@ const tourShown = (page) => page.evaluate(() => !!document.querySelector('.tour-
   const back = await lenState();
   check(!back.line && !back.send, 'back under: the line goes, Send on');
   // The agent takes it back: a grey line, then the sheet closes.
-  await page.evaluate((id) => onSecretDone({ id, outcome: 'cancelled' }), big.id);
+  await page.evaluate((d) => onSecretDone(d), signDone({ id: big.id, outcome: 'cancelled' }));
   const grey = await page.evaluate(() => { const e = document.querySelector('.ka-outcome .ka-grey'); return e ? e.textContent : ''; });
   check(grey === 'The agent took this ask back. Nothing was sent.', `cancelled: the grey line ("${grey}")`);
   await page.waitForFunction(() => document.getElementById('kasheet').hidden, null, { timeout: 6000 });
   check(true, 'and the sheet closes');
 
   // A failure with no exit: a red line held in the sheet, the reason grey under it.
-  const { ask: fail } = makeAsk('sk_hhhhhhhhhhhhhhhhhhhhhhhhhh');
-  await page.evaluate((a) => onSecretAsk(a), fail);
+  const { ask: fail, hash: failHash } = makeAsk('sk_hhhhhhhhhhhhhhhhhhhhhhhhhh');
+  await page.evaluate((a) => { window.__sent.length = 0; return onSecretAsk(a); }, fail);
   await page.waitForSelector('#kasheet.open');
-  await page.evaluate((id) => { keyAsk.sent = true; onSecretDone({ id, outcome: 'failed', failed: 'timeout', reason: 'signal: killed' }); }, fail.id);
+  await page.fill('#ka-value', 'v');
+  await page.click('.ka-send');
+  await page.waitForFunction(() => window.__sent.some((f) => f.type === 'secret_answer'));
+  const failEpk = await page.evaluate(async () => {
+    const f = window.__sent.find((x) => x.type === 'secret_answer');
+    const raw = Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0));
+    return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: raw.slice(0, 12) }, cryptoKey, raw.slice(12)))).epk;
+  });
+  const r = sealOut('signal: killed', failHash, failEpk);
+  // A reason in the clear rides along too: never shown.
+  await page.evaluate((d) => onSecretDone(d), signDone({ id: fail.id, outcome: 'failed', failed: 'timeout', reason: 'plain words', reason_ct: r.ct, reason_nonce: r.nonce }));
   const f = await page.evaluate(() => ({ red: (document.querySelector('.ka-outcome .ka-red') || {}).textContent || '', note: (document.querySelector('.ka-outcome .ka-sub') || {}).textContent || '' }));
   check(f.red === 'The command took longer than 60 seconds and was stopped. Nothing was kept, and the agent can ask again.' && f.note === 'signal: killed', `failed, no exit: the red line and the reason (${JSON.stringify(f)})`);
   await page.waitForTimeout(3500);
