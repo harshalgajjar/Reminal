@@ -353,6 +353,10 @@ var harnessLoginScreens = map[string][]loginRow{
 			// turn as an error row, led by its "■".
 			`gatewaysign-inrequired\.choosesigninorreconnect,thenretryyourrequest`,
 			`anothersign-inforthiscredentialisinprogress\.finishorcancelit,thenretry`,
+			// Codex 0.177.3 (tui reconnect, from its strings): a cloud-backend
+			// session whose connection dropped, which only reopening Codex
+			// brings back.
+			`reopencodextoreconnectthecloudbackend\.?`,
 		)),
 	// Droid 1.6.0 with no login (recorded in Docker, testdata/harness-screens/
 	// droid.txt): "Please login with your Factory account to continue.", its
@@ -594,6 +598,16 @@ var harnessLoginScreens = map[string][]loginRow{
 		// Remote Control's sign-in on this machine, expired or no longer
 		// trusted, by its code (after the session's name when it has one).
 		`(?:[^·:()"]{1,64}\()?(?:session_stale_relogin\)?:thesign-inonthismachinehasexpired|untrusted_device\)?:theservernolongeracceptsthismachine.?sdeviceproof)\.signinagainonthismachine,thenopenthesessionagain`,
+		// 2.1.346 (from its strings, not a recorded screen): a sign-in this
+		// machine's managed settings refused, in each of its wordings, and a
+		// sign-in that ended.
+		"loginblocked:thismachine.?smanagedsettings(?:policycouldnotbesatisfiedorverified(?:;theprevioussign-instatecouldnotbeconfirmedrestoredandtherefusedsign-in(?:wasrevoked\\.signinagain:runclaudeauthloginfromaterminalfordetails|maystillbevalid\\.signinagain\\(runclaudeauthloginfromaterminalfordetails\\),andaskyouradmintorevokeitifthisdeviceisshared)|\\.runclaudeauthloginfromaterminalfordetails)|donotpermitsigningintotheanthropicapihere\\(allowedproviders\\),orthepolicycouldnotberead\\.runclaudeauthloginfromaterminalfordetails)\\.?",
+		`yoursign-inended\.run/login\.?`,
+	), loginParagraphs(noticeMarksOf("claude"), "claudecodedidnotsignyouin",
+		// 2.1.346 (from its strings): an organization not set up for another
+		// provider, so Claude Code cannot start; a paragraph (past a row's
+		// length), whole, to its last sentence.
+		`claudecodedidnotsignyouin\.theaccountororganizationthatyouchoseisnotsetuptouseclaudethroughanotherprovider\(amazonbedrock,googlevertexai,microsoftfoundryoragateway\)\.claudecodestillcannotstart\.signinagainandchoosetheorganizationthatyouradministratorsmanageinanthropic.?senterpriseadminconsole\.(?:ifyoucannot,askyouradministratorforhelp\.)?`,
 	), claudeNothingSent, claudeResumeSignIn, claudeGatewaySignIn, claudePasteAddressSignIn),
 }
 
