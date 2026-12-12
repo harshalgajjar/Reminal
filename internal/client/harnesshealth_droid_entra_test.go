@@ -116,3 +116,72 @@ func TestDroidsRefusedEntraCredentialIsItsOwnOnly(t *testing.T) {
 		}
 	}
 }
+
+// droidOIDCRefusals are what Droid 1.33.0 says when a custom model signing
+// in through Computer OIDC is turned away: its identity token refused (by
+// its key, 401; by its setup, 403), the gateway token it got already
+// expired, that token refused by the BYOK gateway, and no issuer to mint
+// one. Each is taken from Droid 1.33.0's binary strings, not a recorded
+// screen; each is a whole string there, its HTTP code written into it.
+var droidOIDCRefusals = []string{
+	// From Droid 1.33.0's binary strings: its identity token refused for its key.
+	"Prem rejected Computer OIDC identity token minting (HTTP 401). Check that FACTORY_API_KEY is valid and bound to this Computer.",
+	// From Droid 1.33.0's binary strings: the gateway token it got already expired.
+	"The configured token broker returned an already-expired gateway token.",
+	// From Droid 1.33.0's binary strings: its identity token refused for its setup.
+	"Prem rejected Computer OIDC identity token minting (HTTP 403). Verify that Computer OIDC is enabled for your organization, the configured audience is allowlisted, FACTORY_API_KEY is bound to this Computer, and its owner has a verified email.",
+	// From Droid 1.33.0's binary strings: the exchanged token refused by the gateway.
+	"The BYOK gateway rejected the token exchanged via Computer OIDC. Check the token broker claims, scope, and gateway authorization policy, then try again.",
+	// From Droid 1.33.0's binary strings: no issuer to mint its token.
+	"Computer OIDC issuer is not configured or temporarily unavailable on Prem. Contact your administrator.",
+}
+
+// Each is its refused credential, after "BYOK Error: " or bare, wherever its
+// rows break, as the Entra ones are.
+func TestDroidsRefusedOIDCCredentialIsAKeyRefusal(t *testing.T) {
+	for _, text := range droidOIDCRefusals {
+		for _, said := range []string{"BYOK Error: " + text, text} {
+			for width := 80; width <= 240; width += 3 {
+				screen := "   say hi\n\n" + droidSays(said, width) + droidEntraUnder
+				if !droidKeyRefused(screen, "droid") {
+					t.Errorf("at %d columns, not read as a refused key:\n%s", width, screen)
+					break
+				}
+			}
+		}
+	}
+}
+
+// Its network faults are not a refusal; and the same words run on, cut
+// short, with another code, quoted, in an answer or a doc line, typed at the
+// prompt, or under another agent are not it; nor is Droid's own screen.
+func TestDroidsRefusedOIDCCredentialIsItsOwnOnly(t *testing.T) {
+	text := droidOIDCRefusals[0]
+	for _, c := range []struct{ prog, screen, why string }{
+		{"droid", droidSays("BYOK Error: Timed out minting a Computer OIDC identity token from Prem. Check network connectivity to Prem and try again.", 120), "minting timed out"},
+		{"droid", droidSays("BYOK Error: Network error while exchanging the Computer OIDC token at the configured token broker. Check broker connectivity and try again.", 120), "the broker unreachable"},
+		{"droid", droidSays("BYOK Error: Prem rejected Computer OIDC identity token minting (HTTP 500). Check that FACTORY_API_KEY is valid and bound to this Computer.", 120), "another code"},
+		{"droid", droidSays("BYOK Error: "+text+" So I set a new FACTORY_API_KEY and it works now.", 120), "run on into an agent's words"},
+		{"droid", droidSays(droidOIDCRefusals[4]+" That is what it printed.", 120), "bare, run on"},
+		{"droid", droidSays("BYOK Error: The configured token broker returned an already-expired", 120), "only its first words"},
+		{"droid", droidSays("Droid printed BYOK Error: "+text, 120), "quoted in an answer"},
+		{"droid", droidSays("The docs say: \"The BYOK gateway rejected the token exchanged via Computer OIDC.\" when the broker claims are wrong.", 120), "a quoted doc line"},
+		{"droid", "   \"BYOK Error: " + text + "\"", "a quoted string"},
+		{"droid", "> " + droidOIDCRefusals[1], "typed at the prompt"},
+		{"droid", droidSays("If the Computer OIDC issuer is not configured, contact your administrator.", 120), "an answer about the issuer"},
+		{"claude", droidSays("BYOK Error: "+text, 120), "under another agent"},
+		{"droid", droidSays("Hello! How can I help you today?", 120), "Droid's own answer"},
+	} {
+		screen := "   say hi\n\n" + c.screen + droidEntraUnder
+		if droidKeyRefused(screen, c.prog) {
+			t.Errorf("%s (%s): read as a refused key:\n%s", c.prog, c.why, screen)
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join("testdata", "harness-screens", "droid-free-usage.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if droidKeyRefused(string(raw), "droid") {
+		t.Error("Droid's recorded screen read as a refused key")
+	}
+}
