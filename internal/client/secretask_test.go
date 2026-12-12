@@ -76,8 +76,10 @@ func captureStd(t *testing.T) func() []byte {
 	}
 	oldOut, oldErr := os.Stdout, os.Stderr
 	os.Stdout, os.Stderr = f, f
+	restore := func() { os.Stdout, os.Stderr = oldOut, oldErr }
+	t.Cleanup(restore) // a test that fails early still gives them back
 	return func() []byte {
-		os.Stdout, os.Stderr = oldOut, oldErr
+		restore()
 		f.Close()
 		b, _ := os.ReadFile(f.Name())
 		return b
