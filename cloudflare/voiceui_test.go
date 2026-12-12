@@ -35,8 +35,8 @@ function el(tag) {
 }
 const btn = el("button"), desk = el("button"), body = el("body"), sent = [], winListeners = {};
 const ctx = {
-  document: { getElementById: (id) => ({ "voice-btn": btn, "voice-btn-desk": desk })[id] || null, createElement: el, body, addEventListener() {}, removeEventListener() {} },
-  location: { origin: "https://viewer.test" }, innerWidth: 800, innerHeight: 600, console,
+  document: { baseURI: "https://viewer.test/", getElementById: (id) => ({ "voice-btn": btn, "voice-btn-desk": desk })[id] || null, createElement: el, body, addEventListener() {}, removeEventListener() {} },
+  location: { origin: "https://viewer.test" }, innerWidth: 800, innerHeight: 600, console, URL,
   setTimeout: () => 0, clearTimeout() {},
   addEventListener(t, f) { (winListeners[t] ||= []).push(f); },
   sessionId: "S1", lastHostInfo: null, loadHistory: () => [], sendWin: (...a) => sent.push(a),
