@@ -1422,11 +1422,24 @@ var attnPromptCuesFlat = func() []string {
 	return out
 }()
 
-// attentionProbeTail returns the last n non-blank rows of a rendered screen,
+// attentionProbeTail returns the last n rows of a rendered screen (blank
+// padding taken as one row where the screen is taller: probeTailCollapse),
 // each right-trimmed (so trailing-space padding never counts as a change) and
 // joined by "\n". Trailing empty rows are dropped first so the "tail" tracks the
 // actual bottom of the content, not the bottom of the padded viewport.
 func attentionProbeTail(render string, n int) string {
+	return probeTail(render, n, probeTailCollapse)
+}
+
+// attentionProbeTailKept is attentionProbeTail with the padding kept: for a
+// reader whose rows must sit right over the box (Codex's background-terminal
+// summary, attn_background.go), where output further up, padding or not, is
+// never it.
+func attentionProbeTailKept(render string, n int) string {
+	return probeTail(render, n, false)
+}
+
+func probeTail(render string, n int, collapse bool) string {
 	rows := strings.Split(render, "\n")
 	for i := range rows {
 		rows[i] = strings.TrimRight(rows[i], " ")
@@ -1436,10 +1449,37 @@ func attentionProbeTail(render string, n int) string {
 		end--
 	}
 	rows = rows[:end]
+	if len(rows) > n && collapse {
+		rows = collapseBlankRuns(rows)
+	}
 	if len(rows) > n {
 		rows = rows[len(rows)-n:]
 	}
 	return strings.Join(rows, "\n")
+}
+
+// probeTailCollapse: a window cut from a screen with more rows than it reads
+// has each run of blank rows taken as one first (collapseBlankRuns). A
+// program that draws its history at the top and its input box at the bottom
+// (Codex in a fresh, short session) pads the rows between with blanks, and
+// a window of the bottom rows held only that padding and the box: an error
+// printed above it (Codex's "■ unexpected status 401 …") was never read, and
+// the session read as done. A screen that fits the window, and a transcript
+// (read whole), are as before. A variable only so a test can read the
+// screen corpus both ways (TestProbeTailPaddingMovesOnlyItsCases).
+var probeTailCollapse = true
+
+// collapseBlankRuns keeps one blank row of each run of them: paragraph
+// breaks stay, padding goes.
+func collapseBlankRuns(rows []string) []string {
+	out := rows[:0:0]
+	for i, r := range rows {
+		if r == "" && i > 0 && rows[i-1] == "" {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
 }
 
 // isLoginShell reports whether a foreground command name is an interactive

@@ -112,7 +112,7 @@ func attnOtherOnScreen(prog string, agentActive bool, render string) map[string]
 	if !agentActive {
 		return nil
 	}
-	tail := attentionProbeTail(render, attnTailRows)
+	tail := attentionProbeTailKept(render, attnTailRows) // the rows over its box, padding kept
 	first := func(re *regexp.Regexp, text string) int {
 		for _, m := range re.FindAllStringSubmatch(text, -1) {
 			if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
