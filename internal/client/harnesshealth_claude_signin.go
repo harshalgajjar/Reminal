@@ -133,6 +133,17 @@ var claudeSubscriptionRefused = loginAll(
 	),
 )
 
+// claudeAccountOnHold is Claude Code 2.1.341 turned away because the account
+// it is signed in with is on hold: the service's 400 with that error ("∷ API
+// Error: 400 account_on_hold"), its own words, under its mark. As with a
+// subscription it cannot use, it has a sign-in and it was refused: nothing
+// goes through until the account's owner acts, so it is read as a refused
+// sign-in (harnessKeyRefusals). The whole paragraph, so an error that goes
+// on in other words is not it.
+var claudeAccountOnHold = loginParagraphs(claudeSubscriptionMarks, "apierror:400",
+	`apierror:400account_on_hold`,
+)
+
 // exitNoticeAt reports whether row i starts one of rs, a CLI's last words
 // before it exited: a row with no mark before its words, not under an
 // answer's or a notice's mark (the rows above it, up to a blank row, a row
