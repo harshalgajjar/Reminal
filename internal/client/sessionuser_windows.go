@@ -29,10 +29,6 @@ func spawnDirOpenable(dir string) bool {
 	return err == nil || errors.Is(err, io.EOF)
 }
 
-// chownMadeDir: no machine names a session user on Windows, so a folder a
-// spawn makes keeps its creator's ownership.
-func chownMadeDir(string) error { return nil }
-
 // spawnAsSessionUser: never, on Windows.
 func spawnAsSessionUser() bool { return false }
 

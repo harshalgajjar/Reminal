@@ -83,9 +83,9 @@ func TestMissingSpawnDirsRefusesOutsideHome(t *testing.T) {
 	}
 }
 
-// A symlink that leaves home is refused; one that stays inside home and lands on
-// a real folder is allowed (its missing children are named).
-func TestMissingSpawnDirsRefusesALinkOut(t *testing.T) {
+// A symlink in the path is never offered — the make descends with O_NOFOLLOW, so
+// a link is refused whether it leaves home or stays inside it.
+func TestMissingSpawnDirsRefusesALink(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	setWindowsHome(t, home)
@@ -96,16 +96,16 @@ func TestMissingSpawnDirsRefusesALinkOut(t *testing.T) {
 	if _, names, err := missingSpawnDirs("~/out/new"); err == nil || len(names) != 0 {
 		t.Fatalf("~/out/new via a link out should be refused, got names=%v err=%v", names, err)
 	}
-	// A link that stays in home, onto a real folder.
+	// A link that stays in home, onto a real folder, is refused too: a make
+	// won't follow it, so an offer must not promise it.
 	if err := os.Mkdir(filepath.Join(home, "real"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(filepath.Join(home, "real"), filepath.Join(home, "in")); err != nil {
 		t.Fatal(err)
 	}
-	under, names, err := missingSpawnDirs("~/in/new")
-	if err != nil || strings.Join(names, "/") != "new" {
-		t.Fatalf("~/in/new via a link that stays in home should be allowed: under=%q names=%v err=%v", under, names, err)
+	if _, names, err := missingSpawnDirs("~/in/new"); err == nil || len(names) != 0 {
+		t.Fatalf("~/in/new via a link in home should be refused, got names=%v err=%v", names, err)
 	}
 }
 

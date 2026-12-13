@@ -353,31 +353,18 @@ func spawnDirTarget(cwd string) (home, target string, err error) {
 	return home, filepath.Clean(target), nil
 }
 
-// withinHome says whether target (a cleaned, real path) is home itself or sits
-// inside it — lexically, the same Rel test the containment check uses. A path on
-// another Windows volume gives a Rel error and is not within.
-func withinHome(home, target string) bool {
-	rel, err := filepath.Rel(home, target)
-	if err != nil {
-		return false
-	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel))
-}
-
 // missingSpawnDirs reports which folders of a requested cwd do not yet exist,
-// and the deepest one that does, but ONLY when every existing part is a real
-// folder inside the session's home tree. It refuses a path that climbs out of
-// home, a symlink that leaves home, or a file/irregular entry in the way, and it
-// creates nothing. under is the deepest existing folder spelled as the person
+// and the deepest one that does, so a page can offer to make them. It is
+// advisory only: makeSpawnDir is what actually creates, and it does so without
+// following any link (makeDirsUnderHome). So this refuses, with no names, a
+// path that climbs out of home, a link in the way, or a file/irregular entry —
+// the same cases makeDirsUnderHome would refuse — and never offers more than
+// could be made. under is the deepest existing folder spelled as the person
 // gave it ("~" when only home exists); names are the missing folders, outermost
 // first. An empty names with a nil error means nothing is missing.
 func missingSpawnDirs(cwd string) (under string, names []string, err error) {
 	given := strings.TrimSpace(cwd)
 	home, target, err := spawnDirTarget(given)
-	if err != nil {
-		return "", nil, err
-	}
-	homeReal, err := filepath.EvalSymlinks(home)
 	if err != nil {
 		return "", nil, err
 	}
@@ -407,23 +394,9 @@ func missingSpawnDirs(cwd string) (under string, names []string, err error) {
 		mode := fi.Mode()
 		switch {
 		case mode&fs.ModeSymlink != 0:
-			// A link is allowed only when it stays inside home and lands on a
-			// real folder: the session would start in the folder itself, and
-			// what is checked is what it starts in.
-			r, rerr := filepath.EvalSymlinks(p)
-			if rerr != nil {
-				return "", nil, rerr
-			}
-			if !withinHome(homeReal, r) {
-				return "", nil, fmt.Errorf("%s: %s leads outside your home folder", given, name)
-			}
-			rst, serr := os.Stat(r)
-			if serr != nil {
-				return "", nil, serr
-			}
-			if !rst.IsDir() {
-				return "", nil, fmt.Errorf("%s: %s is a file, not a folder", given, name)
-			}
+			// Not followed when making, so not offered: the make descends with
+			// O_NOFOLLOW and a link in the path is refused.
+			return "", nil, fmt.Errorf("%s: %s is a link", given, name)
 		case mode&fs.ModeIrregular != 0:
 			// A Windows junction shows as irregular; refuse rather than follow.
 			return "", nil, fmt.Errorf("%s: %s is not a plain folder", given, name)
@@ -479,22 +452,16 @@ func lastSpawnSep(s string) int {
 }
 
 // makeSpawnDir creates a requested cwd's missing folders — the ONLY code in the
-// package that makes a folder for a spawn. It makes only what missingSpawnDirs
-// accepts (under home, no link out, no file in the way), 0755, one at a time,
-// re-Lstat-ing each right after so a folder swapped for a link between the check
-// and the make is caught rather than followed (os.Mkdir never follows a final
-// link, so a raced link gives EEXIST — a refusal, not a follow). On a machine
-// that runs sessions as a session user, each made folder is chowned to it so a
-// root host leaves no root-owned folder behind. A refused path makes nothing;
-// an already-existing folder is a no-op.
+// package that makes a folder for a spawn. It resolves the path the one shared
+// way (spawnDirTarget), refuses one that climbs out of home, and hands the
+// home-relative components to makeDirsUnderHome, which descends from an open
+// handle on home itself: every existing component is opened without following a
+// link (O_NOFOLLOW) and every new one is made relative to its parent's handle,
+// so nothing an attacker swaps into the path between the check and the make can
+// place a folder outside home, and a root host leaves no root-owned folder
+// behind (new folders are set to the session user). A refused path makes
+// nothing; an already-existing folder is a no-op.
 func makeSpawnDir(cwd string) error {
-	_, names, err := missingSpawnDirs(cwd)
-	if err != nil {
-		return err
-	}
-	if len(names) == 0 {
-		return nil
-	}
 	home, target, err := spawnDirTarget(cwd)
 	if err != nil {
 		return err
@@ -503,27 +470,11 @@ func makeSpawnDir(cwd string) error {
 	if err != nil {
 		return err
 	}
-	parts := strings.Split(rel, string(filepath.Separator))
-	base := home
-	if n := len(parts) - len(names); n > 0 {
-		base = filepath.Join(append([]string{home}, parts[:n]...)...)
+	if rel == "." {
+		return nil // home itself — nothing to make
 	}
-	p := base
-	for _, name := range names {
-		p = filepath.Join(p, name)
-		if err := os.Mkdir(p, 0o755); err != nil {
-			return err
-		}
-		fi, lerr := os.Lstat(p)
-		if lerr != nil {
-			return lerr
-		}
-		if !fi.Mode().IsDir() {
-			return fmt.Errorf("%s: could not be created as a folder", strings.TrimSpace(cwd))
-		}
-		if err := chownMadeDir(p); err != nil {
-			return err
-		}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return fmt.Errorf("%s: that's outside your home folder", strings.TrimSpace(cwd))
 	}
-	return nil
+	return makeDirsUnderHome(home, strings.Split(rel, string(filepath.Separator)))
 }
