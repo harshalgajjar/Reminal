@@ -2,6 +2,7 @@
     const statusEl = document.getElementById('status');
     const sessionInput = document.getElementById('session-input');
     const pinInput = document.getElementById('pin-input');
+    const sessionFields = document.getElementById('session-fields');
     const connectBtn = document.getElementById('connect-btn');
     const overlay = document.getElementById('overlay');
     const overlayText = document.getElementById('overlay-text');
@@ -7836,11 +7837,25 @@
       overlay.classList.remove('visible');
     }
 
+    // domHold keeps a box's contents in the page only while on. Off: the same
+    // nodes are set aside (with what was typed and their listeners) and the box
+    // emptied; on: they go back in order. The Session + PIN fields use it so a
+    // connected session's header holds no hidden PIN field — browser tools that
+    // look for sign-in forms were treating the whole toolbar as one.
+    function domHold(box, on) {
+      if (on && !box.firstChild && box.domHeld) box.append(...box.domHeld);
+      else if (!on && box.firstChild) { box.domHeld = [...box.childNodes]; box.replaceChildren(); }
+      box.hidden = !on;
+    }
+
     function setBtnConnect() {
       connectBtn.textContent = 'Connect';
       connectBtn.disabled = false;
       connectBtn.classList.remove('danger');
       document.body.classList.remove('connected');
+      // Bring the Session + PIN fields back into the page now there is no
+      // session (the same nodes, with whatever was typed).
+      domHold(sessionFields, true);
       // Reset the tab title so a disconnected pane in the browser strip
       // doesn't pretend to still be live.
       if (typeof refreshTabTitle === 'function') {
@@ -7857,8 +7872,11 @@
       connectBtn.disabled = false;
       connectBtn.classList.add('danger');
       // Collapse the session/PIN inputs out of the header so the terminal
-      // gets the freed vertical space (real estate is precious on phones).
+      // gets the freed vertical space (real estate is precious on phones), and
+      // take them out of the page so the connected toolbar is not read as a
+      // sign-in form (a hidden PIN field still counts to a browser tool).
       document.body.classList.add('connected');
+      domHold(sessionFields, false);
     }
 
     function setBtnBusy(label) {

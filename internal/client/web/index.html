@@ -401,6 +401,11 @@
        them to reclaim screen real estate (a big deal on phones). The
        Connect button stays visible (it doubles as Disconnect when live). */
     body.connected #session-form input:not(.panel-search) { display: none; }
+    /* The Session + PIN inputs live in this box so they can be taken out of the
+       page while a session is connected (domHold), not just hidden. An id rule
+       keeps it laying out as if it weren't here, and overrides the UA [hidden]
+       rule; the box is empty while held anyway. */
+    #session-fields { display: contents; }
     /* Share button only makes sense after a successful connect. */
     #share-btn { display: none; }
     body.connected #share-btn { display: inline-flex; }
@@ -2428,8 +2433,7 @@
         <summary><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="13" rx="1.5"/><path d="M8 21h8M12 17v4"/></svg>Host<span class="caret">▾</span></summary>
         <div class="recents-list" id="host-list"><div class="recents-empty">Connect to a session to see host stats.</div></div>
       </details>
-      <input id="session-input" placeholder="Session" maxlength="8" autocomplete="off" spellcheck="false">
-      <input id="pin-input" placeholder="PIN" maxlength="8" inputmode="numeric" autocomplete="off" spellcheck="false">
+      <span id="session-fields"><input id="session-input" placeholder="Session" maxlength="8" autocomplete="off" spellcheck="false"><input id="pin-input" placeholder="PIN" maxlength="8" inputmode="numeric" autocomplete="off" spellcheck="false"></span>
       <button id="connect-btn">Connect</button>
       <button id="share-btn" title="Show join URL + QR for this session">Share</button>
       <button id="voice-btn-desk" title="Voice: talk to the agent in this session" aria-label="Voice"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M9 21h6"/></svg>Voice</button>
