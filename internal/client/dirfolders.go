@@ -140,15 +140,24 @@ func (a *Agent) handleDirFolders(conn *websocket.Conn, data string) {
 		return
 	}
 	reply := struct {
-		ReqID   string   `json:"req_id,omitempty"`
-		Folders []string `json:"folders"`
-		More    bool     `json:"more,omitempty"`
-		Error   string   `json:"error,omitempty"`
+		ReqID        string   `json:"req_id,omitempty"`
+		Folders      []string `json:"folders"`
+		More         bool     `json:"more,omitempty"`
+		Error        string   `json:"error,omitempty"`
+		Missing      []string `json:"missing,omitempty"`
+		MissingUnder string   `json:"missing_under,omitempty"`
 	}{ReqID: req.ReqID, Folders: []string{}}
 	if len(req.Path) > folderPathMax {
 		reply.Error = "that folder path is too long"
 	} else if got, err := suggestFolders(req.Path, time.Now); err != nil {
 		reply.Error = err.Error()
+		// The typed folder doesn't exist but could be made (under home, no link
+		// in the way): name the missing folders so the field can offer to make
+		// them before anything starts, the same as a new-session spawn refusal.
+		var m *missingDirError
+		if errors.As(err, &m) && len(m.names) > 0 {
+			reply.Missing, reply.MissingUnder = m.names, m.under
+		}
 	} else {
 		reply.Folders, reply.More = got.Folders, got.More
 	}
