@@ -167,6 +167,12 @@ type BrowserReq struct {
 	Machine string          `json:"machine,omitempty"`
 	Tool    string          `json:"tool"`
 	Args    json.RawMessage `json:"args,omitempty"`
+	// Unwatched: no person watches this browser, so the extension draws
+	// no border or label on the page it acts on (they would only cover
+	// it). The hub's own word (request), never a caller's: what a caller
+	// sends in it is dropped, and the page of a browser a person uses
+	// always shows that an agent is acting on it.
+	Unwatched bool `json:"unwatched,omitempty"`
 }
 
 // BrowserResp is the extension's answer.
@@ -645,6 +651,9 @@ func (h *browserHub) request(conn net.Conn, m BrowserReq) BrowserResp {
 	if !allow(peer, m.Session) {
 		return BrowserResp{Error: "only session " + m.Session + " itself may ask for its browser use"}
 	}
+	// Whether a person watches is the hub's to say (BrowserReq.Unwatched),
+	// never a caller's: here, every browser is a person's.
+	m.Unwatched = false
 	// With no bridge just now, wait a while for one: the extension's worker
 	// may be asleep, and wakes on its alarm (every 30 s) to connect again.
 	host := h.waitForHost(h.hostWait())

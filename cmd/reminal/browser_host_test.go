@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	chromeext "reminal/extensions/chrome"
+	"reminal/internal/client"
 )
 
 // Chrome's framing: a 4-byte length in the machine's order, then the JSON.
@@ -453,7 +454,7 @@ func TestPageWordsAreMarked(t *testing.T) {
 // A screenshot answer is an image block; text answers are text; a refusal
 // is an error the agent reads.
 func TestBrowserAnswersAsBlocks(t *testing.T) {
-	enc := func(v string) string { return base64.StdEncoding.EncodeToString([]byte(v)) }
+	enc := func(v string) (r client.BrowserResp) { _ = json.Unmarshal([]byte(v), &r); return }
 	b, err := browserBlocks(enc(`{"ok":true,"result":{"image":"AAA","mimeType":"image/png","note":"800x600"}}`), nil)
 	if err != nil || len(b) != 2 || b[0].(map[string]any)["type"] != "image" || b[0].(map[string]any)["data"] != "AAA" {
 		t.Fatalf("%v, %v", b, err)
@@ -559,7 +560,7 @@ func TestAnOlderWorkerIsToldToReload(t *testing.T) {
 // having run in the page (a read leads with the page's title and address):
 // it is an error saying so, never a page with nothing on it.
 func TestAPageReadWithNothingIsNotWords(t *testing.T) {
-	enc := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	enc := func(s string) (r client.BrowserResp) { _ = json.Unmarshal([]byte(s), &r); return }
 	for _, reply := range []string{`{"ok":true,"result":null}`, `{"ok":true,"result":""}`, `{"ok":true,"result":" \n"}`, `{"ok":true}`} {
 		b, err := browserBlocks(enc(reply), nil)
 		if err != nil {

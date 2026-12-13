@@ -151,6 +151,20 @@ export function indicator(show, name) {
   (document.documentElement || document.body).appendChild(host);
 }
 
+// indicatorHidden: the indicator kept out of a picture of the page
+// (browser_screenshot): hidden while it is taken, shown again after. Its
+// border and label are for the person watching, never part of what the
+// agent sees, and they covered the page's own edges and the middle of its
+// foot. Hidden, it resolves once the page has drawn without it (a frame;
+// a tab in the background draws none, so a moment at most).
+export function indicatorHidden(hidden) {
+  const host = document.getElementById('__reminal_indicator');
+  if (!host) return;
+  host.style.visibility = hidden ? 'hidden' : 'visible';
+  if (!hidden) return;
+  return new Promise((r) => { requestAnimationFrame(() => requestAnimationFrame(r)); setTimeout(r, 50); });
+}
+
 // rect: where an element is drawn, for a screenshot of it alone.
 export function rect(ref) {
   const R = globalThis.__reminal;

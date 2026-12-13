@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -197,5 +198,16 @@ func TestBrowserUploadOnlyFromThisComputer(t *testing.T) {
 	chromeOS = "linux"
 	if namesAnotherComputer("//server/share/a.txt") {
 		t.Error("off Windows, a path with two slashes is an ordinary path")
+	}
+}
+
+// Every phrase of a browser's words is said: an empty one would leave a
+// gap in a tool's description ("paused: . In a form ...").
+func TestEveryBrowserWordIsSaid(t *testing.T) {
+	v := reflect.ValueOf(personBrowserWords)
+	for i := 0; i < v.NumField(); i++ {
+		if strings.TrimSpace(v.Field(i).String()) == "" {
+			t.Errorf("personBrowserWords.%s is empty", v.Type().Field(i).Name)
+		}
 	}
 }

@@ -619,7 +619,7 @@ func mcpToolList() []map[string]any {
 	// The one part of the list that can change while the server runs. A
 	// client that already has a list is told when it does (toolsWatch).
 	if toolsHere() {
-		tools = append(tools, browserTools(obj, str)...)
+		tools = append(tools, browserTools(obj, str, personBrowserWords)...)
 	}
 	return tools
 }

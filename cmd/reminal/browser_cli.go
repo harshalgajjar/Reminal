@@ -32,7 +32,7 @@ func runBrowserCLI(args []string) error {
 		return m
 	}
 	str := func(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
-	tools := browserTools(obj, str)
+	tools := browserTools(obj, str, personBrowserWords)
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
 		fmt.Println("reminal browser <tool> [name=value ...]   use the browser from a reminal session's shell")
 		fmt.Println("reminal browser <tool> --help             a tool's arguments")

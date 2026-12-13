@@ -18,6 +18,23 @@ const check = (ok, what) => { console.log((ok ? 'ok   ' : 'FAIL ') + what); if (
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 const slow = (ms) => (GIF ? pause(ms) : Promise.resolve());
 
+// pixels: a PNG's pixels, read here (8 bits a channel, RGB or RGBA, not interlaced).
+const pixels = (png) => { // a PNG's pixels (8 bits a channel, RGB or RGBA, not interlaced)
+  const wd = png.readUInt32BE(16), ht = png.readUInt32BE(20), bpp = png[25] === 6 ? 4 : 3;
+  const idat = []; let at = 8;
+  while (at < png.length) { const len = png.readUInt32BE(at), type = png.toString('latin1', at + 4, at + 8); if (type === 'IDAT') idat.push(png.subarray(at + 8, at + 8 + len)); at += 12 + len; }
+  const raw = zlib.inflateSync(Buffer.concat(idat)), stride = wd * bpp, out = Buffer.alloc(stride * ht);
+  for (let y = 0; y < ht; y++) {
+    const f = raw[y * (stride + 1)], row = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
+    for (let x = 0; x < stride; x++) {
+      const a = x >= bpp ? out[y * stride + x - bpp] : 0, b = y ? out[(y - 1) * stride + x] : 0, c2 = x >= bpp && y ? out[(y - 1) * stride + x - bpp] : 0;
+      const p = a + b - c2, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c2);
+      out[y * stride + x] = (row[x] + (f === 1 ? a : f === 2 ? b : f === 3 ? (a + b) >> 1 : f === 4 ? (pa <= pb && pa <= pc ? a : pb <= pc ? b : c2) : 0)) & 255;
+    }
+  }
+  return { wd, ht, at: (x, y) => [out[y * stride + x * bpp], out[y * stride + x * bpp + 1], out[y * stride + x * bpp + 2]] };
+};
+
 // A tool call, made by the stand-in agent inside the session.
 let n = 0;
 async function call(tool, args = {}, q = "/tmp/q") {
@@ -332,6 +349,14 @@ let tabId;
   const png = img && Buffer.from(img.data, 'base64');
   const ok = png && png.slice(1, 4).toString() === 'PNG';
   check(ok, `a screenshot comes back as a PNG image (${png ? png.length : 0} bytes, ${ok ? png.readUInt32BE(16) + 'x' + png.readUInt32BE(20) : '-'})`);
+  // The page's border and label say to the person that an agent acts on it:
+  // never in the picture the agent gets (they covered the page's edges and
+  // its foot). The indicator's orange is 232,118,45; its border is 3 pixels
+  // on every edge, so the middle of the left edge would be it.
+  if (ok) {
+    const im = pixels(png), mid = im.at(1, Math.floor(im.ht / 2)).join(',');
+    check(mid !== '232,118,45', `a screenshot has no border of the indicator in it (left edge, middle: ${mid})`);
+  }
   const tree = (await call('browser_read_page', { filter: 'interactive' })).text || '';
   const name = (tree.match(/textbox "Name on the order" \[(ref_\d+)\]/) || [])[1];
   const order = (tree.match(/button "Place order" \[(ref_\d+)\]/) || [])[1];
@@ -678,21 +703,6 @@ let tabId;
     // the screen's pixel ratio (RATIO=2 runs this as on a Retina screen): the
     // image is the size its note says, and a click at the middle of a button
     // as found in the image itself lands on the button.
-    const pixels = (png) => { // a PNG's pixels (8 bits a channel, RGB or RGBA, not interlaced)
-      const wd = png.readUInt32BE(16), ht = png.readUInt32BE(20), bpp = png[25] === 6 ? 4 : 3;
-      const idat = []; let at = 8;
-      while (at < png.length) { const len = png.readUInt32BE(at), type = png.toString('latin1', at + 4, at + 8); if (type === 'IDAT') idat.push(png.subarray(at + 8, at + 8 + len)); at += 12 + len; }
-      const raw = zlib.inflateSync(Buffer.concat(idat)), stride = wd * bpp, out = Buffer.alloc(stride * ht);
-      for (let y = 0; y < ht; y++) {
-        const f = raw[y * (stride + 1)], row = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
-        for (let x = 0; x < stride; x++) {
-          const a = x >= bpp ? out[y * stride + x - bpp] : 0, b = y ? out[(y - 1) * stride + x] : 0, c2 = x >= bpp && y ? out[(y - 1) * stride + x - bpp] : 0;
-          const p = a + b - c2, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c2);
-          out[y * stride + x] = (row[x] + (f === 1 ? a : f === 2 ? b : f === 3 ? (a + b) >> 1 : f === 4 ? (pa <= pb && pa <= pc ? a : pb <= pc ? b : c2) : 0)) & 255;
-        }
-      }
-      return { wd, ht, at: (x, y) => [out[y * stride + x * bpp], out[y * stride + x * bpp + 1], out[y * stride + x * bpp + 2]] };
-    };
     await call('browser_navigate', { url: `${PAGES}/pixel.html`, tabId: made.tabId });
     const shown = await call('browser_screenshot', { tabId: made.tabId });
     const said = ((shown.text || '').match(/(\d+)x(\d+) pixels/) || []).slice(1).map(Number);

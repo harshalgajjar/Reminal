@@ -440,3 +440,21 @@ func TestARequestWaitsForTheBrowserToComeBack(t *testing.T) {
 		t.Fatalf("%+v, %v", resp, err)
 	}
 }
+
+// Whether a person watches the browser is the hub's to say, never a
+// caller's: a session asking with unwatched set still reaches the browser
+// as watched, so the page it acts on shows the border and label.
+func TestBrowserHubNeverTakesUnwatchedFromACaller(t *testing.T) {
+	startHub(t, func(int, string) bool { return true })
+	var got BrowserReq
+	fakeHost(t, func(r BrowserReq) BrowserResp {
+		got = r
+		return BrowserResp{OK: true, Result: json.RawMessage(`"Clicked."`)}
+	})
+	if _, err := AskBrowser(BrowserReq{Session: "S1", Tool: "click", Unwatched: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got.Tool != "click" || got.Unwatched {
+		t.Fatalf("the browser got %+v: a caller said it was unwatched", got)
+	}
+}
