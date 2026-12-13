@@ -1973,7 +1973,12 @@
       if (!iso) return '';
       const d = new Date(iso);
       if (isNaN(d)) return '';
-      const days = Math.floor((Date.now() - d) / 86400000);
+      const now = new Date();
+      const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate());
+      // Count the reader's own calendar days, not whole 24-hour blocks: a
+      // release from late last night should read "yesterday" this morning.
+      // Math.round, not floor: a day across a clock change is 23 or 25 hours.
+      const days = Math.round((day(now) - day(d)) / 86400000);
       if (days <= 0) return 'today';
       if (days === 1) return 'yesterday';
       if (days < 30) return days + ' days ago';
