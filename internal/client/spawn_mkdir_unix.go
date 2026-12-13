@@ -8,6 +8,7 @@ package client
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 
 	"golang.org/x/sys/unix"
@@ -61,6 +62,20 @@ func makeDirsUnderHome(home string, parts []string) error {
 		}
 		fd = next
 		if made && chown {
+			// Before handing the folder to the session user, confirm the open fd
+			// is the empty, daemon-owned folder just made — not one swapped in
+			// between the mkdirat and the open (O_NOFOLLOW already refused a
+			// link). An attacker who is the session user cannot forge a
+			// root-owned folder, and Nlink == 2 ("." and "..") is an empty one.
+			var st unix.Stat_t
+			if ferr := unix.Fstat(fd, &st); ferr != nil {
+				unix.Close(fd)
+				return fmt.Errorf("%s: %w", filepath.Join(parts[:i+1]...), ferr)
+			}
+			if st.Mode&unix.S_IFMT != unix.S_IFDIR || int(st.Uid) != os.Geteuid() || st.Nlink != 2 {
+				unix.Close(fd)
+				return fmt.Errorf("%s: the new folder is not the one just made", filepath.Join(parts[:i+1]...))
+			}
 			if cerr := unix.Fchown(fd, int(uid), int(gid)); cerr != nil {
 				unix.Close(fd)
 				return fmt.Errorf("%s: %w", filepath.Join(parts[:i+1]...), cerr)
