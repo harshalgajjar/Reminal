@@ -64,6 +64,11 @@ jobs:
       - name: Test that a tapped notification opens its session
         run: node --test scripts/notification-tap.test.mjs
 
+      # The header's Session/PIN fields leave the page while connected (domHold,
+      # setBtnConnect/setBtnDisconnect lifted from app.js): plain Node.
+      - name: Test the header pin fields hold
+        run: node --test scripts/header-pin-fields-hold.test.mjs
+
       # The "What's new" dates count the reader's own calendar days (relWhen,
       # lifted from app.js): plain Node.
       - name: Test the What's new dates
