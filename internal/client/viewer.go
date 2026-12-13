@@ -700,13 +700,13 @@ func (v *Viewer) negotiateSessionKey(conn *websocket.Conn) error {
 			}
 			wait := time.Duration(msg.RetryMS) * time.Millisecond
 			if busyWaits >= 2 || wait > time.Minute {
-				return fmt.Errorf("this machine is busy — try again in a few minutes")
+				return fmt.Errorf("this machine is busy; try again in a few minutes")
 			}
 			busyWaits++
 			if wait < time.Second {
 				wait = time.Second
 			}
-			v.notify(fmt.Sprintf("Busy — trying again in %ds", int(wait.Seconds())))
+			v.notify(fmt.Sprintf("This machine is busy. Trying again in %ds", int(wait.Seconds())))
 			time.Sleep(wait)
 			if err := v.writeMsg(conn, initMsg); err != nil {
 				return fmt.Errorf("handshake: send: %w", err)
@@ -986,7 +986,7 @@ func (v *Viewer) runReader(conn *websocket.Conn, agentLive *atomic.Bool) (err er
 			v.sendResizeNow(conn)
 		case protocol.TypeAgentOffline:
 			if agentLive.Swap(false) {
-				v.notify("Agent offline — waiting…")
+				v.notify("This session’s machine is offline. Waiting…")
 			}
 		case protocol.TypeResize:
 			// Agent telling us the PTY's effective size, OR sending a

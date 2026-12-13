@@ -69,6 +69,11 @@ jobs:
       - name: Test the What's new dates
         run: node --test scripts/whats-new-dates.test.mjs
 
+      # The connection status lines: one sentence each, no em dash
+      # (app.js and the terminal viewer): plain Node.
+      - name: Test the connection status words
+        run: node --test scripts/connect-status-words.test.mjs
+
       - name: Test
         run: go test ./...
 
