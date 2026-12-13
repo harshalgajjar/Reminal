@@ -1339,8 +1339,15 @@
       })().finally(() => { alertTokensBusy = null; });
       return alertTokensBusy;
     }
+    // What the service worker (sw.js) tells this page: an alerts token came,
+    // or a notification was tapped and this page is to open what it names.
+    function serviceWorkerMessage(e) {
+      const d = (e && e.data) || {};
+      if (d.type === 'alert-token') deliverAlertTokens();
+      else if (d.type === 'notification-open') openNotificationTarget(d.url);
+    }
     if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.addEventListener('message', e => { if (e.data && e.data.type === 'alert-token') deliverAlertTokens(); });
+      navigator.serviceWorker.addEventListener('message', serviceWorkerMessage);
     }
     // Which machines this phone's alerts are on without a token, by asking
     // each that is on (only while the sheet is open).
@@ -3001,6 +3008,21 @@
       if (wakeIfAsleep(e.id)) return; // asleep: woken first
       if (e.owned) connectOwned(e.id);
       else connectToSession(e.id, e.pin);
+    }
+
+    // openNotificationTarget opens what a tapped notification names: one
+    // session ("/?s=" and its id, as sw.js notificationURL allows), opened
+    // the way a tap on it in the session dock opens it (sessdockConnect):
+    // nothing to do when it is already open here, woken when asleep, with the
+    // PIN this browser remembers for it, or else PIN-free as an owner. Home
+    // ("/") names nothing to open. A pane tab shows one window only, so it
+    // opens nothing.
+    function openNotificationTarget(url) {
+      const m = /^\/\?s=([A-HJ-NP-Z2-9]{8})$/.exec(String(url || ''));
+      if (!m || paneOnly) return false;
+      const pin = historyPin(m[1]);
+      sessdockConnect({ id: m[1], owned: !pin, pin });
+      return true;
     }
 
     // The gesture. Pointer capture keeps every move on the toggle, and the
@@ -10999,11 +11021,19 @@
       const sessionLabel = sessionId || 'reminal';
       const fire = () => {
         try {
-          new Notification('reminal · ' + sessionLabel, {
+          const n = new Notification('reminal · ' + sessionLabel, {
             body: text,
             tag: 'reminal-' + sessionLabel,
             silent: false,
           });
+          // A tap brings this page forward on the session that said it,
+          // even when the page has moved to another since.
+          n.onclick = (ev) => {
+            if (ev && ev.preventDefault) ev.preventDefault();
+            try { window.focus(); } catch (_) {}
+            n.close();
+            if (sessionLabel !== 'reminal') openNotificationTarget('/?s=' + sessionLabel);
+          };
         } catch (_) {}
       };
       // Only when already allowed. This used to ask right here, with no tap

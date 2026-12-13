@@ -59,6 +59,11 @@ jobs:
       - name: Test lost keys across restarts
         run: node --test scripts/keys-after-restarts.test.mjs
 
+      # A tapped notification opens the session it names: the service worker
+      # (sw.js) and the page's handlers (lifted from app.js), plain Node.
+      - name: Test that a tapped notification opens its session
+        run: node --test scripts/notification-tap.test.mjs
+
       - name: Test
         run: go test ./...
 
