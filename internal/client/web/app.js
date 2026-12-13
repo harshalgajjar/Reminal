@@ -1827,7 +1827,7 @@
       } else {
         h += '<div class="al-sec">Default rules</div>' + alertRulesHTML(prefs.rules, false, 'note');
         h += '<div class="al-sec">Machines</div><div class="al-list">';
-        if (!keys.length) h += '<div class="al-empty">No machines yet — owner-connect to one and it shows up here.</div>';
+        if (!keys.length) h += '<div class="al-empty">No machines yet. Owner-connect to one and it shows up here.</div>';
         for (const k of keys) {
           const rec = store[k];
           const st = alertRowStatus(prefs, rec, k);
@@ -3242,7 +3242,7 @@
         hint.className = 'sessdock-item';
         const name = document.createElement('div');
         name.className = 'name placeholder';
-        name.textContent = 'No snippets yet — tap ✂ to add';
+        name.textContent = 'No snippets yet. Tap ✂ to add one.';
         hint.appendChild(name);
         snipdockEl.appendChild(hint);
       }
@@ -3353,7 +3353,7 @@
         // Only show the recents hint when there are no Machines cards above it,
         // otherwise it reads as a redundant second empty-state.
         root.innerHTML = hasMachines
-          ? '' : '<div class="recents-empty">No recent sessions yet — connect once and it\'ll show up here.</div>';
+          ? '' : '<div class="recents-empty">No recent sessions yet. Connect once and it\'ll show up here.</div>';
         return;
       }
       root.innerHTML = '';
@@ -6049,7 +6049,7 @@
       const store = await loadOwnedMachines();
       const keys = Object.keys(store).sort((a, b) => (store[b].lastSeen || 0) - (store[a].lastSeen || 0));
       if (keys.length === 0) {
-        root.innerHTML = '<div class="recents-empty">This device isn\'t an owner of any other machines yet — owner-connect to one and it shows up here.</div>';
+        root.innerHTML = '<div class="recents-empty">This device isn\'t an owner of any other machines yet. Owner-connect to one and it shows up here.</div>';
         return;
       }
       // Always paint the cached skeleton (machine names + a pulsing "checking"
@@ -11742,7 +11742,7 @@
     async function uploadFile(file, ttlSeconds, link, ui) {
       link = link || uploadLink();
       if (!link) {
-        alert('Not connected — connect to a session first.');
+        alert('Not connected. Connect to a session first.');
         return false;
       }
       const solo = !ui;
@@ -11893,7 +11893,7 @@
         if (why === 'left') viewerNote('Not uploaded: you left ' + wanted + '.'); // as asked: no alert over it
         else if (why === 'ended') alert('Not uploaded: the connection to ' + wanted + ' ended.');
         else if (why === 'timeout') alert('Not uploaded: could not reconnect to ' + wanted + '. Try again once it is back.');
-        else alert('Not connected — connect to a session first.');
+        else alert('Not connected. Connect to a session first.');
         return;
       }
       const ui = { toast: uploadToast(files.length), i: 0, skipped: [], paths: [], acks: [], link };
