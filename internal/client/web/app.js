@@ -2669,7 +2669,7 @@
         let msg;
         if (!document.body.classList.contains('connected')) msg = 'Connect to a session to see host stats.';
         else if (hostWaitSince && (Date.now() - hostWaitSince) < HOST_WAIT_MS) msg = 'Loading host stats…';
-        else msg = 'This host is on an older reminal — update it (v1.9.1+) to show stats.';
+        else msg = 'This machine is on an older reminal. Update it (v1.9.1+) to show stats.';
         const warnFirst = ownWarnHTML(false);
         root.innerHTML = (warnFirst ? '<div class="host-wrap">' + warnFirst + '</div>' : '') + '<div class="recents-empty">' + msg + '</div>';
         return;
@@ -4623,10 +4623,10 @@
           // the second timeout fire and the status banner.
           // A machine on a reminal from before this handshake never answers
           // it, and retrying will not change that — so say what would.
-          setStatus(pakeTimeouts++ ? 'No answer — if this machine’s reminal is older than 3.15.6, update it. Retrying…' : 'Handshake timed out — retrying…', 'warn connecting');
+          setStatus(pakeTimeouts++ ? 'No answer. If this machine’s reminal is older than 3.15.6, update it. Retrying…' : 'No answer yet. Retrying…', 'warn connecting');
           sendKexInit().catch(() => {});
         } else {
-          setStatus('No answer from this machine — if its reminal is older than 3.15.6, update it', 'error');
+          setStatus('No answer from this machine. If its reminal is older than 3.15.6, update it.', 'error');
         }
       }, KEX_TIMEOUT_MS);
       } finally {
@@ -4686,7 +4686,7 @@
       if (iOwnThisMachine) { iOwnThisMachine = false; if (typeof renderHost === 'function') renderHost(); }
       pakeTimeouts = 0;
       pakeBusyTries = 0;
-      // Whatever a wait on the way said ("Busy — trying again in 3s"), the
+      // Whatever a wait on the way said ("This machine is busy. Trying again in 3s"), the
       // session is up now: say so.
       if (agentLive) setStatus(sessionId, 'connected');
       reportSizeNow();
@@ -4751,8 +4751,8 @@
       if (pinValue) { sendKexInit().catch(() => {}); return; }
       forgetCachedScreen(sessionId); // no way in without a PIN
       setStatus(reason === 'busy'
-        ? 'This machine is too busy to confirm this device right now — retry, or enter the PIN'
-        : 'Couldn’t connect as an owner — enter the PIN, or add this device as an owner', 'error');
+        ? 'This machine is too busy to confirm this device right now. Retry, or enter the PIN.'
+        : 'Couldn’t connect as an owner. Enter the PIN, or add this device as an owner.', 'error');
     }
 
     async function loadDeviceKeyPair() {
@@ -5019,7 +5019,7 @@
             // Asked again, as a machine just woken may need, but said now:
             // silence is as likely a machine that does not own this browser,
             // and the PIN gets in either way.
-            if (!pinValue) setStatus('No answer to this device as an owner yet — still asking. Enter the PIN to connect now.', 'warn connecting');
+            if (!pinValue) setStatus('Still waiting for this machine to confirm this device. Enter the PIN to connect now.', 'warn connecting');
             retryOwnerInit(wait);
             return;
           }
@@ -5091,7 +5091,7 @@
       connMachineKey = machineB64; // verified above, by this connection's own owner answer
       termOnHandshake(st); // stage 2: acks asked for, and this stream linked to the count before it
       dbg('✓ owner handshake complete — PIN-free' + (sealState ? ', sealed frames' : ''));
-      // As the PIN path: a "Machine is busy — retrying…" on the way is over.
+      // As the PIN path: a "This machine is busy. Retrying…" on the way is over.
       if (agentLive) setStatus(sessionId, 'connected');
       reportSizeNow();
       ownerAttempts.clear();
@@ -7431,7 +7431,7 @@
         // every panel open) completes it the next time the machine is online.
         await withOwnedMachines(m => { if (m[b64]) m[b64].pendingRevoke = true; else return false; });
         renderMachines();
-        setStatus('“' + name + '” is offline — it\'ll be revoked and removed when it\'s next reachable', 'info');
+        setStatus('“' + name + '” is offline. It\'ll be revoked and removed when it\'s next reachable', 'info');
       }
     }
 
@@ -9644,7 +9644,7 @@
             ownerBusyTries++;
             const wait = Math.min(Math.max(Number(msg.retry_ms) || OWNER_RETRY_MS, 250), 5000);
             dbg('own_busy — retry ' + ownerBusyTries + ' in ' + wait + 'ms');
-            setStatus('Machine is busy — retrying…', 'warn');
+            setStatus('This machine is busy. Retrying…', 'warn');
             retryOwnerInit(wait);
           } else {
             ownerGaveUp('busy');
@@ -9709,9 +9709,9 @@
           if (!kexAttempts.has(msg.ex_id) || cryptoKey) break;
           if (kexTimer) { clearTimeout(kexTimer); kexTimer = 0; }
           kexAttempts.delete(msg.ex_id);
-          if (++pakeBusyTries > 3) { setStatus('This machine is busy — try again in a few minutes', 'error'); break; }
+          if (++pakeBusyTries > 3) { setStatus('This machine is busy. Try again in a few minutes.', 'error'); break; }
           const wait = Math.min(Math.max(Number(msg.retry_ms) || 0, 1000), 90000);
-          setStatus('Busy — trying again in ' + Math.ceil(wait / 1000) + 's', 'warn connecting');
+          setStatus('This machine is busy. Trying again in ' + Math.ceil(wait / 1000) + 's', 'warn connecting');
           const sock = ws;
           setTimeout(() => { if (ws === sock && !cryptoKey) sendKexInit().catch(() => {}); }, wait);
           break;
@@ -9729,7 +9729,7 @@
             // the PIN wrong. Either way, fatal — reconnecting would
             // just re-run the same broken handshake.
             // Disarm the watchdog first. It fires KEX_TIMEOUT_MS later, sees
-            // no session key, and replaces this with "Handshake timed out" —
+            // no session key, and replaces this with "No answer yet" —
             // so the one message that says what is actually wrong survived
             // about nine seconds and then became a message about the network.
             if (ws !== msgSock) break; // an older connection's answer; this one is unaffected
@@ -9855,8 +9855,8 @@
           // starts a new one; time it was away is not counted against it.
           if (ownerTimer && !cryptoKey) { clearTimeout(ownerTimer); ownerTimer = 0; ownerAttempts.clear(); ownerSilentTries = 0; }
           if (staleScreen) forgetCachedScreen(sessionId); // not live, and maybe never again
-          setStatus('Agent offline — waiting…', 'warn connecting');
-          showOverlay('Agent offline — waiting for it to reconnect…');
+          setStatus('This session’s machine is offline. Waiting…', 'warn connecting');
+          showOverlay('This session’s machine is offline. Waiting for it to come back…');
           // Keep the WS open; the relay will tell us when the agent is back.
           setBtnDisconnect();
           // Arm the "Reconnected" terminal line — the agent_offline

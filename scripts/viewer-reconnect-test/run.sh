@@ -11,7 +11,7 @@
 #   2. a dropped connection that was up is dialled again at once; a redial
 #      that then fails waits the backoff
 #   3. a PIN handshake that was told "busy" and then went through says the
-#      session is connected, not "Busy — trying again"
+#      session is connected, not "This machine is busy. Trying again"
 #   4. after a reconnect, what is typed echoes on the prompt's line
 #
 #   scripts/viewer-reconnect-test/run.sh [TREE]   # TREE: a checkout to test (default: this one)
