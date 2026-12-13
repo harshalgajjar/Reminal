@@ -574,7 +574,11 @@
       #host > summary svg { width: 15px; height: 15px; }
       #connect-btn::before, #share-btn::before { width: 15px; height: 15px; }
       /* Disconnected state: the two fields dominate the row on their own. */
-      #session-input { width: 84px; letter-spacing: 0.06em; }
+      /* The id's 8 characters and its placeholder fit whole (NS-28): 8 caps
+         at 0.06em are 72px; 92px less 6px of padding a side and the border
+         leaves 78px. The placeholder is the word as written, not capitals. */
+      #session-input { width: 92px; padding: 6px; letter-spacing: 0.06em; }
+      #session-input::placeholder { text-transform: none; letter-spacing: 0; }
       #pin-input { width: 62px; letter-spacing: 0.08em; }
       /* The status pill gives up space first — it is the one thing here that
          can truncate without losing a control. */

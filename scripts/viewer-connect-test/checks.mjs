@@ -318,5 +318,36 @@ const sealedNow = p => p.evaluate(() => ({ key: !!cryptoKey, sealed: !!sealState
   out.push(`TEST 10  dock tap on the session being opened: live → no dial ${r.live}, open mid-handshake → no dial ${r.midHandshake}, authed with its key not in → no dial ${r.midKeys}, its agent away with its key in → dials ${r.awayDials}   ${ok ? 'PASS' : 'FAIL'}`);
   await ctx.close();
 }
+// ---- TEST 11: at a phone's width the Session field fits (NS-28) ----
+// Disconnected, at 412px: the field shows its placeholder "Session" whole, and
+// an 8-character id typed in whole — nothing scrolled out of its text box.
+{
+  const ctx = await b.newContext({ viewport: { width: 412, height: 900 } });
+  const p = await ctx.newPage();
+  await p.goto(`${BASE}/`, { waitUntil: 'domcontentloaded' });
+  const fits = await p.evaluate(() => {
+    const i = document.getElementById('session-input');
+    const cs = getComputedStyle(i);
+    const box = i.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    const probe = (text, upper) => {
+      const ph = getComputedStyle(i, '::placeholder');
+      const s = document.createElement('span');
+      s.style.cssText = 'position:absolute;visibility:hidden;white-space:pre;font:' + cs.font +
+        ';letter-spacing:' + (upper ? cs.letterSpacing : ph.letterSpacing) +
+        ';text-transform:' + (upper ? 'uppercase' : ph.textTransform);
+      s.textContent = text;
+      document.body.append(s);
+      const w = s.getBoundingClientRect().width;
+      s.remove();
+      return w;
+    };
+    // WWWWWWWW is the widest 8 the id alphabet (A-H,J-N,P-Z,2-9) can hold.
+    return { box, placeholder: probe(i.placeholder, false), id: probe('WWWWWWWW', true) };
+  });
+  const ok = fits.placeholder <= fits.box && fits.id <= fits.box;
+  if (!ok) process.exitCode = 1;
+  out.push(`TEST 11  at 412 the Session field fits: placeholder ${fits.placeholder.toFixed(1)} and id ${fits.id.toFixed(1)} within ${fits.box.toFixed(1)}px   ${ok ? 'PASS' : 'FAIL'}`);
+  await ctx.close();
+}
 console.log(out.join('\n'));
 await b.close();
