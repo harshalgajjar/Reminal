@@ -228,23 +228,25 @@ func resolveSpawnDir(cwd string) (string, error) {
 		return spawnHomeDir(), nil
 	}
 	given := cwd
-	if strings.IndexFunc(cwd, unicode.IsControl) >= 0 {
-		return "", errors.New("a folder name can't contain control characters")
-	}
-	if rest, ok := homeRelative(cwd); ok || !filepath.IsAbs(cwd) {
-		home, err := spawnHome()
-		if err != nil {
-			return "", fmt.Errorf("%s: this machine has no home folder to start it from: %w", given, err)
+	_, target, err := spawnDirTarget(given)
+	if err != nil {
+		if errors.Is(err, errSpawnControlChar) {
+			return "", err
 		}
-		if !ok {
-			rest = cwd
-		}
-		cwd = filepath.Join(home, rest)
+		return "", fmt.Errorf("%s: this machine has no home folder to start it from: %w", given, err)
 	}
-	dir, err := filepath.EvalSymlinks(filepath.Clean(cwd))
+	dir, err := filepath.EvalSymlinks(target)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return "", fmt.Errorf("%s: there's no folder there", given)
+		// There's no folder there. When every existing part of the path is a
+		// real folder inside home, say which parts are missing and the deepest
+		// that exists, so an owner can be offered to make them (missingSpawnDirs
+		// and makeSpawnDir are the only code that ever does). A path that can't
+		// be made that way keeps the same plain words with no names.
+		if under, names, mErr := missingSpawnDirs(given); mErr == nil && len(names) > 0 {
+			return "", &missingDirError{given: given, under: under, names: names}
+		}
+		return "", &missingDirError{given: given}
 	case errors.Is(err, fs.ErrPermission):
 		return "", fmt.Errorf("%s: this machine doesn't have permission to open it", given)
 	case err != nil:
@@ -299,4 +301,180 @@ func restoreDir(cwd string) string {
 		return dir
 	}
 	return spawnHomeDir()
+}
+
+// errSpawnControlChar is spawnDirTarget's refusal of a folder name with a
+// control character in it. resolveSpawnDir returns it verbatim.
+var errSpawnControlChar = errors.New("a folder name can't contain control characters")
+
+// missingDirError is what resolveSpawnDir returns when the start folder does
+// not exist. Its words are the same for every caller (an owner page, the CLI);
+// when the path is one the machine could create on the owner's signed yes,
+// names and under are filled so a page can offer to make it. A path that cannot
+// be made (outside home, through a link that leaves home, or with a file in the
+// way) carries the same words with no names.
+type missingDirError struct {
+	given string   // the folder, spelled as the person gave it
+	under string   // the deepest existing folder, as given ("~" for home itself)
+	names []string // the missing folders, outermost first
+}
+
+func (e *missingDirError) Error() string { return e.given + ": there's no folder there" }
+
+// SpawnMkdirAction is what an owner device signs to have this machine create a
+// missing start folder: the exact cwd is inside the signature, so a proof for
+// one path cannot be spent on another. The viewer builds the same string.
+func SpawnMkdirAction(cwd string) string { return "spawn-mkdir\n" + cwd }
+
+// spawnDirTarget is the ONE parse of a requested cwd, shared by resolveSpawnDir
+// and missingSpawnDirs so a path is never interpreted two ways: trim, refuse
+// control characters, take "~"/"~/x"/a bare relative path from spawnHome, and
+// Clean (which folds "..", so a path that climbs out of home is caught by the
+// containment test later). It touches no disk.
+func spawnDirTarget(cwd string) (home, target string, err error) {
+	cwd = strings.TrimSpace(cwd)
+	if cwd == "" {
+		return "", "", errors.New("no folder given")
+	}
+	if strings.IndexFunc(cwd, unicode.IsControl) >= 0 {
+		return "", "", errSpawnControlChar
+	}
+	home, err = spawnHome()
+	if err != nil {
+		return "", "", err
+	}
+	target = cwd
+	if rest, ok := homeRelative(cwd); ok || !filepath.IsAbs(cwd) {
+		if !ok {
+			rest = cwd
+		}
+		target = filepath.Join(home, rest)
+	}
+	return home, filepath.Clean(target), nil
+}
+
+// missingSpawnDirs reports which folders of a requested cwd do not yet exist,
+// and the deepest one that does, so a page can offer to make them. It is
+// advisory only: makeSpawnDir is what actually creates, and it does so without
+// following any link (makeDirsUnderHome). So this refuses, with no names, a
+// path that climbs out of home, a link in the way, or a file/irregular entry —
+// the same cases makeDirsUnderHome would refuse — and never offers more than
+// could be made. under is the deepest existing folder spelled as the person
+// gave it ("~" when only home exists); names are the missing folders, outermost
+// first. An empty names with a nil error means nothing is missing.
+func missingSpawnDirs(cwd string) (under string, names []string, err error) {
+	given := strings.TrimSpace(cwd)
+	home, target, err := spawnDirTarget(given)
+	if err != nil {
+		return "", nil, err
+	}
+	rel, err := filepath.Rel(home, target)
+	if err != nil {
+		return "", nil, err
+	}
+	if rel == "." {
+		return "", nil, nil // home itself is never missing
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", nil, fmt.Errorf("%s: that's outside your home folder", given)
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	p := home
+	missingFrom := -1
+	for i, name := range parts {
+		p = filepath.Join(p, name)
+		fi, lerr := os.Lstat(p)
+		if lerr != nil {
+			if errors.Is(lerr, fs.ErrNotExist) {
+				missingFrom = i
+				break
+			}
+			return "", nil, lerr
+		}
+		mode := fi.Mode()
+		switch {
+		case mode&fs.ModeSymlink != 0:
+			// Not followed when making, so not offered: the make descends with
+			// O_NOFOLLOW and a link in the path is refused.
+			return "", nil, fmt.Errorf("%s: %s is a link", given, name)
+		case mode&fs.ModeIrregular != 0:
+			// A Windows junction shows as irregular; refuse rather than follow.
+			return "", nil, fmt.Errorf("%s: %s is not a plain folder", given, name)
+		case mode.IsDir():
+			// a real folder — go on
+		default:
+			return "", nil, fmt.Errorf("%s: %s is a file, not a folder", given, name)
+		}
+	}
+	if missingFrom < 0 {
+		return "", nil, nil // every part exists
+	}
+	names = parts[missingFrom:]
+	return underGiven(given, len(names)), names, nil
+}
+
+// underGiven cuts the trailing nMissing path components off a path spelled as
+// the person gave it, keeping its own leading "~" / root and separators, and
+// dropping trailing separators. When nothing is left but the home marker it is
+// "~".
+func underGiven(given string, nMissing int) string {
+	s := strings.TrimRight(given, "/")
+	if filepath.Separator == '\\' {
+		s = strings.TrimRight(s, `\`)
+	}
+	for k := 0; k < nMissing; k++ {
+		i := lastSpawnSep(s)
+		if i < 0 {
+			s = ""
+			break
+		}
+		s = s[:i]
+		s = strings.TrimRight(s, "/")
+		if filepath.Separator == '\\' {
+			s = strings.TrimRight(s, `\`)
+		}
+	}
+	if s == "" || s == "~" {
+		return "~"
+	}
+	return s
+}
+
+// lastSpawnSep is the index of the last path separator in s ("/" always; "\\"
+// too on Windows), or -1.
+func lastSpawnSep(s string) int {
+	for i := len(s) - 1; i >= 0; i-- {
+		if s[i] == '/' || (filepath.Separator == '\\' && s[i] == '\\') {
+			return i
+		}
+	}
+	return -1
+}
+
+// makeSpawnDir creates a requested cwd's missing folders — the ONLY code in the
+// package that makes a folder for a spawn. It resolves the path the one shared
+// way (spawnDirTarget), refuses one that climbs out of home, and hands the
+// home-relative components to makeDirsUnderHome, which descends from an open
+// handle on home itself: every existing component is opened without following a
+// link (O_NOFOLLOW) and every new one is made relative to its parent's handle,
+// so nothing an attacker swaps into the path between the check and the make can
+// place a folder outside home, and a root host leaves no root-owned folder
+// behind (new folders are set to the session user). A refused path makes
+// nothing; an already-existing folder is a no-op.
+func makeSpawnDir(cwd string) error {
+	home, target, err := spawnDirTarget(cwd)
+	if err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(home, target)
+	if err != nil {
+		return err
+	}
+	if rel == "." {
+		return nil // home itself — nothing to make
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return fmt.Errorf("%s: that's outside your home folder", strings.TrimSpace(cwd))
+	}
+	return makeDirsUnderHome(home, strings.Split(rel, string(filepath.Separator)))
 }

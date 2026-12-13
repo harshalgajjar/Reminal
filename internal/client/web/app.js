@@ -5392,7 +5392,18 @@
               ch.key = box;
               if (opts.spawn) {
                 att.reqId = dirReqId();
-                const enc = await encrypt(box, JSON.stringify({ name: opts.spawnName || '', cwd: opts.spawnCwd || '', req_id: att.reqId }));
+                const body = { name: opts.spawnName || '', cwd: opts.spawnCwd || '', req_id: att.reqId };
+                // Asking the host to make a missing start folder needs this
+                // owner device's signature over the exact path (SpawnMkdirAction);
+                // without an owner key there is nothing to offer, so say so
+                // rather than send a request the host will refuse.
+                if (opts.spawnMkdir === true) {
+                  const proof = await signOwnerAction('spawn-mkdir\n' + (opts.spawnCwd || ''), dirID);
+                  if (!proof) return done(new Error('This browser holds no owner key for that machine.'));
+                  body.mkdir = true;
+                  body.proof = proof;
+                }
+                const enc = await encrypt(box, JSON.stringify(body));
                 sock.send(JSON.stringify({ type: 'new_session', data: enc }));
                 state = 'spawn';
               } else if (typeof opts.folders === 'string') {
@@ -7252,30 +7263,44 @@
     // session once the spawn lands — or close it again if the spawn never does,
     // rather than leaving a stranded about:blank behind.
     async function spawnOnMachine(b64, name, tab, cwd) {
-      try {
-        const where = cwd ? ' in ' + cwd : '';
-        setStatus('Starting a session on ' + name + where + (tab ? ' in a new tab…' : '…'), 'info');
-        // DIR_SPAWN_TIMEOUT_MS covers the host's spawn budget + the directory
-        // channel's owner handshake, so a slow-but-successful spawn isn't reported
-        // as a failure here (which would strand a session the user was told never
-        // started).
-        const r = await queryDirectory(base64ToU8(b64URLToStd(b64)), { spawn: true, spawnName: '', spawnCwd: cwd || '', timeout: DIR_SPAWN_TIMEOUT_MS });
-        if (!r || !r.id) {
-          if (tab) tab.close();
-          setStatus('Could not start a session on ' + name, 'error');
-          return;
-        }
-        if (tab) {
-          tab.location = sessionHref(r.id); // owner tab → PIN-free connect on load
-          setStatus('Started ' + r.id + ' on ' + name + ' in a new tab', 'info');
-          return;
-        }
+      const where = cwd ? ' in ' + cwd : '';
+      // One spawn attempt; mkdir true signs an owner proof so the host makes a
+      // missing start folder (DIR_SPAWN_TIMEOUT_MS covers the host's spawn
+      // budget + the owner handshake, so a slow-but-successful spawn isn't
+      // reported as a failure that strands a session).
+      const attempt = (mkdir) => queryDirectory(base64ToU8(b64URLToStd(b64)),
+        { spawn: true, spawnName: '', spawnCwd: cwd || '', spawnMkdir: mkdir, timeout: DIR_SPAWN_TIMEOUT_MS });
+      const landed = (r) => {
+        if (!r || !r.id) { if (tab) tab.close(); setStatus('Could not start a session on ' + name, 'error'); return; }
+        if (tab) { tab.location = sessionHref(r.id); setStatus('Started ' + r.id + ' on ' + name + ' in a new tab', 'info'); return; }
         connectToSpawnedSession(r, true); // owner spawn → PIN-free connect
-      } catch (e) {
+      };
+      const failed = (e) => {
         if (tab) tab.close();
-        // Reached-but-failed (host returned an error) and couldn't-reach both land
-        // here; surface the host's reason when we have one rather than guessing.
+        // Reached-but-failed (host returned an error) and couldn't-reach both
+        // land here; surface the host's reason when we have one.
         setStatus('Could not start a session on ' + name + (e && e.message && e.message !== 'timeout' ? ' (' + e.message + ')' : ''), 'error');
+      };
+      setStatus('Starting a session on ' + name + where + (tab ? ' in a new tab…' : '…'), 'info');
+      try {
+        landed(await attempt(false));
+      } catch (e) {
+        // The host offers the missing folders (missing / missing_under) only for
+        // a path it could make on the owner's yes. Ask, then make them and start.
+        const miss = e && e.reply && Array.isArray(e.reply.missing) ? e.reply.missing : null;
+        if (miss && miss.length) {
+          const under = (e.reply.missing_under || '~');
+          if (confirm('That folder doesn’t exist yet. Create ' + miss.join('/') + ' in ' + under + '?')) {
+            setStatus('Creating ' + miss.join('/') + ' on ' + name + '…', 'info');
+            try { landed(await attempt(true)); }
+            catch (e2) { failed(e2); }
+            return;
+          }
+          if (tab) tab.close();
+          setStatus('Session not started (folder not created)', 'info');
+          return;
+        }
+        failed(e);
       }
     }
 
