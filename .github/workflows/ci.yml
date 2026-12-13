@@ -64,6 +64,11 @@ jobs:
       - name: Test that a tapped notification opens its session
         run: node --test scripts/notification-tap.test.mjs
 
+      # The "What's new" dates count the reader's own calendar days (relWhen,
+      # lifted from app.js): plain Node.
+      - name: Test the What's new dates
+        run: node --test scripts/whats-new-dates.test.mjs
+
       - name: Test
         run: go test ./...
 
