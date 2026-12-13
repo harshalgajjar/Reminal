@@ -92,6 +92,14 @@ func main() {
 		if strings.HasPrefix(os.Args[1], "chrome-extension://") {
 			os.Args = append([]string{os.Args[0], "browser-host"}, os.Args[1:]...)
 		}
+		// A command that does not read -h/--help itself would otherwise drop it
+		// and act on the current session. Answer it with the command's usage.
+		if guardHelp[os.Args[1]] && asksHelp(os.Args[2:]) {
+			for _, r := range commandUsage(os.Args[1]) {
+				fmt.Printf("usage: %s\n  %s\n", r.cmd, r.desc)
+			}
+			return
+		}
 		switch os.Args[1] {
 		case "browser-host":
 			// Hidden. Chrome's native messaging host for reminal's extension.
@@ -962,43 +970,7 @@ func printHelp() {
 	}
 	fmt.Println()
 
-	helpTable(w, "Commands", []helpRow{
-		{"reminal [--name <name>]", "Share this terminal (works out of the box)"},
-		{"reminal new [name] [--machine <id|name>]", "Spawn a detached background session — here, or on a machine you own"},
-		{"reminal expose <port> [--public] [--name <name>]", "Forward a local HTTP port to a public URL (PIN-protected by default)"},
-		{"reminal list [filter] [-v]", "List sessions, recent-first; filter by id/name/cwd/title (--idle/--viewers/--headless)"},
-		{"reminal prune [dur] [-y]", "Kill idle, unwatched shell sessions (default idle 30m+; e.g. 12h, 1d, 2w)"},
-		{"reminal connect <session|url> [pin]", "Connect to a remote session (PIN prompted if omitted)"},
-		{"reminal attach [id|name]", "Re-connect to a local session as a viewer (no arg -> interactive picker)"},
-		{"reminal rename [id|name] <name>", "Rename a running session (inside one, just: reminal rename <name>)"},
-		{"reminal own", "Print this device's owner id to paste into 'add owner' on a machine"},
-		{"reminal add owner <id> [--label <n>]", "Enroll a device as an owner of this machine (needs sudo; asks to confirm, -y skips)"},
-		{"reminal owners [rename|revoke|restore]", "List and manage this machine's owner devices"},
-		{"reminal machines [rename <id> <name>]", "List every machine you own and its live sessions"},
-		{"reminal stop [id|name|port] [-y]", "Stop the reminal layer — your shell/server keeps running"},
-		{"reminal kill [id|name] [--machine <id|name>] [-y]", "Fully terminate a shell session — here or on a machine you own (irreversible)"},
-		{"reminal restore [id|name|--all]", "Bring back sessions a restart ended: same id and PIN, scrollback, agent resumed"},
-		{"reminal sleep <id|name> [--anyway]", "End a session's processes and free their memory; it wakes as itself (same link, PIN, conversation)"},
-		{"reminal wake <id|name>", "Wake a sleeping session (opening, attaching to or typing into it wakes it too)"},
-		{"reminal keep-awake <id|name> [--off]", "Keep a session from being put to sleep"},
-		{"reminal send <file>", "Push a file to every connected viewer (web auto-downloads)"},
-		{"reminal copy [--ttl <dur>] [-f] <file|folder>", "Offer a file or folder for pickup elsewhere; prints a one-time code"},
-		{"reminal paste <code> [dest]", "Fetch a file offered by 'reminal copy' (default dest: .)"},
-		{"reminal notify <message>", "Push a notification to viewers (browser notification on web)"},
-		{"reminal request-secret --name N --why W (--to-file P | --to-cmd -- CMD...)", "Ask the person in reminal for a key that goes to a file or a command, never to you"},
-		{"reminal connections", "List currently attached viewers with connect time"},
-		{"reminal info [id|name] [--qr|--json]", "Show connect details (ID/PIN/URL/QR)"},
-		{"reminal qr [id|name]", "Print just the join QR"},
-		{"reminal doctor", "Self-diagnostic: version, relay reachability, terminal, shell"},
-		{"reminal settings", "Open the settings page (e.g. keep this Mac unlocked)"},
-		{"reminal completion <bash|zsh|fish|powershell>", "Print a shell completion script"},
-		{"reminal upgrade [--machine <id|name>|--all-owned-machines]", "Upgrade to the latest release, here or on machines you own"},
-		{"reminal restart [--all] [--machine <id|name>|--all-owned-machines]", "Hot-swap the running agent(s) onto the latest binary"},
-		{"reminal daemon --install", "Install and start reminal's background service for this user"},
-		{"reminal repin [id|name] [--all]", "Give session(s) a new PIN; the old PIN and links stop working"},
-		{"reminal version [--verbose]", "Print version (--verbose adds build date / commit)"},
-		{"reminal help", "Show this help"},
-	})
+	helpTable(w, "Commands", helpCommands)
 
 	helpTable(w, "Environment", []helpRow{
 		{"REMINAL_RELAY", "Relay WebSocket URL (overrides any build default)"},
@@ -1022,6 +994,92 @@ func printHelp() {
 	})
 
 	fmt.Println(cDim("Bug reports + feature requests: https://github.com/harshalgajjar/Reminal/issues"))
+}
+
+// helpCommands is the Commands table printHelp shows, and the source the
+// per-command usage guard (asksHelp / commandUsage in main) prints one row
+// from when a command that does not read -h/--help itself is given one.
+var helpCommands = []helpRow{
+	{"reminal [--name <name>]", "Share this terminal (works out of the box)"},
+	{"reminal new [name] [--machine <id|name>]", "Spawn a detached background session — here, or on a machine you own"},
+	{"reminal expose <port> [--public] [--name <name>]", "Forward a local HTTP port to a public URL (PIN-protected by default)"},
+	{"reminal list [filter] [-v]", "List sessions, recent-first; filter by id/name/cwd/title (--idle/--viewers/--headless)"},
+	{"reminal prune [dur] [-y]", "Kill idle, unwatched shell sessions (default idle 30m+; e.g. 12h, 1d, 2w)"},
+	{"reminal connect <session|url> [pin]", "Connect to a remote session (PIN prompted if omitted)"},
+	{"reminal attach [id|name]", "Re-connect to a local session as a viewer (no arg -> interactive picker)"},
+	{"reminal rename [id|name] <name>", "Rename a running session (inside one, just: reminal rename <name>)"},
+	{"reminal own", "Print this device's owner id to paste into 'add owner' on a machine"},
+	{"reminal add owner <id> [--label <n>]", "Enroll a device as an owner of this machine (needs sudo; asks to confirm, -y skips)"},
+	{"reminal owners [rename|revoke|restore]", "List and manage this machine's owner devices"},
+	{"reminal machines [rename <id> <name>]", "List every machine you own and its live sessions"},
+	{"reminal stop [id|name|port] [-y]", "Stop the reminal layer — your shell/server keeps running"},
+	{"reminal kill [id|name] [--machine <id|name>] [-y]", "Fully terminate a shell session — here or on a machine you own (irreversible)"},
+	{"reminal restore [id|name|--all]", "Bring back sessions a restart ended: same id and PIN, scrollback, agent resumed"},
+	{"reminal sleep <id|name> [--anyway]", "End a session's processes and free their memory; it wakes as itself (same link, PIN, conversation)"},
+	{"reminal wake <id|name>", "Wake a sleeping session (opening, attaching to or typing into it wakes it too)"},
+	{"reminal keep-awake <id|name> [--off]", "Keep a session from being put to sleep"},
+	{"reminal send <file>", "Push a file to every connected viewer (web auto-downloads)"},
+	{"reminal copy [--ttl <dur>] [-f] <file|folder>", "Offer a file or folder for pickup elsewhere; prints a one-time code"},
+	{"reminal paste <code> [dest]", "Fetch a file offered by 'reminal copy' (default dest: .)"},
+	{"reminal notify <message>", "Push a notification to viewers (browser notification on web)"},
+	{"reminal request-secret --name N --why W (--to-file P | --to-cmd -- CMD...)", "Ask the person in reminal for a key that goes to a file or a command, never to you"},
+	{"reminal connections", "List currently attached viewers with connect time"},
+	{"reminal info [id|name] [--qr|--json]", "Show connect details (ID/PIN/URL/QR)"},
+	{"reminal qr [id|name]", "Print just the join QR"},
+	{"reminal doctor", "Self-diagnostic: version, relay reachability, terminal, shell"},
+	{"reminal settings", "Open the settings page (e.g. keep this Mac unlocked)"},
+	{"reminal completion <bash|zsh|fish|powershell>", "Print a shell completion script"},
+	{"reminal upgrade [--machine <id|name>|--all-owned-machines]", "Upgrade to the latest release, here or on machines you own"},
+	{"reminal restart [--all] [--machine <id|name>|--all-owned-machines]", "Hot-swap the running agent(s) onto the latest binary"},
+	{"reminal daemon --install", "Install and start reminal's background service for this user"},
+	{"reminal repin [id|name] [--all]", "Give session(s) a new PIN; the old PIN and links stop working"},
+	{"reminal version [--verbose]", "Print version (--verbose adds build date / commit)"},
+	{"reminal help", "Show this help"},
+}
+
+// guardHelp lists the commands that do not read -h/--help themselves. Without
+// this guard such a flag would be dropped and the command would run on the
+// current session (e.g. "reminal sleep --help" would put it to sleep at once).
+// Commands that already answer help (repin, restart, upgrade, expose,
+// integrate, mcp, hook, browser, permissions, request-secret) are not listed.
+var guardHelp = map[string]bool{
+	"stop": true, "kill": true, "sleep": true, "wake": true, "keep-awake": true,
+	"prune": true, "new": true, "send": true, "notify": true, "copy": true,
+	"paste": true, "connections": true, "list": true, "ls": true,
+	"attach": true, "connect": true, "info": true, "qr": true, "own": true,
+	"owners": true, "machines": true, "restore": true, "add": true,
+	"doctor": true, "settings": true, "completion": true, "daemon": true,
+}
+
+// asksHelp reports whether args (a command's own arguments) hold -h or --help
+// before any "--" (what follows "--" is another program's arguments).
+func asksHelp(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		if a == "-h" || a == "--help" {
+			return true
+		}
+	}
+	return false
+}
+
+// commandUsage returns the Commands help rows for cmd, matched by the first
+// word after "reminal " (so "sleep" picks "reminal sleep …"). "ls" is an alias
+// for "list".
+func commandUsage(cmd string) []helpRow {
+	if cmd == "ls" {
+		cmd = "list"
+	}
+	var rows []helpRow
+	for _, r := range helpCommands {
+		f := strings.Fields(r.cmd)
+		if len(f) >= 2 && f[0] == "reminal" && f[1] == cmd {
+			rows = append(rows, r)
+		}
+	}
+	return rows
 }
 
 // helpWidth is the terminal width to reflow help to, or 80 when output isn't a
