@@ -1,7 +1,8 @@
 // reminal service worker: phone alerts only. It intercepts no requests (it
 // keeps one thing: an alerts token for the page, below), so the page always loads fresh from the network exactly as it
 // did before this file existed. Its one job is to show the alerts a machine
-// you own sends (CPU, battery, charger) when the page is not open.
+// you own sends (CPU, battery, charger) when the page is not open, and to open
+// the session one names when it is tapped.
 //
 // The alert arrives sealed end-to-end to this browser's push keys; the browser
 // decrypts it before handing it here, so event.data is the machine's plain
@@ -70,16 +71,32 @@ function notificationURL(u) {
   return typeof u === 'string' && (u === '/' || /^\/\?s=[A-HJ-NP-Z2-9]{8}$/.test(u)) ? u : '/';
 }
 
+// viewerPage says whether an open window is the reminal page itself (and not
+// a tab showing one mirrored window, ?pane=, or another page on this origin):
+// the one kind of window that can open a session.
+function viewerPage(w) {
+  try {
+    const u = new URL(w.url);
+    return u.origin === self.location.origin && u.pathname === '/' && !u.searchParams.has('pane');
+  } catch (_) {
+    return false;
+  }
+}
+
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
   // Checked again here: a notification shown before this check was added
   // carries whatever url it was given.
   const url = notificationURL(e.notification.data && e.notification.data.url);
   e.waitUntil((async () => {
-    const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    for (const w of wins) {
-      if ('focus' in w) return w.focus();
-    }
-    return self.clients.openWindow(url);
+    const wins = (await self.clients.matchAll({ type: 'window', includeUncontrolled: true })).filter(viewerPage);
+    // The page already on what the tap names, else the one in front, else
+    // any: told what to open (it opens it as a tap in its session dock
+    // would) and brought forward. With none open, a new one opens there.
+    const here = (w) => { const u = new URL(w.url); return u.pathname + u.search === url; };
+    const w = (url !== '/' && wins.find(here)) || wins.find((x) => x.focused) || wins[0];
+    if (!w) return self.clients.openWindow(url);
+    w.postMessage({ type: 'notification-open', url });
+    return 'focus' in w ? w.focus() : w;
   })());
 });

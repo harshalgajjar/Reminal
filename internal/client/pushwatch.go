@@ -8,8 +8,11 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"regexp"
 	"strings"
 	"time"
+
+	"reminal/internal/session"
 )
 
 // The daemon watches this machine's CPU and power on behalf of every phone
@@ -208,6 +211,40 @@ func pushHostLabel() string {
 	return strings.TrimSuffix(h, ".local")
 }
 
+// machinePushURL is where a tap on one of this machine's alerts opens: the
+// machine's session in use most recently (pushSessionURL), so the tap lands
+// on the machine the alert is about, or home ("/") when it runs none.
+func machinePushURL() string {
+	all, err := session.ReadAllActive()
+	if err != nil {
+		return "/"
+	}
+	return pushSessionURL(all)
+}
+
+// pushSessionID is a session id as the page's service worker takes one in a
+// tapped alert's address (sw.js notificationURL).
+var pushSessionID = regexp.MustCompile(`^[A-HJ-NP-Z2-9]{8}$`)
+
+// pushSessionURL picks, of a machine's sessions, the terminal (not a port
+// forward) active most recently, as "/?s=" and its id; "/" with none.
+func pushSessionURL(all []session.Active) string {
+	var best *session.Active
+	for i := range all {
+		a := &all[i]
+		if a.IsPort() || !pushSessionID.MatchString(a.ID) {
+			continue
+		}
+		if best == nil || a.LastActive().After(best.LastActive()) {
+			best = a
+		}
+	}
+	if best == nil {
+		return "/"
+	}
+	return "/?s=" + best.ID
+}
+
 // runPushWatcher is the daemon's alert loop.
 func runPushWatcher(stop <-chan struct{}) {
 	states := map[string]*pushState{}
@@ -311,7 +348,7 @@ func deliverPush(e pushEntry, m pushMessage) {
 		_ = removePushSub(e.Sub.Endpoint)
 		return
 	}
-	m.URL = "/"
+	m.URL = machinePushURL()
 	err := sendBound(e, m)
 	if errors.Is(err, errPushGone) {
 		_ = removePushSub(e.Sub.Endpoint)

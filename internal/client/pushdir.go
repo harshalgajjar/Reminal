@@ -84,7 +84,7 @@ func (a *Agent) applyLocalPush(resp *protocol.DirResponse, q *pushReq) {
 		err := sendBound(e, pushMessage{
 			Title: pushHostLabel(),
 			Body:  "Test alert — this machine can reach this device.",
-			Tag:   "test", URL: "/",
+			Tag:   "test", URL: machinePushURL(),
 		})
 		if err != nil {
 			out.Error = err.Error()
