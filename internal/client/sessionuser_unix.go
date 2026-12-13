@@ -246,6 +246,18 @@ func (acct sessionAccount) mayBy(uid, gid uint32, perm, want fs.FileMode) bool {
 	return perm&want == want
 }
 
+// chownMadeDir gives a folder a spawn just made to the machine's session user,
+// so a root host never leaves a root-owned folder in that user's home. Where
+// the machine does not run sessions as a session user it does nothing. Lchown
+// (not Chown) so a final component that is somehow a link is never followed.
+func chownMadeDir(p string) error {
+	acct, ok, err := machineSessionUser()
+	if err != nil || !ok {
+		return err
+	}
+	return os.Lchown(p, int(acct.uid), int(acct.gid))
+}
+
 // spawnAsSessionUser says whether a session started now runs as the machine's
 // session user (machineSessionUser).
 func spawnAsSessionUser() bool {

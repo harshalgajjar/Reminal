@@ -5,6 +5,7 @@ package client
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"runtime"
 	"sync"
@@ -111,9 +112,11 @@ func (a *Agent) handleNewSession(conn *websocket.Conn, data string) {
 	// could have forged (empty, or sealed under some other key) must not fork
 	// a shell on this machine.
 	var req struct {
-		Name  string `json:"name"`
-		Cwd   string `json:"cwd"`
-		ReqID string `json:"req_id"`
+		Name  string      `json:"name"`
+		Cwd   string      `json:"cwd"`
+		ReqID string      `json:"req_id"`
+		Mkdir bool        `json:"mkdir"`
+		Proof *ownerProof `json:"proof"`
 	}
 	if data == "" {
 		return
@@ -124,16 +127,42 @@ func (a *Agent) handleNewSession(conn *websocket.Conn, data string) {
 	}
 	_ = json.Unmarshal(pt, &req)
 	var payload struct {
-		ReqID string `json:"req_id,omitempty"`
-		ID    string `json:"id,omitempty"`
-		PIN   string `json:"pin,omitempty"`
-		Error string `json:"error,omitempty"`
+		ReqID        string   `json:"req_id,omitempty"`
+		ID           string   `json:"id,omitempty"`
+		PIN          string   `json:"pin,omitempty"`
+		Error        string   `json:"error,omitempty"`
+		Missing      []string `json:"missing,omitempty"`
+		MissingUnder string   `json:"missing_under,omitempty"`
 	}
 	payload.ReqID = req.ReqID
-	if sp, err := a.spawnSession(req.Name, req.Cwd); err != nil {
-		payload.Error = err.Error()
-	} else {
-		payload.ID, payload.PIN = sp.ID, sp.PIN
+	// mkdir makes folders on this machine's disk, so the session key alone
+	// (which the relay can see used and repeat) is not enough: it takes an
+	// enrolled owner's signature over this exact path. Without mkdir nothing is
+	// ever created — exactly today's behaviour.
+	if req.Mkdir {
+		switch {
+		case req.Proof == nil:
+			payload.Error = "making a folder needs an owner's yes"
+		default:
+			if why := a.verifyOwnerAction(*req.Proof, SpawnMkdirAction(req.Cwd)); why != "" {
+				payload.Error = why
+			} else if err := makeSpawnDir(req.Cwd); err != nil {
+				payload.Error = err.Error()
+			}
+		}
+	}
+	if payload.Error == "" {
+		if sp, err := a.spawnSession(req.Name, req.Cwd); err != nil {
+			payload.Error = err.Error()
+			// A missing start folder the machine could make: hand the page the
+			// names so it can offer to (then retry with mkdir + a proof).
+			var m *missingDirError
+			if errors.As(err, &m) && len(m.names) > 0 {
+				payload.Missing, payload.MissingUnder = m.names, m.under
+			}
+		} else {
+			payload.ID, payload.PIN = sp.ID, sp.PIN
+		}
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
