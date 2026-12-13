@@ -608,6 +608,13 @@ var harnessLoginScreens = map[string][]loginRow{
 		// provider, so Claude Code cannot start; a paragraph (past a row's
 		// length), whole, to its last sentence.
 		`claudecodedidnotsignyouin\.theaccountororganizationthatyouchoseisnotsetuptouseclaudethroughanotherprovider\(amazonbedrock,googlevertexai,microsoftfoundryoragateway\)\.claudecodestillcannotstart\.signinagainandchoosetheorganizationthatyouradministratorsmanageinanthropic.?senterpriseadminconsole\.(?:ifyoucannot,askyouradministratorforhelp\.)?`,
+	), loginParagraphs(noticeMarksOf("claude"), "yourearliersign-intoyourorganizationhasended",
+		// 2.1.346 (from its strings): the organization sign-in has ended, so
+		// Claude Code starts no new session until the person signs in again.
+		// Two forms, each a paragraph (past a row's length); the first's
+		// command is a hole (/login or claude auth login).
+		`yourearliersign-intoyourorganizationhasended\.claudecodedoesnotstartnewsessions\.tosigninagain,run(?:/login|claudeauthlogin)\.ifyoucannotsigninagain,askyouradministratorforhelp\.?`,
+		`yourearliersign-intoyourorganizationhasended\.tostartnewclaudecodesessions,run/loginfromaninteractiveterminaltoauthenticate\.?`,
 	), claudeNothingSent, claudeResumeSignIn, claudeGatewaySignIn, claudePasteAddressSignIn),
 }
 
