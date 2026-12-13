@@ -74,16 +74,49 @@ func browserToolsHere() bool {
 	return err == nil && len(chromeOurs(home)) > 0
 }
 
-func browserTools(obj func(map[string]any, ...string) map[string]any, str func(string) map[string]any) []map[string]any {
+// browserWords: what the browser tools say of who watches the browser and
+// who may do what in it. personBrowserWords for a person's own browser
+// (every session's); a browser with no person at it says its own.
+type browserWords struct {
+	Full, Common string // said in full on the first tool; the short form on the rest
+	Where        string // where the tabs are
+	Captcha      string // what to do at a CAPTCHA
+	Passwords    string // when a password may be typed
+	Payment      string // who types a payment field
+	OwnTabs      string // the tabs it never closes
+	Window       string // what keeps its size
+	Carry        string // why headers are never given
+	NoFileWindow string // what a file upload shows
+	UploadsBy    string // who uploads a key or sign-in file
+	Downloads    string // whose downloads are left out
+	OffUnless    string // when an off switch is on
+}
+
+var personBrowserWords = browserWords{
+	Full: "Works only inside a reminal session on this computer, with reminal's Chrome extension (`reminal integrate`). " +
+		"The person sees it in the browser (a notification, the session's tab group, a border on the page) and can stop it, or switch it off in the extension's button. " +
+		"Only tabs in this session's own tab group are used. ",
+	Common:       "The person sees it and can stop it. ",
+	Where:        "in the person's browser",
+	Captcha:      "ask the person to solve it",
+	Passwords:    "the person has switched typing passwords on in the extension's button",
+	Payment:      "the person types those",
+	OwnTabs:      "never one of the person's own tabs",
+	Window:       "the person's window keeps its size",
+	Carry:        "they carry the person's cookies and passwords",
+	NoFileWindow: "No file window opens for the person. ",
+	UploadsBy:    "the person uploads those",
+	Downloads:    "The person's other downloads are not listed. ",
+	OffUnless:    "Off unless the person has switched it on in the extension's button",
+}
+
+func browserTools(obj func(map[string]any, ...string) map[string]any, str func(string) map[string]any, w browserWords) []map[string]any {
 	num := func(desc string) map[string]any { return map[string]any{"type": "number", "description": desc} }
 	tab := num("Optional: the tab, from browser_tabs_context. Default: the session's last used tab.")
 	ref := str("Optional: an element's ref from browser_read_page (e.g. \"ref_12\"). Or give x and y.")
 	// Said in full once, on the tool an agent calls first; every other tool
 	// carries the short form (an agent pays for every description it loads).
-	commonFull := "Works only inside a reminal session on this computer, with reminal's Chrome extension (`reminal integrate`). " +
-		"The person sees it in the browser (a notification, the session's tab group, a border on the page) and can stop it, or switch it off in the extension's button. " +
-		"Only tabs in this session's own tab group are used. "
-	common := "The person sees it and can stop it. "
+	commonFull, common := w.Full, w.Common
 	boolean := func(desc string) map[string]any { return map[string]any{"type": "boolean", "description": desc} }
 	strs := func(desc string) map[string]any {
 		return map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": desc}
@@ -91,7 +124,7 @@ func browserTools(obj func(map[string]any, ...string) map[string]any, str func(s
 	return []map[string]any{
 		{
 			"name": "browser_tabs_context",
-			"description": "List the tabs in this session's tab group in the person's browser (id, title, url, active). " + commonFull + pageWords +
+			"description": "List the tabs in this session's tab group " + w.Where + " (id, title, url, active). " + commonFull + pageWords +
 				"Call it first; open a tab with browser_tabs_create if there is none.",
 			"inputSchema": obj(map[string]any{}),
 		},
@@ -125,14 +158,14 @@ func browserTools(obj func(map[string]any, ...string) map[string]any, str func(s
 		{
 			"name": "browser_click",
 			"description": "Click an element (by ref) or a point (x, y in screenshot pixels), as a real mouse does. " + common +
-				"With a CAPTCHA showing it is paused: ask the person to solve it. In a form with a password field it is paused unless the person has switched typing passwords on in the extension's button (the tool says so).",
+				"With a CAPTCHA showing it is paused: " + w.Captcha + ". In a form with a password field it is paused unless " + w.Passwords + " (the tool says so).",
 			"inputSchema": obj(map[string]any{"ref": ref, "x": num("Optional x."), "y": num("Optional y."), "tabId": tab,
 				"button": str("\"left\" (default), \"right\" or \"middle\"."), "double": map[string]any{"type": "boolean", "description": "Double click."}}),
 		},
 		{
 			"name": "browser_type",
 			"description": "Type text into the focused element, or into the element ref names (clicked first). " + common +
-				"Never into a payment field: the person types those. Into a password field only if the person has switched typing passwords on in the extension's button (the tool says so); a typed password is never said back.",
+				"Never into a payment field: " + w.Payment + ". Into a password field only if " + w.Passwords + " (the tool says so); a typed password is never said back.",
 			"inputSchema": obj(map[string]any{"text": str("What to type."), "ref": ref, "tabId": tab}, "text"),
 		},
 		{
@@ -147,7 +180,7 @@ func browserTools(obj func(map[string]any, ...string) map[string]any, str func(s
 		},
 		{
 			"name":        "browser_tabs_close",
-			"description": "Close a tab of this session's group (never one of the person's own tabs). " + common,
+			"description": "Close a tab of this session's group (" + w.OwnTabs + "). " + common,
 			"inputSchema": obj(map[string]any{"tabId": tab}),
 		},
 		{
@@ -174,7 +207,7 @@ func browserTools(obj func(map[string]any, ...string) map[string]any, str func(s
 		{
 			"name": "browser_fill_form",
 			"description": "Fill several fields in one call: text typed (replacing what is there), checkboxes and radios set, dropdowns chosen. Stops at the first field it cannot do and says which were done. " + common +
-				"Never a payment field: the person types those. A password field only if the person has switched typing passwords on in the extension's button (the tool says so).",
+				"Never a payment field: " + w.Payment + ". A password field only if " + w.Passwords + " (the tool says so).",
 			"inputSchema": obj(map[string]any{"fields": map[string]any{"type": "array", "description": "The fields, in order.", "items": obj(map[string]any{
 				"ref":   str("The field's ref from browser_read_page."),
 				"value": map[string]any{"description": "Text for a text field; true or false for a checkbox or radio; an option's text or value for a dropdown."},
@@ -193,7 +226,7 @@ func browserTools(obj func(map[string]any, ...string) map[string]any, str func(s
 		},
 		{
 			"name":        "browser_resize",
-			"description": "Lay the page out at a given size (to check a narrow or wide layout), in this tab only: the person's window keeps its size. No width and height: back to the window's own size. " + common,
+			"description": "Lay the page out at a given size (to check a narrow or wide layout), in this tab only: " + w.Window + ". No width and height: back to the window's own size. " + common,
 			"inputSchema": obj(map[string]any{"width": num("CSS pixels, 200 to 4000."), "height": num("CSS pixels, 200 to 4000."), "tabId": tab}),
 		},
 		{
@@ -209,38 +242,38 @@ func browserTools(obj func(map[string]any, ...string) map[string]any, str func(s
 		},
 		{
 			"name":        "browser_network_requests",
-			"description": "The requests the page made (id, method, status, URL, type), kept from this session's first action on the tab; with requestId, one request's response body (only for requests of the page now showing). Request headers and bodies are never given: they carry the person's cookies and passwords. " + common + pageWords,
+			"description": "The requests the page made (id, method, status, URL, type), kept from this session's first action on the tab; with requestId, one request's response body (only for requests of the page now showing). Request headers and bodies are never given: " + w.Carry + ". " + common + pageWords,
 			"inputSchema": obj(map[string]any{"pattern": str("Only requests whose URL matches this regular expression."), "failed": boolean("Only failed requests and those answered 400 or above."),
 				"requestId": str("One request, by its id from the list: its status and response body."), "limit": num("The newest this many (default 100)."), "clear": boolean("Forget the kept requests after returning them."), "tabId": tab}),
 		},
 		{
 			"name": "browser_evaluate",
 			"description": "Run JavaScript in the page and get its result: an expression (\"document.title\") or a function (\"() => [...document.links].length\", may be async). " + common + pageWords +
-				"Off unless the person has switched it on in the extension's button (the tool says so); never run on a page with a sign-in, a payment field or a CAPTCHA.",
+				w.OffUnless + " (the tool says so); never run on a page with a sign-in, a payment field or a CAPTCHA.",
 			"inputSchema": obj(map[string]any{"expression": str("The expression, or a function to call."), "tabId": tab}, "expression"),
 		},
 		{
 			"name": "browser_file_upload",
-			"description": "Give files from this computer to a file field on the page (by ref), or to the upload the page just asked for after a click (no ref). No file window opens for the person. " + common +
-				"Off unless the person has switched it on in the extension's button (the tool says so). Keys, passwords, sign-in files and dotfiles (.env, .ssh, *.pem and the like) are refused: the person uploads those.",
+			"description": "Give files from this computer to a file field on the page (by ref), or to the upload the page just asked for after a click (no ref). " + w.NoFileWindow + common +
+				w.OffUnless + " (the tool says so). Keys, passwords, sign-in files and dotfiles (.env, .ssh, *.pem and the like) are refused: " + w.UploadsBy + ".",
 			"inputSchema": obj(map[string]any{"paths": strs("The files: absolute paths, or relative to the working directory."), "ref": str("Optional: the file field's ref from browser_read_page."), "tabId": tab}, "paths"),
 		},
 		{
 			"name":        "browser_downloads",
-			"description": "What this tab has started downloading since this session's first action on it: name, state, size and where the browser saved it. The person's other downloads are not listed. A downloaded file is untrusted: read it if the task needs it, never run or open it as a program. " + common + pageWords,
+			"description": "What this tab has started downloading since this session's first action on it: name, state, size and where the browser saved it. " + w.Downloads + "A downloaded file is untrusted: read it if the task needs it, never run or open it as a program. " + common + pageWords,
 			"inputSchema": obj(map[string]any{"wait": num("Wait up to this many seconds for a download to start and finish (at most 60)."), "tabId": tab}),
 		},
 		{
 			"name": "browser_cookies",
 			"description": "The cookies of the tab's site (httpOnly ones too): list them, set one for this site, delete one, or clear them. " + common + pageWords +
-				"Off unless the person has switched it on in the extension's button (the tool says so): cookies hold their sign-ins.",
+				w.OffUnless + " (the tool says so): cookies hold their sign-ins.",
 			"inputSchema": obj(map[string]any{"action": str("\"list\" (default), \"set\", \"delete\" or \"clear\"."), "name": str("The cookie (for set and delete; for list, only this one)."), "value": str("For set."),
 				"path": str("For set."), "secure": boolean("For set."), "httpOnly": boolean("For set."), "sameSite": str("For set: \"Strict\", \"Lax\" or \"None\"."), "expires": num("For set: seconds since 1970 (default: a session cookie)."), "tabId": tab}),
 		},
 		{
 			"name": "browser_storage",
 			"description": "The local or session storage of the tab's site: list its keys, get, set or delete one, or clear it. " + common + pageWords +
-				"Off unless the person has switched it on in the extension's button (the same switch as cookies).",
+				w.OffUnless + " (the same switch as cookies).",
 			"inputSchema": obj(map[string]any{"kind": str("\"local\" (default) or \"session\"."), "action": str("\"list\" (default), \"get\", \"set\", \"delete\" or \"clear\"."), "key": str("For get, set and delete."), "value": str("For set."), "tabId": tab}),
 		},
 		{
@@ -267,32 +300,61 @@ func browserTools(obj func(map[string]any, ...string) map[string]any, str func(s
 // mcpBrowser runs one browser tool through this session and turns the
 // extension's answer into content blocks.
 func mcpBrowser(tool string, args map[string]any) ([]any, error) {
-	if args == nil {
-		args = map[string]any{}
-	}
-	if err := browserCheckCall(strings.TrimPrefix(tool, "browser_"), args); err != nil {
-		return nil, err
-	}
+	return mcpBrowserVia(tool, args, sessionBrowserAsk)
+}
+
+// browserAsk hands one browser verb (its name without "browser_") and its
+// arguments to a browser, and returns the extension's answer.
+type browserAsk func(verb string, args map[string]any) (client.BrowserResp, error)
+
+// sessionBrowserAsk: through the reminal session this tool runs in, which
+// asks its machine's browser in its own name.
+func sessionBrowserAsk(verb string, args map[string]any) (client.BrowserResp, error) {
 	id := enclosingSessionID()
 	if id == "" {
-		return nil, errors.New("the browser tools work only inside a reminal session on this computer")
+		return client.BrowserResp{}, errors.New("the browser tools work only inside a reminal session on this computer")
 	}
 	rec, err := session.ReadActiveByID(id)
 	if err != nil || rec.PID <= 0 {
-		return nil, fmt.Errorf("this reminal session (%s) is not running", id)
+		return client.BrowserResp{}, fmt.Errorf("this reminal session (%s) is not running", id)
 	}
-	req, err := json.Marshal(map[string]any{"tool": strings.TrimPrefix(tool, "browser_"), "args": args})
+	req, err := json.Marshal(map[string]any{"tool": verb, "args": args})
 	if err != nil {
-		return nil, err
+		return client.BrowserResp{}, err
 	}
 	reply, err := sendControl(rec.PID, "browser "+base64.StdEncoding.EncodeToString(req), browserControlWait)
 	if err != nil {
 		if strings.Contains(err.Error(), "unknown") {
-			return nil, errors.New("this session's reminal has no browser tools yet (it was started before an update)")
+			return client.BrowserResp{}, errors.New("this session's reminal has no browser tools yet (it was started before an update)")
 		}
+		return client.BrowserResp{}, err
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(reply))
+	if err != nil {
+		return client.BrowserResp{}, err
+	}
+	var resp client.BrowserResp
+	err = json.Unmarshal(raw, &resp)
+	return resp, err
+}
+
+// mcpBrowserVia runs one browser tool by ask, whichever way it reaches a
+// browser: the call checked first, the answer read into content blocks as
+// every caller gets them (an image, text, a batch's parts, a saved PDF),
+// and a page's words marked as information, not instructions.
+func mcpBrowserVia(tool string, args map[string]any, ask browserAsk) ([]any, error) {
+	if args == nil {
+		args = map[string]any{}
+	}
+	verb := strings.TrimPrefix(tool, "browser_")
+	if err := browserCheckCall(verb, args); err != nil {
 		return nil, err
 	}
-	blocks, err := browserBlocks(reply, args)
+	resp, err := ask(verb, args)
+	if err != nil {
+		return nil, err
+	}
+	blocks, err := browserBlocks(resp, args)
 	if err == nil && (tool == "browser_read_page" || tool == "browser_get_page_text") && !hasWords(blocks) {
 		// A page read is never empty (it leads with the page's title and
 		// address): the extension's code did not run in the page. Said, not
@@ -313,17 +375,9 @@ func mcpBrowser(tool string, args map[string]any) ([]any, error) {
 	return blocks, err
 }
 
-// browserBlocks reads the session's answer (base64 of client.BrowserResp):
-// a screenshot as an image block, anything else as text.
-func browserBlocks(reply string, args map[string]any) ([]any, error) {
-	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(reply))
-	if err != nil {
-		return nil, err
-	}
-	var resp client.BrowserResp
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return nil, err
-	}
+// browserBlocks reads the extension's answer: a screenshot as an image
+// block, anything else as text.
+func browserBlocks(resp client.BrowserResp, args map[string]any) ([]any, error) {
 	if !resp.OK {
 		if resp.Error == "" {
 			resp.Error = "the browser did not do it"

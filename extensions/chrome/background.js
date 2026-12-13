@@ -426,7 +426,11 @@ async function handle(m) {
   if (m.tool === 'handle_dialog') return handleDialog(c, a);
   if (dialogs.has(tabId)) throw new Error(dialogSays(tabId));
   if (m.tool === 'tabs_select') return tabsSelect(k, c);
-  await indicate(tabId, name, true);
+  // The border and label are for a person watching this browser: one no
+  // person watches (unwatched, as reminal's own hub alone says it) shows
+  // none, as they would only cover the page.
+  const watched = m.unwatched !== true;
+  if (watched) await indicate(tabId, name, true);
   if (m.tool !== 'resize' && m.tool !== 'navigate') await sized(c);
   const was = ACTS.has(m.tool) ? (await chrome.tabs.get(tabId)).url : null;
   const began = Date.now();
@@ -480,7 +484,7 @@ async function handle(m) {
     }
     return out;
   } finally {
-    indicate(tabId, name, false);
+    if (watched) indicate(tabId, name, false);
   }
 }
 
@@ -739,6 +743,15 @@ const NO_PICTURE_WAIT = 8000;
 // capture: a picture from the browser. Of a tab it has given no size, waited
 // for only so long.
 async function capture(c, params) {
+  const hide = (h) => chrome.scripting.executeScript({ target: { tabId: c.tabId }, func: page.indicatorHidden, args: [h] }).catch(() => {});
+  await hide(true);
+  try {
+    return await captureShown(c, params);
+  } finally {
+    hide(false);
+  }
+}
+async function captureShown(c, params) {
   const t = await chrome.tabs.get(c.tabId).catch(() => null);
   const taken = cdp(c, 'Page.captureScreenshot', params);
   if (!t || t.active || (t.width >= NO_SIZE && t.height >= NO_SIZE)) return taken;
