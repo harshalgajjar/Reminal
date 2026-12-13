@@ -589,23 +589,16 @@ func main() {
 			}
 			return
 		case "rename":
-			// One arg renames the CURRENT session (the one whose shell you're
-			// in — no id needed, which is the only sane option on mobile):
-			//   reminal rename <new-name>
-			// Two+ args target another session explicitly, remaining args
-			// joined so multi-word names work without quoting:
-			//   reminal rename <id|name> <new-name…>
-			rest := os.Args[2:]
-			var target, newName string
-			switch {
-			case len(rest) == 0:
+			target, newName, help, perr := parseRenameArgs(os.Args[2:])
+			if help {
+				fmt.Println("usage: reminal rename [id|name] <new-name>")
+				fmt.Println("  Gives a session a new name. Inside a session, just: reminal rename <new-name>")
+				return
+			}
+			if perr != nil {
 				fmt.Fprintln(os.Stderr, "usage: reminal rename [id|name] <new-name>")
 				fmt.Fprintln(os.Stderr, "  inside a session, just: reminal rename <new-name>")
 				os.Exit(2)
-			case len(rest) == 1:
-				target, newName = "", rest[0] // current session
-			default:
-				target, newName = rest[0], strings.Join(rest[1:], " ")
 			}
 			if err := runRename(target, newName); err != nil {
 				fmt.Fprintf(os.Stderr, "error: %v\n", err)
@@ -1633,6 +1626,36 @@ func attachTo(a *session.Active) error {
 // direct file edit. The agent persists the new name itself once told.
 //
 // idArg "" targets the current session (the one whose shell we're in, or the
+// errRenameUsage means `reminal rename` was called with no name, or with a
+// single argument that is an option rather than a name.
+var errRenameUsage = errors.New("rename: a new name is needed")
+
+// parseRenameArgs reads `reminal rename`'s arguments. One argument is the
+// current session's new name; two or more are a session id/name and its new
+// name (the rest joined, so multi-word names need no quotes). help is true for
+// -h or --help anywhere. A lone argument that starts with "-" (other than the
+// help flags) is a usage error, so `reminal rename --help` shows help instead
+// of renaming the session to "--help"; a name that really starts with "-" can
+// still be given in the two-argument form.
+func parseRenameArgs(args []string) (target, newName string, help bool, err error) {
+	for _, a := range args {
+		if a == "-h" || a == "--help" {
+			return "", "", true, nil
+		}
+	}
+	switch {
+	case len(args) == 0:
+		return "", "", false, errRenameUsage
+	case len(args) == 1:
+		if strings.HasPrefix(args[0], "-") {
+			return "", "", false, errRenameUsage
+		}
+		return "", args[0], false, nil // current session
+	default:
+		return args[0], strings.Join(args[1:], " "), false, nil
+	}
+}
+
 // only one running) — the no-id form used from inside a session, especially on
 // mobile. A non-empty idArg uses the usual id/name/prefix/substring resolution.
 func runRename(idArg, newName string) error {
