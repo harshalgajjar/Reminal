@@ -82,6 +82,11 @@ func TestResumeArgv(t *testing.T) {
 			// not ride along with --continue when pi is picked back up.
 			session.Restore{Fg: "pi", FgArgs: []string{"pi", "--session-id", "9f3c-run", "--provider", "anthropic"}},
 			[]string{"pi", "--provider", "anthropic", "--continue"}},
+		{"pi drops a fork a resume would be refused with",
+			// pi 1.x refuses --fork together with --continue in the restore
+			// path, so it is stripped rather than carried into the resume.
+			session.Restore{Fg: "pi", FgArgs: []string{"pi", "--fork", "7ab2-base", "--provider", "anthropic"}},
+			[]string{"pi", "--provider", "anthropic", "--continue"}},
 		{"not an agent", session.Restore{Fg: "vim", FgArgs: []string{"vim", "x"}}, nil},
 	}
 	for _, c := range cases {
