@@ -77,6 +77,11 @@ func TestResumeArgv(t *testing.T) {
 		{"pi keeps a provider given as a flag",
 			session.Restore{Fg: "pi", FgArgs: []string{"pi", "--provider", "fake", "-e", "/x/p.ts"}},
 			[]string{"pi", "--provider", "fake", "-e", "/x/p.ts", "--continue"}},
+		{"pi drops a session id a resume would be refused with",
+			// pi 1.10.0 refuses --session-id in the restore path, so it must
+			// not ride along with --continue when pi is picked back up.
+			session.Restore{Fg: "pi", FgArgs: []string{"pi", "--session-id", "9f3c-run", "--provider", "anthropic"}},
+			[]string{"pi", "--provider", "anthropic", "--continue"}},
 		{"not an agent", session.Restore{Fg: "vim", FgArgs: []string{"vim", "x"}}, nil},
 	}
 	for _, c := range cases {

@@ -585,8 +585,10 @@ var agentRules = map[string]argRules{
 		drop:       []string{"--resume", "-r", "--continue", "-c", "--session-id", "--fork-session", "-i", "--prompt-interactive"}},
 	"opencode": {oneShotSub: []string{"run", "serve", "web", "acp", "mcp", "models", "session", "export", "import", "github", "stats", "auth", "upgrade", "agent", "plugin", "uninstall", "debug"},
 		drop: []string{"--continue", "-c", "--session", "-s", "--fork", "--prompt"}},
+	// pi 1.10.0 refuses --session-id in the restore path, so it is dropped
+	// with the other session selectors rather than carried into --continue.
 	"pi": {oneShot: []string{"-p", "--print"},
-		drop: []string{"--continue", "-c", "--resume", "-r", "--session"}},
+		drop: []string{"--continue", "-c", "--resume", "-r", "--session", "--session-id"}},
 	"copilot": {oneShot: []string{"-p", "--prompt"},
 		oneShotSub: []string{"app", "login", "help", "init", "config", "update", "version", "workflow", "sessions", "memories", "plugin", "mcp", "skill", "instruction", "lsp", "sandbox", "completion"},
 		drop:       []string{"--resume", "-r", "--continue", "--session-id", "--connect", "-i", "--interactive"}},
