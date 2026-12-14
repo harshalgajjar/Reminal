@@ -225,7 +225,12 @@
        passes clicks through). overlay-text is hidden while it is up. */
     #overlay-ask { pointer-events: auto; background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 16px 18px; max-width: min(360px, calc(100% - 32px)); text-align: center; }
     #overlay-ask[hidden] { display: none; }
-    .overlay-ask-title { font-size: 14px; font-weight: 600; color: #e6edf3; margin-bottom: 8px; }
+    .overlay-ask-title { font-size: 14px; font-weight: 600; color: #e6edf3; margin-bottom: 6px; }
+    /* The short machine id, so the person can check it against what reminal
+       prints on that machine (the name alone is not unique). */
+    .overlay-ask-id { margin-bottom: 8px; }
+    .overlay-ask-id code, .own-ask-id code { font-size: 11px; color: #8b949e; background: #0d1117; border: 1px solid #21262d; border-radius: 4px; padding: 2px 6px; }
+    .own-ask-id { margin: 2px 0 6px; }
     .overlay-ask-sub { font-size: 12px; color: #8b949e; line-height: 1.45; margin-bottom: 14px; }
     .overlay-ask-btns { display: flex; gap: 8px; justify-content: center; }
     #overlay-ask .own-save, #overlay-ask .own-notnow { font-size: 13px; padding: 7px 14px; margin-left: 0; }
@@ -2465,7 +2470,7 @@
   <div id="key-ask-note" role="status" hidden></div>
   <div id="terminal-wrap">
     <div id="terminal"></div>
-    <div id="overlay"><span id="overlay-text">Connecting…</span><div id="overlay-ask" hidden><div class="overlay-ask-title" id="overlay-ask-title"></div><div class="overlay-ask-sub" id="overlay-ask-sub"></div><div class="overlay-ask-btns"><button id="overlay-save" class="own-save"></button> <button id="overlay-cancel" class="own-notnow">Cancel</button></div></div></div>
+    <div id="overlay"><span id="overlay-text">Connecting…</span><div id="overlay-ask" hidden><div class="overlay-ask-title" id="overlay-ask-title"></div><div class="overlay-ask-id"><code id="overlay-ask-id"></code></div><div class="overlay-ask-sub" id="overlay-ask-sub"></div><div class="overlay-ask-btns"><button id="overlay-save" class="own-save"></button> <button id="overlay-cancel" class="own-notnow">Cancel</button></div></div></div>
     <div id="viewer-notes" aria-live="polite"></div>
     <div id="upload-toasts" aria-live="polite"></div>
     <div id="wake-screen" hidden role="status"><div class="wake-title"></div><pre class="wake-rows"></pre></div>

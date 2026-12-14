@@ -14,6 +14,11 @@ import vm from 'node:vm';
 
 const app = readFileSync(new URL('../internal/client/web/app.js', import.meta.url), 'utf8');
 
+// A machine key (as u8ToBase64 gives one) and the short id a person checks:
+// client.ShortMachineID = "mach_" + the first 8 base64url characters.
+const MKEY = 'AbCd12Ef34Gh56Ij';
+const MSHORT = 'mach_AbCd12Ef';
+
 // fnSrc / constSrc: lift one function or top-level const by name (brace / ;
 // matched, quotes and comments skipped). Same approach as key-ask.test.mjs.
 function fnSrc(src, name) {
@@ -81,7 +86,7 @@ function fakePage(opts = {}) {
     ownNoteUnread: false, ownNoteId: '',
     ownErr: '', ownIdShown: null, ownCopied: false, ownRevealed: false, ownReenroll: false,
     iOwnThisMachine: false, ownChecking: false, ownCheckGen: 0, ownDoneQuietUntil: 0,
-    ownAsk: null, ownAskUnread: false, ownFp: null,
+    ownAsk: null, ownAskUnread: false, overlayAsk: null, ownFp: null,
     sessionId: 'S1', ws: { readyState: 1, send: (m) => ctx.sent.push(m) }, cryptoKey: null, pinValue: '',
     lastHostInfo: { hostname: 'ns-box.local' }, ownerTimer: 0, kexTimer: 0,
     ownerAttempts: new Map(),
@@ -98,7 +103,7 @@ function fakePage(opts = {}) {
     recordOwnedMachineWeb: async () => {},
     ownerAnswerBound: async () => ({}), // verified
     base64ToU8: () => new Uint8Array(32),
-    u8ToBase64: () => 'MKEY',
+    u8ToBase64: () => MKEY,
     loadDeviceKeyPair: async () => ({ pubRaw: new Uint8Array(32) }),
     newEphemeralX25519: async () => ({ pub: new Uint8Array(32) }),
     ownerInitSigs: async () => ({ device_sig: 'd', frames_sig: 'f' }),
@@ -121,7 +126,7 @@ function fakePage(opts = {}) {
   // escHTML's regex holds a " that would desync the brace-matcher, so it is
   // defined here rather than lifted (it is a plain HTML escaper, unchanged).
   glue += 'function escHTML(v){return String(v==null?"":v).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",\'"\':"&quot;"}[c]));}\n';
-  for (const n of ['ownMachineName', 'ownNoteIsWarning', 'ownNoteHTML', 'ownWarnHTML',
+  for (const n of ['ownMachineName', 'ownMachineShortId', 'ownNoteIsWarning', 'ownNoteHTML', 'ownWarnHTML',
     'ownBlockHTML', 'ownNoteSeen', 'markOwnNoteSeen', 'paintHostMark', 'setOwnNote',
     'settleHeldOwnWarning', 'moveOwnCheckOn', 'askSaveOwner', 'pressSaveOwner', 'pressNotNow',
     'ownerAnswerErr', 'ownerAnswerId', 'ownerAnswerKind', 'ownerAnswerNote', 'declined',
@@ -174,10 +179,12 @@ test('checkMachineIdentity asks in the panel, never a native confirm', async () 
   const c = fakePage();
   c.cryptoKey = 1; c.ownIdShown = 'rmnl_x'; c.ownRevealed = true;
 
-  const p = c.checkMachineIdentity('S1', 'MKEY'); // resolves only once the person answers
+  const p = c.checkMachineIdentity('S1', MKEY); // resolves only once the person answers
   await flush();
   const html = c.document.getElementById('host-list').innerHTML;
   assert.match(html, /Remember ns-box in this browser\?/, 'the in-page question with the machine name');
+  assert.ok(html.includes(MSHORT), 'the short machine id is shown so the person can check it');
+  assert.ok(!html.includes(MKEY), 'only the short id, never the full key');
   assert.match(html, /class="own-save">Save</, 'a Save button');
   assert.match(html, /class="own-notnow">Not now</, 'a Not now button');
   assert.doesNotMatch(html, /Done, I ran it/, 'no Done button while the question is open');
@@ -200,7 +207,7 @@ test('Save pins the machine and shows the owned line', async () => {
   c.pressSaveOwner();
   await done; await flush();
 
-  assert.deepEqual(c.pinned, [['S1', 'MKEY']], 'pinMachine called with the session and the machine key');
+  assert.deepEqual(c.pinned, [['S1', MKEY]], 'pinMachine called with the session and the machine key');
   assert.equal(c.iOwnThisMachine, true);
   assert.match(c.document.getElementById('host-list').innerHTML, /✓ You own this machine/);
 });
@@ -225,16 +232,20 @@ test('Not now leaves it unsaved and says nothing extra', async () => {
   assert.match(html, /Done, I ran it/, 'the enroll box and Done are back');
 });
 
-// ---------------------------------------------------------------- 6. no machine id
-test('no mach_ id and no confirm( in the ownership source or the rendered panel', () => {
+// ------------------------------------------------- 6. the short id, no confirm
+test('the question shows the short machine id (not the full key), and no confirm(', () => {
   const c = fakePage();
   c.cryptoKey = 1; c.ownIdShown = 'rmnl_x'; c.ownRevealed = true;
-  c.ownAsk = { sid: 'S1', sock: c.ws, resolve: () => {} };
+  c.ownAsk = { sid: 'S1', sock: c.ws, resolve: () => {}, mid: MSHORT };
   c.renderHost();
-  assert.doesNotMatch(c.document.getElementById('host-list').innerHTML, /mach_/, 'the panel shows no raw machine id');
+  const html = c.document.getElementById('host-list').innerHTML;
+  assert.ok(html.includes(MSHORT), 'the short id is shown so the person can check it');
+  assert.ok(!html.includes(MKEY), 'the full machine key is never shown');
   const src = fnSrc(app, 'checkMachineIdentity');
   assert.doesNotMatch(src, /confirm\(/, 'checkMachineIdentity calls no native confirm');
-  assert.doesNotMatch(src, /mach_/, 'checkMachineIdentity builds no mach_ id string');
+  // The short id is the compact client.ShortMachineID form: mach_ + 8 chars.
+  assert.match(MSHORT, /^mach_.{8}$/);
+  assert.equal(c.ownMachineShortId('AbCd12Ef34Gh56Ij'), MSHORT, 'ownMachineShortId matches ShortMachineID');
 });
 
 // ---------------------------------------------------------------- 7. the link

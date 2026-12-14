@@ -737,11 +737,15 @@
     // ownAsk: a machine's key waiting on the person's Save / Not now in the Host
     // panel (the in-page question that replaced a native confirm). One at a
     // time; it goes with the socket/session it was raised on (moveOwnCheckOn).
-    let ownAsk = null; // { sid, sock, resolve }
+    let ownAsk = null; // { sid, sock, resolve, mid }
     // ownAskUnread: a question was raised while the Host panel was closed (a
     // reconnect's owner answer). An amber dot on Host carries it; it clears when
     // the panel opens. A Done press has the panel open already, so it stays 0.
     let ownAskUnread = false;
+    // overlayAsk: the connect-overlay "Connect to <machine>?" question, held with
+    // the socket it was raised on so a connection that moves on (moveOwnCheckOn)
+    // resolves it "no" — the same tie the Host-panel question has.
+    let overlayAsk = null; // { sock, done }
     // ownCheckGen: which connection Done's check belongs to. Each new socket
     // moves it on, and resets Done: a check from an earlier one ends quietly.
     let ownCheckGen = 0;
@@ -760,6 +764,7 @@
       // connection the machine answered on — an old answer is never saved onto
       // a new one.
       if (ownAsk) { const a = ownAsk; ownAsk = null; ownAskUnread = false; a.resolve(false); }
+      if (overlayAsk) { const o = overlayAsk; overlayAsk = null; o.done(false); }
       // A check in flight ends quietly on the old generation; rather than wipe
       // the note, leave the "not an owner yet" line so Done never ends silent.
       // The new connection's own owner answer, if one comes, clears it.
@@ -2778,8 +2783,11 @@
       const asking = !!(ownAsk && ownAsk.sid === sessionId);
       // Save remembers the machine in this browser (pinMachine); Not now leaves
       // it unsaved. The machine already lists this browser as an owner, so this
-      // only asks to remember it, not to grant anything.
-      const askHTML = '<div class="own-ask"><div class="own-label">Remember ' + name + ' in this browser?</div>'
+      // only asks to remember it, not to grant anything. The short machine id is
+      // shown under the question so the person can check it against what reminal
+      // prints on that machine (the hostname is not unique).
+      const mid = asking && ownAsk.mid ? '<div class="own-ask-id"><code>' + escHTML(ownAsk.mid) + '</code></div>' : '';
+      const askHTML = '<div class="own-ask"><div class="own-label">Remember ' + name + ' in this browser?</div>' + mid
         + '<div class="own-ask-btns"><button class="own-save">Save</button> <button class="own-notnow">Not now</button></div></div>';
       // Own this machine: hidden entirely once this device already owns it (a
       // PIN-free/owner connect proves ownership); otherwise offer to enroll.
@@ -2830,6 +2838,15 @@
     // "this machine" when it is not known yet. Raw text — escaped where drawn.
     function ownMachineName() {
       return (lastHostInfo && lastHostInfo.hostname || '').replace(/\.local$/, '') || 'this machine';
+    }
+    // ownMachineShortId: the machine's key as a person can check it — the same
+    // short id `reminal machines` prints (client.ShortMachineID: "mach_" + the
+    // first 8 characters of the base64url key). The hostname is machine-picked
+    // and not unique; this is the identity, shown in the save questions so the
+    // person can match it against what reminal prints on that machine.
+    function ownMachineShortId(machineB64) {
+      const url = String(machineB64 || '').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      return url ? 'mach_' + url.slice(0, 8) : '';
     }
     // ownNotYet: the one place the "not an owner yet" line is written, so Done's
     // result and a connection that moved on mid-check read the same.
@@ -4899,10 +4916,10 @@
     // open (one at a time), and false if the connection moves on
     // (moveOwnCheckOn / a session change resolve it). The signature and identity
     // checks have already passed before this is asked.
-    function askSaveOwner(sid) {
+    function askSaveOwner(sid, machineB64) {
       if (ownAsk) return Promise.resolve(false);
       return new Promise((resolve) => {
-        ownAsk = { sid, sock: ws, resolve };
+        ownAsk = { sid, sock: ws, resolve, mid: ownMachineShortId(machineB64) };
         setOwnNote('');
         // A Done press has the panel open; a reconnect's owner answer may not.
         // A closed panel carries the question as an amber dot on Host.
@@ -4943,10 +4960,11 @@
       // connection, it only leaves the machine unsaved, so the Host-panel
       // question only asks to remember it. When there is no key and no PIN,
       // saying no means NOT connecting, so the connect overlay asks that.
-      // Both are in-page: no native confirm, and no machine id in the words.
+      // Both are in-page (no native confirm) and show the short machine id, so
+      // the person can check it against what reminal prints on that machine.
       if (cryptoKey || pinValue) {
-        if (!(await askSaveOwner(sid))) throw declined('not saved: the person did not save this machine as theirs');
-      } else if (!(await askConnectSaveOwner())) {
+        if (!(await askSaveOwner(sid, machineB64))) throw declined('not saved: the person did not save this machine as theirs');
+      } else if (!(await askConnectSaveOwner(machineB64))) {
         throw declined('not connected: this machine was not saved as yours');
       }
       await pinMachine(sid, machineB64);
@@ -7970,7 +7988,7 @@
     // the browser can tell it is the same machine next time. Resolves true on
     // "Connect and save", false on Cancel. One at a time: a second call while
     // one is open resolves false at once.
-    function askConnectSaveOwner() {
+    function askConnectSaveOwner(machineB64) {
       const ask = document.getElementById('overlay-ask');
       if (!ask || ask.dataset.open === '1') return Promise.resolve(false);
       const name = ownMachineName();
@@ -7979,6 +7997,10 @@
       document.getElementById('overlay-ask-title').textContent = 'Connect to ' + name + '?';
       document.getElementById('overlay-ask-sub').textContent =
         name + ' lists this browser as an owner. Connect, and this browser remembers ' + name + ', so next time it can tell it’s the same machine.';
+      // The short machine id, the one thing in the question that is not the
+      // machine's own hostname: a person can match it to what reminal prints on
+      // that machine. Always known (unlike the name, which may not be yet).
+      document.getElementById('overlay-ask-id').textContent = ownMachineShortId(machineB64);
       const saveBtn = document.getElementById('overlay-save');
       const cancelBtn = document.getElementById('overlay-cancel');
       saveBtn.textContent = 'Connect and save';
@@ -7989,6 +8011,7 @@
       overlay.classList.add('visible');
       return new Promise((resolve) => {
         const done = (ok) => {
+          if (overlayAsk && overlayAsk.done === done) overlayAsk = null;
           saveBtn.removeEventListener('click', onSave);
           cancelBtn.removeEventListener('click', onCancel);
           ask.hidden = true;
@@ -8000,6 +8023,8 @@
         const onCancel = () => done(false);
         saveBtn.addEventListener('click', onSave);
         cancelBtn.addEventListener('click', onCancel);
+        // Held with this socket: a connection that moves on resolves it "no".
+        overlayAsk = { sock: ws, done };
       });
     }
 
