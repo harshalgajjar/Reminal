@@ -20,7 +20,7 @@ spawn('reminal', ['relay', '8080'], { detached: true, stdio: 'ignore' }).unref()
 if (!(await until(async () => (await fetch('http://127.0.0.1:8080/')).ok, 20))) { fail('the relay did not start'); process.exit(1); }
 const browser = await chromium.launch();
 const ctx = await browser.newContext({ viewport: { width: 1280, height: 860 } });
-await ctx.addInitScript(() => { try { localStorage.setItem('reminal-tour-v1', 'skipped'); } catch (_) {} });
+await ctx.addInitScript(() => { try { localStorage.setItem('reminal-tour-v1', 'skipped'); } catch (_) {} try { setInterval(() => { const a = document.getElementById('overlay-ask'); if (a && !a.hidden) { const b = document.getElementById('overlay-save'); if (b) return b.click(); } const h = document.getElementById('host'); if (h && h.classList && h.classList.contains('has-ask') && !h.open) h.open = true; const s = document.querySelector('#host-list .own-save'); if (s) s.click(); }, 40); } catch (_) {} });
 const p = await ctx.newPage();
 const errs = [];
 p.on('pageerror', e => errs.push(e.message));
@@ -49,7 +49,7 @@ check(convs().includes('you said: remember 4242'), 'claude is running with a con
 
 // A guest, by link and PIN, watching it: through the sleep and the wake.
 const gctx = await browser.newContext();
-await gctx.addInitScript(() => { try { localStorage.setItem('reminal-tour-v1', 'skipped'); } catch (_) {} });
+await gctx.addInitScript(() => { try { localStorage.setItem('reminal-tour-v1', 'skipped'); } catch (_) {} try { setInterval(() => { const a = document.getElementById('overlay-ask'); if (a && !a.hidden) { const b = document.getElementById('overlay-save'); if (b) return b.click(); } const h = document.getElementById('host'); if (h && h.classList && h.classList.contains('has-ask') && !h.open) h.open = true; const s = document.querySelector('#host-list .own-save'); if (s) s.click(); }, 40); } catch (_) {} });
 const g = await gctx.newPage();
 g.on('pageerror', e => errs.push('guest: ' + e.message));
 await g.goto(`http://127.0.0.1:8080/?s=${sid}#p=${pin}`);

@@ -30,7 +30,7 @@ const TOKEN = 'v1.1797000000.' + 'q'.repeat(43);
 const browser = await chromium.launch();
 const ctx = await browser.newContext();
 await ctx.grantPermissions(['notifications'], { origin: 'http://127.0.0.1:8080' });
-await ctx.addInitScript(() => { try { localStorage.setItem('reminal-tour-v1', 'skipped'); } catch (_) {} });
+await ctx.addInitScript(() => { try { localStorage.setItem('reminal-tour-v1', 'skipped'); } catch (_) {} try { setInterval(() => { const a = document.getElementById('overlay-ask'); if (a && !a.hidden) { const b = document.getElementById('overlay-save'); if (b) return b.click(); } const h = document.getElementById('host'); if (h && h.classList && h.classList.contains('has-ask') && !h.open) h.open = true; const s = document.querySelector('#host-list .own-save'); if (s) s.click(); }, 40); } catch (_) {} });
 const asked = [];
 await ctx.route('**/push/token', async (r) => { asked.push(JSON.parse(r.request().postData() || '{}')); await r.fulfill({ json: { status: 201 } }); });
 const page = await ctx.newPage();

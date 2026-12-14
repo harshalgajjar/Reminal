@@ -8,6 +8,9 @@ const wait = (f) => new Promise(r => { const t = setInterval(() => { if (fs.exis
   const page = async (tag, ownerOnly) => {
     const ctx = await b.newContext(); const p = await ctx.newPage();
     p.on('dialog', d => d.accept());
+    // The ownership "save it as yours?" confirm is now an in-page question;
+    // press its Save, as this rig used to accept the native dialog.
+    await p.addInitScript(() => { try { setInterval(() => { const a = document.getElementById('overlay-ask'); if (a && !a.hidden) { const b = document.getElementById('overlay-save'); if (b) return b.click(); } const h = document.getElementById('host'); if (h && h.classList && h.classList.contains('has-ask') && !h.open) h.open = true; const s = document.querySelector('#host-list .own-save'); if (s) s.click(); }, 40); } catch (_) {} });
     p.__online = 0;
     p.on('websocket', ws => ws.on('framereceived', f => { try { if (JSON.parse(f.payload).type === 'agent_online') p.__online++; } catch {} }));
     p.tag = tag;

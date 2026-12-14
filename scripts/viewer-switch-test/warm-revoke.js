@@ -7,6 +7,9 @@ const until = (f) => new Promise(r => { const t = setInterval(() => { if (fs.exi
   const [A, B] = S;
   const b = await chromium.launch({ args: ['--no-sandbox'] });
   const p = await b.newPage(); p.on('dialog', d => d.accept());
+  // The first-meet "save it as yours?" confirm is now an in-page question;
+  // press its Save, as this rig used to accept the native dialog.
+  await p.addInitScript(() => { try { setInterval(() => { const a = document.getElementById('overlay-ask'); if (a && !a.hidden) { const b = document.getElementById('overlay-save'); if (b) return b.click(); } const h = document.getElementById('host'); if (h && h.classList && h.classList.contains('has-ask') && !h.open) h.open = true; const s = document.querySelector('#host-list .own-save'); if (s) s.click(); }, 40); } catch (_) {} });
   const sent = []; p.on('websocket', ws => ws.on('framesent', f => { try { const m = JSON.parse(f.payload); if (['own_init', 'pake_init', 'unpark', 'resume'].includes(m.type)) sent.push(m.type); } catch {} }));
   await p.goto(A.url.replace(/[?#].*/, ''));
   fs.writeFileSync('/p/enroll-W', await p.evaluate(() => ownDeviceId())); await until('/p/enrolled-W');

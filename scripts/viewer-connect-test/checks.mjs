@@ -89,7 +89,7 @@ const out = [];
 {
   const ctx = await b.newContext({ ...devices['Desktop Chrome'] });
   // The first-visit tour takes focus; this is not a first visit.
-  await ctx.addInitScript(() => { try { localStorage.setItem('reminal-tour-v1', 'skipped'); } catch (_) {} });
+  await ctx.addInitScript(() => { try { localStorage.setItem('reminal-tour-v1', 'skipped'); } catch (_) {} try { setInterval(() => { const a = document.getElementById('overlay-ask'); if (a && !a.hidden) { const b = document.getElementById('overlay-save'); if (b) return b.click(); } const h = document.getElementById('host'); if (h && h.classList && h.classList.contains('has-ask') && !h.open) h.open = true; const s = document.querySelector('#host-list .own-save'); if (s) s.click(); }, 40); } catch (_) {} });
   const p = await ctx.newPage();
   await p.goto(`${BASE}/?debug=true`, { waitUntil: 'domcontentloaded' });
   await p.evaluate(async ([pk, raw]) => {
@@ -144,7 +144,7 @@ const out = [];
 // nothing about a session it has not seen.
 {
   const ctx = await b.newContext({ ...devices['Desktop Chrome'] });
-  await ctx.addInitScript(() => { try { localStorage.setItem('reminal-tour-v1', 'skipped'); } catch (_) {} });
+  await ctx.addInitScript(() => { try { localStorage.setItem('reminal-tour-v1', 'skipped'); } catch (_) {} try { setInterval(() => { const a = document.getElementById('overlay-ask'); if (a && !a.hidden) { const b = document.getElementById('overlay-save'); if (b) return b.click(); } const h = document.getElementById('host'); if (h && h.classList && h.classList.contains('has-ask') && !h.open) h.open = true; const s = document.querySelector('#host-list .own-save'); if (s) s.click(); }, 40); } catch (_) {} });
   const p = await ctx.newPage();
   p.on('dialog', d => d.accept());
   await p.goto(`${BASE}/?debug=true`, { waitUntil: 'domcontentloaded' });
@@ -202,7 +202,7 @@ const stripping = (field) => async (p) => {
 const sealedNow = p => p.evaluate(() => ({ key: !!cryptoKey, sealed: !!sealState, peers: (() => { try { return JSON.parse(localStorage.getItem('reminal-sealed-peers-v1') || '{}'); } catch (_) { return {}; } })() }));
 {
   const ctx = await b.newContext({ ...devices['Desktop Chrome'] });
-  await ctx.addInitScript(() => { try { localStorage.setItem('reminal-tour-v1', 'skipped'); } catch (_) {} });
+  await ctx.addInitScript(() => { try { localStorage.setItem('reminal-tour-v1', 'skipped'); } catch (_) {} try { setInterval(() => { const a = document.getElementById('overlay-ask'); if (a && !a.hidden) { const b = document.getElementById('overlay-save'); if (b) return b.click(); } const h = document.getElementById('host'); if (h && h.classList && h.classList.contains('has-ask') && !h.open) h.open = true; const s = document.querySelector('#host-list .own-save'); if (s) s.click(); }, 40); } catch (_) {} });
   // Live, waited for: the connected state itself, not a fixed delay. Long
   // enough for a handshake the agent paces (pake_busy: earlier tests spent
   // this source's PIN allowance on the same sessions) to come round.
@@ -224,7 +224,7 @@ const sealedNow = p => p.evaluate(() => ({ key: !!cryptoKey, sealed: !!sealState
   await ctx.close();
   // Stripped, first contact (a fresh browser): taken unsealed.
   const ctx2 = await b.newContext({ ...devices['Desktop Chrome'] });
-  await ctx2.addInitScript(() => { try { localStorage.setItem('reminal-tour-v1', 'skipped'); } catch (_) {} });
+  await ctx2.addInitScript(() => { try { localStorage.setItem('reminal-tour-v1', 'skipped'); } catch (_) {} try { setInterval(() => { const a = document.getElementById('overlay-ask'); if (a && !a.hidden) { const b = document.getElementById('overlay-save'); if (b) return b.click(); } const h = document.getElementById('host'); if (h && h.classList && h.classList.contains('has-ask') && !h.open) h.open = true; const s = document.querySelector('#host-list .own-save'); if (s) s.click(); }, 40); } catch (_) {} });
   const p3 = await ctx2.newPage();
   await stripping('frames_data')(p3);
   await p3.goto(`${BASE}/?s=${B}#p=${BPIN}`, { waitUntil: 'domcontentloaded' });
@@ -240,7 +240,7 @@ const sealedNow = p => p.evaluate(() => ({ key: !!cryptoKey, sealed: !!sealState
 // ---- TEST 8: the owner handshake binds its offer too ----
 {
   const ctx = await b.newContext({ ...devices['Desktop Chrome'] });
-  await ctx.addInitScript(() => { try { localStorage.setItem('reminal-tour-v1', 'skipped'); } catch (_) {} });
+  await ctx.addInitScript(() => { try { localStorage.setItem('reminal-tour-v1', 'skipped'); } catch (_) {} try { setInterval(() => { const a = document.getElementById('overlay-ask'); if (a && !a.hidden) { const b = document.getElementById('overlay-save'); if (b) return b.click(); } const h = document.getElementById('host'); if (h && h.classList && h.classList.contains('has-ask') && !h.open) h.open = true; const s = document.querySelector('#host-list .own-save'); if (s) s.click(); }, 40); } catch (_) {} });
   const p = await ctx.newPage();
   p.on('dialog', d => d.accept());
   await p.goto(`${BASE}/?debug=true`, { waitUntil: 'domcontentloaded' });
