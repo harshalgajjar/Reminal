@@ -79,6 +79,11 @@ jobs:
       - name: Test the connection status words
         run: node --test scripts/connect-status-words.test.mjs
 
+      # Owning a machine from the page: Done never ends silent, and the
+      # "save it as yours?" step is an in-page question, not a native confirm.
+      - name: Test the own-this-machine question
+        run: node --test scripts/own-machine-ask.test.mjs
+
       - name: Test
         run: go test ./...
 

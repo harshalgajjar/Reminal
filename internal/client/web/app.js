@@ -716,7 +716,10 @@
       if (!host) return;
       const name = 'Host: 1 thing to look at';
       host.classList.toggle('has-note', ownNoteUnread);
-      host.title = ownNoteUnread ? name : 'Info about the host computer';
+      // An amber dot while a "Remember <machine>?" question waits in a closed
+      // panel (distinct from the warning dot): the owner can act on it.
+      host.classList.toggle('has-ask', ownAskUnread && !ownNoteUnread);
+      host.title = ownNoteUnread ? name : (ownAskUnread ? 'Host: a machine to remember' : 'Info about the host computer');
       const s = host.querySelector('summary');
       if (!s) return;
       // The toolbar names its controls (header.js nameControls, in every fit
@@ -731,6 +734,18 @@
       if (s.hasAttribute('data-fit-title') && now) s.setAttribute('title', now);
     }
     let ownChecking = false; // Done's check is under way
+    // ownAsk: a machine's key waiting on the person's Save / Not now in the Host
+    // panel (the in-page question that replaced a native confirm). One at a
+    // time; it goes with the socket/session it was raised on (moveOwnCheckOn).
+    let ownAsk = null; // { sid, sock, resolve, mid }
+    // ownAskUnread: a question was raised while the Host panel was closed (a
+    // reconnect's owner answer). An amber dot on Host carries it; it clears when
+    // the panel opens. A Done press has the panel open already, so it stays 0.
+    let ownAskUnread = false;
+    // overlayAsk: the connect-overlay "Connect to <machine>?" question, held with
+    // the socket it was raised on so a connection that moves on (moveOwnCheckOn)
+    // resolves it "no" — the same tie the Host-panel question has.
+    let overlayAsk = null; // { sock, done }
     // ownCheckGen: which connection Done's check belongs to. Each new socket
     // moves it on, and resets Done: a check from an earlier one ends quietly.
     let ownCheckGen = 0;
@@ -744,7 +759,16 @@
     function moveOwnCheckOn() {
       ownCheckGen++;
       ownDoneQuietUntil = 0;
-      if (ownChecking) { ownChecking = false; setOwnNote(''); if (typeof renderHost === 'function') renderHost(); }
+      // A question raised on the old socket goes with it: it resolves false
+      // (dropped as "changed", so it says nothing) and never outlives the
+      // connection the machine answered on — an old answer is never saved onto
+      // a new one.
+      if (ownAsk) { const a = ownAsk; ownAsk = null; ownAskUnread = false; a.resolve(false); }
+      if (overlayAsk) { const o = overlayAsk; overlayAsk = null; o.done(false); }
+      // A check in flight ends quietly on the old generation; rather than wipe
+      // the note, leave the "not an owner yet" line so Done never ends silent.
+      // The new connection's own owner answer, if one comes, clears it.
+      if (ownChecking) { ownChecking = false; setOwnNote(ownNotYet(ownMachineName())); if (typeof renderHost === 'function') renderHost(); }
     }
     let iOwnThisMachine = false; // true once we've owner-connected to the current machine → hide the enroll offer
     // keyByPin: this socket's session key came by the PIN handshake, so the
@@ -2740,13 +2764,39 @@
       // Always show this browser's device fingerprint so it can be matched to a
       // row in `reminal owners` (or the web owners list) without a label.
       if (ownFp) html += '<div class="own-fp">This browser · <code>' + ownFp + '</code></div>';
+      // Own this machine: the enroll offer, the owned line, or the in-page
+      // "Remember <machine>?" question (ownBlockHTML). Split out so the test can
+      // render it without the rest of renderHost.
+      html += ownBlockHTML(name);
+      // Last: which reminal this machine runs, and the controls for changing it.
+      html += hostVersionBlockHTML(i);
+      html += '</div>';
+      root.innerHTML = html;
+    }
+    // ownBlockHTML: the ownership part of the Host panel — the owned line, the
+    // enroll box, or the in-page "Remember <machine>?" question that replaced a
+    // native confirm. `name` is the machine's name, already escaped by the
+    // caller. While a question is open for this session, it takes the place of
+    // the Done/note row (no Done button under an open question).
+    function ownBlockHTML(name) {
+      let html = '';
+      const asking = !!(ownAsk && ownAsk.sid === sessionId);
+      // Save remembers the machine in this browser (pinMachine); Not now leaves
+      // it unsaved. The machine already lists this browser as an owner, so this
+      // only asks to remember it, not to grant anything. The short machine id is
+      // shown under the question so the person can check it against what reminal
+      // prints on that machine (the hostname is not unique).
+      const mid = asking && ownAsk.mid ? '<div class="own-ask-id"><code>' + escHTML(ownAsk.mid) + '</code></div>' : '';
+      const askHTML = '<div class="own-ask"><div class="own-label">Remember ' + name + ' in this browser?</div>' + mid
+        + '<div class="own-ask-btns"><button class="own-save">Save</button> <button class="own-notnow">Not now</button></div></div>';
       // Own this machine: hidden entirely once this device already owns it (a
       // PIN-free/owner connect proves ownership); otherwise offer to enroll.
       if (iOwnThisMachine && !ownReenroll) {
         // Ownership lives on the host (/etc/reminal) and can be revoked there out
         // of band, so always offer a way back in rather than dead-ending on a
         // possibly-stale "you own this" (the browser only knows it once did).
-        html += '<div class="own-owned">✓ You own this machine <span class="own-reenroll">re-enroll?</span></div>';
+        html += '<div class="own-owned">✓ You own this machine <span class="own-reenroll">Show the command again</span></div>';
+        if (asking) html += '<div class="own-box">' + askHTML + '</div>';
       } else if (ownErr) {
         html += '<div class="own-box"><div class="own-label">' + escHTML(ownErr) + '</div></div>';
       } else if (ownIdShown) {
@@ -2758,32 +2808,52 @@
         if (ownRevealed) {
           html += '<div class="own-id"><code>' + cmd + '</code></div>';
         }
-        html += '<div class="own-toggle"><span class="own-reveal">'
-          + (ownRevealed ? 'hide command' : 'show command') + '</span>';
-        // Once they've seen or copied the command, a Done button re-checks and
-        // re-renders so they don't have to reload the page after running it.
-        const doneShown = ownRevealed || ownCopied;
-        if (doneShown) {
-          html += ' <button class="own-done"' + (ownChecking ? ' disabled' : '') + '>Done, I ran it</button>';
+        if (asking) {
+          html += askHTML;
+        } else {
+          html += '<div class="own-toggle"><span class="own-reveal">'
+            + (ownRevealed ? 'hide command' : 'show command') + '</span>';
+          // Once they've seen or copied the command, a Done button re-checks and
+          // re-renders so they don't have to reload the page after running it.
+          const doneShown = ownRevealed || ownCopied;
+          if (doneShown) {
+            html += ' <button class="own-done"' + (ownChecking ? ' disabled' : '') + '>Done, I ran it</button>';
+          }
+          html += '</div>';
+          html += ownNoteHTML(doneShown, 'own-label own-note');
         }
-        html += '</div>';
-        html += ownNoteHTML(doneShown, 'own-label own-note');
         html += '</div>';
       } else {
         html += '<button class="host-desktop host-own">Own this machine</button>';
+        if (asking) html += '<div class="own-box">' + askHTML + '</div>';
       }
       // What an owner check found, shown wherever the person is: under the
       // "Own this machine" button or the owned line too, not only inside the
       // enroll box (a session opened in a fresh tab has no box open).
       if (!ownIdShown || ownErr || (iOwnThisMachine && !ownReenroll)) html += ownNoteHTML(false, 'own-fp own-note');
-      // Last: which reminal this machine runs, and the controls for changing it.
-      html += hostVersionBlockHTML(i);
-      html += '</div>';
-      root.innerHTML = html;
+      return html;
     }
-    // ownNoteHTML: a plain owner-check note ("Not saved as yours.",
-    // "Checking with this machine", Done's own results), in plainCls where it
-    // is drawn. A warning is not drawn here: it leads the panel (ownWarnHTML).
+    // ownMachineName: the machine's own name, the same one renderHost draws in
+    // "Run this on <machine>…" (off lastHostInfo.hostname, .local stripped), or
+    // "this machine" when it is not known yet. Raw text — escaped where drawn.
+    function ownMachineName() {
+      return (lastHostInfo && lastHostInfo.hostname || '').replace(/\.local$/, '') || 'this machine';
+    }
+    // ownMachineShortId: the machine's key as a person can check it — the same
+    // short id `reminal machines` prints (client.ShortMachineID: "mach_" + the
+    // first 8 characters of the base64url key). The hostname is machine-picked
+    // and not unique; this is the identity, shown in the save questions so the
+    // person can match it against what reminal prints on that machine.
+    function ownMachineShortId(machineB64) {
+      const url = String(machineB64 || '').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      return url ? 'mach_' + url.slice(0, 8) : '';
+    }
+    // ownNotYet: the one place the "not an owner yet" line is written, so Done's
+    // result and a connection that moved on mid-check read the same.
+    const ownNotYet = (m) => m + ' doesn’t list this browser as an owner yet. Check the command finished, then press Done again.';
+    // ownNoteHTML: a plain owner-check note ("Checking <machine>", Done's own
+    // results), in plainCls where it is drawn. A warning is not drawn here: it
+    // leads the panel (ownWarnHTML).
     function ownNoteHTML(doneShown, plainCls) {
       if (!ownNote || ownNoteIsWarning()) return '';
       return '<div class="' + plainCls + '">' + escHTML(ownNote) + '</div>';
@@ -4839,6 +4909,26 @@
     // A key it has not seen is accepted only when the session is not on one of
     // its machines, and the person confirms it. Mirrors machinetrust.go.
     const sameKey = (a, b) => b64URLToStd(a) === b64URLToStd(b);
+    // askSaveOwner: the in-page "Remember <machine>?" question in the Host panel
+    // that replaced a native confirm, for a connection that is keyed (or has a
+    // PIN to fall back on) so saying no only leaves the machine unsaved. Resolves
+    // true on Save, false on Not now — false at once if a question is already
+    // open (one at a time), and false if the connection moves on
+    // (moveOwnCheckOn / a session change resolve it). The signature and identity
+    // checks have already passed before this is asked.
+    function askSaveOwner(sid, machineB64) {
+      if (ownAsk) return Promise.resolve(false);
+      return new Promise((resolve) => {
+        ownAsk = { sid, sock: ws, resolve, mid: ownMachineShortId(machineB64) };
+        setOwnNote('');
+        // A Done press has the panel open; a reconnect's owner answer may not.
+        // A closed panel carries the question as an amber dot on Host.
+        const host = document.getElementById('host');
+        ownAskUnread = !(host && host.open);
+        paintHostMark();
+        if (typeof renderHost === 'function') renderHost();
+      });
+    }
     async function checkMachineIdentity(sid, machineB64) {
       const pinned = await getPinnedMachine(sid);
       if (pinned) {
@@ -4865,16 +4955,16 @@
         const name = (owned[home] && owned[home].name) || 'one of your machines';
         throw ownerAnswerErr('otherMachine', 'session ' + sid + ' is on ' + name + ', but a different machine answered, so it is not connecting', machineB64, home);
       }
-      const id = 'mach_' + machineB64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
       // Already connected (a check after Done, or the PIN got in first), or
       // a PIN is there to connect with: saying no does not stop the
-      // connection, it only leaves the machine unsaved, so the question asks
-      // only that. "Connect" is asked only when no means not connecting.
+      // connection, it only leaves the machine unsaved, so the Host-panel
+      // question only asks to remember it. When there is no key and no PIN,
+      // saying no means NOT connecting, so the connect overlay asks that.
+      // Both are in-page (no native confirm) and show the short machine id, so
+      // the person can check it against what reminal prints on that machine.
       if (cryptoKey || pinValue) {
-        if (!confirm('This browser isn\'t saved as an owner of this machine yet.\n\nMachine: ' + id + '\n\nSave it as yours?')) {
-          throw declined('not saved: the person did not save this machine as theirs');
-        }
-      } else if (!confirm('This browser isn\'t saved as an owner of this machine yet.\n\nMachine: ' + id + '\n\nConnect, and save it as yours?')) {
+        if (!(await askSaveOwner(sid, machineB64))) throw declined('not saved: the person did not save this machine as theirs');
+      } else if (!(await askConnectSaveOwner(machineB64))) {
         throw declined('not connected: this machine was not saved as yours');
       }
       await pinMachine(sid, machineB64);
@@ -4914,7 +5004,9 @@
     // connection changed).
     function ownerAnswerNote(e) {
       switch (e && e.kind) {
-        case 'declined': return OWN_NOTE_DECLINED;
+        // Not now (the in-page question) leaves the machine unsaved and says
+        // nothing more: the enroll box and Done stay as they were.
+        case 'declined': return '';
         case 'otherMachine': return 'A different machine answered for this session, not the one this browser knows, so it wasn\'t added to your machines. If you didn\'t expect this, don\'t type anything private until you\'ve checked with whoever runs it.';
         case 'changed': return '';
       }
@@ -4929,12 +5021,11 @@
     // PIN to fall back on ends, in the notes' words, one per cause.
     function ownerConnectFailedText(e) {
       switch (ownerAnswerKind(e)) {
-        case 'declined': return 'Not connected: this machine was not saved as yours.';
+        case 'declined': return 'Not connected to ' + ownMachineName();
         case 'otherMachine': return 'Not connected: a different machine answered than the one this browser knows for this session.';
       }
       return 'Not connected: this machine\'s answer could not be checked.';
     }
-    const OWN_NOTE_DECLINED = 'Not saved as yours.';
     // What to do is added where it is shown (ownNoteHTML): " Try Done again."
     // where a Done button is, else " Reload the page to try again."
     const OWN_NOTE_UNCHECKED = 'This machine\'s answer could not be checked, so it wasn\'t added to your machines.';
@@ -5186,9 +5277,13 @@
         frames: 1,
       }));
       // A machine that does not own this device answers nothing: silence, then.
+      // Only answer silent if the attempt is still pending — an answer that
+      // arrived is finished by recordFromOwnerAnswer alone, so the timer never
+      // sends a second own_init under an answer (or an open question) the
+      // machine already replied to.
       const timer = setTimeout(() => {
-        if (ownerAttempts.get(exID) && ownerAttempts.get(exID).answered === answered) ownerAttempts.delete(exID);
-        answered({ ok: false, silent: true });
+        const a = ownerAttempts.get(exID);
+        if (a && a.answered === answered) { ownerAttempts.delete(exID); answered({ ok: false, silent: true }); }
       }, waitMs);
       return result.finally(() => clearTimeout(timer));
     }
@@ -5208,7 +5303,56 @@
         if (r.notConnected) return { ok: false, error: 'Not connected to this machine: connect, then press Done again.' };
         if (r.ok || !r.silent) return r;
       }
-      return { ok: false, error: 'This machine does not answer this device as an owner yet. Run the command on it, then press Done again.' };
+      return { ok: false, notYet: true, error: ownNotYet(ownMachineName()) };
+    }
+
+    // pressOwnDone: the Done press — the person says they ran the enroll command.
+    // Asks the machine, on this live session, whether it now answers this device
+    // as an owner; only its verified answer records the machine (and so lists it
+    // in Machines) and puts the enroll offer away. It never ends silent:
+    // "Checking <machine>", then the owned line or the "not an owner yet" line.
+    // Split out of the click handler so the test can drive it.
+    function pressOwnDone() {
+      // One check at a time, and a short wait after one the machine did not
+      // answer: each answered check opens a stream on the machine.
+      if (ownChecking || Date.now() < ownDoneQuietUntil) return;
+      const gen = ownCheckGen;
+      ownChecking = true; setOwnNote('Checking ' + ownMachineName()); renderHost();
+      // r.error is always one of the page's own plain sentences (confirmOwnerHere,
+      // ownerAnswerNote), never what was thrown.
+      confirmOwnerHere(gen).then((r) => {
+        if (gen !== ownCheckGen) return;
+        if (r.ok) { iOwnThisMachine = true; ownReenroll = false; ownRevealed = false; ownCopied = false; setOwnNote(''); }
+        else if (r.quiet) {
+          // The connection moved on mid-check; moveOwnCheckOn already left the
+          // not-yet line. Keep a non-silent end if nothing owns it yet.
+          if (!iOwnThisMachine && !ownNote) setOwnNote(ownNotYet(ownMachineName()));
+        } else {
+          // The not-yet line is plain grey (own-note), not a warning band; an
+          // answer that could not be checked (r.kind) stays a warning.
+          if (r.error) setOwnNote(r.error, r.kind, r.id);
+          else setOwnNote(OWN_NOTE_UNCHECKED, 'unchecked');
+          ownDoneQuietUntil = Date.now() + OWN_DONE_COOLDOWN_MS;
+        }
+      }).catch((err) => {
+        dbg('Done check failed: ' + ((err && err.message) || err));
+        if (gen === ownCheckGen) setOwnNote(OWN_NOTE_UNCHECKED, 'unchecked');
+      })
+        .finally(() => { if (gen === ownCheckGen) { ownChecking = false; renderHost(); } });
+    }
+
+    // pressSaveOwner / pressNotNow: the Host-panel question's two buttons. Save
+    // resolves the open question true (noteOwnedHere then pins and shows the
+    // owned line); Not now resolves it false (the machine is left unsaved).
+    function pressSaveOwner() {
+      if (!ownAsk) return;
+      const a = ownAsk; ownAsk = null; ownAskUnread = false; a.resolve(true);
+      renderHost();
+    }
+    function pressNotNow() {
+      if (!ownAsk) return;
+      const a = ownAsk; ownAsk = null; ownAskUnread = false; a.resolve(false);
+      renderHost();
     }
 
     // startHandshake tries the owner path first (if this browser has a key),
@@ -7835,6 +7979,53 @@
 
     function hideOverlay() {
       overlay.classList.remove('visible');
+    }
+
+    // askConnectSaveOwner: the connect overlay's "Connect to <machine>?"
+    // question, which replaced a native confirm on the one path where saying no
+    // means NOT connecting (no session key yet and no PIN to fall back on). The
+    // machine already lists this browser as an owner; connecting remembers it so
+    // the browser can tell it is the same machine next time. Resolves true on
+    // "Connect and save", false on Cancel. One at a time: a second call while
+    // one is open resolves false at once.
+    function askConnectSaveOwner(machineB64) {
+      const ask = document.getElementById('overlay-ask');
+      if (!ask || ask.dataset.open === '1') return Promise.resolve(false);
+      const name = ownMachineName();
+      // textContent escapes the machine name (it comes off the wire from the
+      // host), the same reason renderHost runs it through escHTML.
+      document.getElementById('overlay-ask-title').textContent = 'Connect to ' + name + '?';
+      document.getElementById('overlay-ask-sub').textContent =
+        name + ' lists this browser as an owner. Connect, and this browser remembers ' + name + ', so next time it can tell it’s the same machine.';
+      // The short machine id, the one thing in the question that is not the
+      // machine's own hostname: a person can match it to what reminal prints on
+      // that machine. Always known (unlike the name, which may not be yet).
+      document.getElementById('overlay-ask-id').textContent = ownMachineShortId(machineB64);
+      const saveBtn = document.getElementById('overlay-save');
+      const cancelBtn = document.getElementById('overlay-cancel');
+      saveBtn.textContent = 'Connect and save';
+      cancelBtn.textContent = 'Cancel';
+      overlayText.hidden = true;
+      ask.hidden = false;
+      ask.dataset.open = '1';
+      overlay.classList.add('visible');
+      return new Promise((resolve) => {
+        const done = (ok) => {
+          if (overlayAsk && overlayAsk.done === done) overlayAsk = null;
+          saveBtn.removeEventListener('click', onSave);
+          cancelBtn.removeEventListener('click', onCancel);
+          ask.hidden = true;
+          ask.dataset.open = '0';
+          overlayText.hidden = false;
+          resolve(ok);
+        };
+        const onSave = () => done(true);
+        const onCancel = () => done(false);
+        saveBtn.addEventListener('click', onSave);
+        cancelBtn.addEventListener('click', onCancel);
+        // Held with this socket: a connection that moves on resolves it "no".
+        overlayAsk = { sock: ws, done };
+      });
     }
 
     // domHold keeps a box's contents in the page only while on. Off: the same
@@ -12884,6 +13075,9 @@
       if (e.target.open) {
         // The note is seen now: the dot goes (the note stays).
         if (ownNoteUnread) { markOwnNoteSeen(ownNoteId); ownNoteUnread = false; paintHostMark(); }
+        // A "Remember <machine>?" question raised while the panel was closed:
+        // its amber dot clears now that the panel (and the question) is open.
+        if (ownAskUnread) { ownAskUnread = false; paintHostMark(); }
         // Start the wait clock the first time we open with no data yet.
         if (!lastHostInfo && !hostWaitSince) hostWaitSince = Date.now();
         renderHost();
@@ -12926,9 +13120,11 @@
       // clicked element. The document-level outside-click closer then sees
       // host.contains(e.target)===false and closes the dropdown. Stop the event
       // here so an in-panel control click never reaches that closer.
-      if (e.target.closest('.own-copy, .own-reveal, .own-reenroll, .own-done, .host-own, .host-new, .host-desktop')) {
+      if (e.target.closest('.own-copy, .own-reveal, .own-reenroll, .own-done, .own-save, .own-notnow, .host-own, .host-new, .host-desktop')) {
         e.stopPropagation();
       }
+      if (e.target.closest('.own-save')) { pressSaveOwner(); return; }
+      if (e.target.closest('.own-notnow')) { pressNotNow(); return; }
       if (e.target.closest('.own-copy')) {
         navigator.clipboard.writeText('sudo reminal add owner ' + ownIdShown)
           .then(() => { ownCopied = true; renderHost(); setTimeout(() => { ownCopied = false; renderHost(); }, 1200); })
@@ -12950,29 +13146,7 @@
       // machine, on this live session, whether it now answers this device as an
       // owner; only its verified answer records the machine (and so lists it in
       // Machines) and puts the enroll offer away. No page reload needed.
-      if (e.target.closest('.own-done')) {
-        // One check at a time, and a short wait after one the machine did not
-        // answer: each answered check opens a stream on the machine.
-        if (ownChecking || Date.now() < ownDoneQuietUntil) return;
-        const gen = ownCheckGen;
-        ownChecking = true; setOwnNote('Checking with this machine'); renderHost();
-        // r.error is always one of the page's own plain sentences
-        // (confirmOwnerHere, ownerAnswerNote), never what was thrown.
-        confirmOwnerHere(gen).then((r) => {
-          if (gen !== ownCheckGen || r.quiet) return;
-          if (r.ok) { iOwnThisMachine = true; ownReenroll = false; ownRevealed = false; ownCopied = false; setOwnNote(''); }
-          else {
-            if (r.error) setOwnNote(r.error, r.kind, r.id);
-            else setOwnNote(OWN_NOTE_UNCHECKED, 'unchecked');
-            ownDoneQuietUntil = Date.now() + OWN_DONE_COOLDOWN_MS;
-          }
-        }).catch((err) => {
-          dbg('Done check failed: ' + ((err && err.message) || err));
-          if (gen === ownCheckGen) setOwnNote(OWN_NOTE_UNCHECKED, 'unchecked');
-        })
-          .finally(() => { if (gen === ownCheckGen) { ownChecking = false; renderHost(); } });
-        return;
-      }
+      if (e.target.closest('.own-done')) { pressOwnDone(); return; }
       if (e.target.closest('.host-own')) {
         ownErr = '';
         ownDeviceId()

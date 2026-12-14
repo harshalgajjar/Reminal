@@ -37,6 +37,9 @@ await ctx.addInitScript(() => {
   window.__csp = [];
   document.addEventListener('securitypolicyviolation', (e) => window.__csp.push(e.violatedDirective + ' ' + (e.blockedURI || '') + ' ' + (e.sourceFile || '') + ':' + (e.lineNumber || '')));
 });
+// The machine-ownership "save it as yours?" confirm is now an in-page question;
+// press its Save, as this rig used to accept the native dialog on a first meet.
+await ctx.addInitScript(() => { try { setInterval(() => { const a = document.getElementById('overlay-ask'); if (a && !a.hidden) { const b = document.getElementById('overlay-save'); if (b) return b.click(); } const h = document.getElementById('host'); if (h && h.classList && h.classList.contains('has-ask') && !h.open) h.open = true; const s = document.querySelector('#host-list .own-save'); if (s) s.click(); }, 40); } catch (_) {} });
 const page = await ctx.newPage();
 const errs = [], said = [], refused = [], offHost = [], failed = [];
 page.on('response', (r) => { if (r.status() >= 400) failed.push(r.status() + ' ' + r.url()); });

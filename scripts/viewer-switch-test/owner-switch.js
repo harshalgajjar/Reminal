@@ -5,7 +5,10 @@ const fs = require('fs');
   const S = fs.readFileSync(process.argv[2], 'utf8').trim().split('\n').map(u => { const x = new URL(u); return { url: u, id: x.searchParams.get('s'), pin: x.hash.replace('#p=', '') }; });
   const b = await chromium.launch({ args: ['--no-sandbox'] });
   const p = await b.newPage(); globalThis.__p = p;
-  p.on('dialog', (d) => d.accept()); // the first-meet confirm of a machine's key
+  p.on('dialog', (d) => d.accept());
+  // The first-meet "save it as yours?" confirm of a machine's key is now an
+  // in-page question; press its Save (Host panel or the connect overlay).
+  await p.addInitScript(() => { try { setInterval(() => { const a = document.getElementById('overlay-ask'); if (a && !a.hidden) { const b = document.getElementById('overlay-save'); if (b) return b.click(); } const h = document.getElementById('host'); if (h && h.classList && h.classList.contains('has-ask') && !h.open) h.open = true; const s = document.querySelector('#host-list .own-save'); if (s) s.click(); }, 40); } catch (_) {} });
   const sent = [];
   p.on('websocket', ws => ws.on('framesent', f => { try { const m = JSON.parse(f.payload); if (['own_init', 'pake_init', 'resume'].includes(m.type)) sent.push(m.type); } catch {} }));
   await p.goto(S[0].url);
