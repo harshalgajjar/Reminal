@@ -3,7 +3,18 @@ import { chromium } from 'playwright';
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
 const html = readFileSync('/t/index.html');
-http.createServer((q, r) => { const a = /^\/assets\/([\w.-]+\.js)$/.exec(q.url.split('?')[0]); if (a) { let b; try { b = readFileSync('/t/assets/' + a[1]); } catch (_) { r.writeHead(404); return r.end(); } r.writeHead(200, { 'content-type': 'text/javascript' }); return r.end(b); } if (q.url.split('?')[0] === '/reload.js') { r.writeHead(200, { 'content-type': 'text/javascript' }); return r.end(readFileSync('/t/reload.js')); } r.writeHead(200, { 'content-type': 'text/html' }); r.end(html); }).listen(8099);
+// The built page's own files (assets/, vendor/ — xterm itself — reload.js, …)
+// as they are; any other path is the page.
+const TYPES = { js: 'text/javascript', css: 'text/css', json: 'application/json', woff2: 'font/woff2', png: 'image/png', svg: 'image/svg+xml', webmanifest: 'application/manifest+json' };
+http.createServer((q, r) => {
+  const p = q.url.split('?')[0];
+  const f = /^\/((?:[\w-]+\/)*[\w.-]+\.(\w+))$/.exec(p);
+  if (f && !f[1].includes('..') && TYPES[f[2]]) {
+    let b; try { b = readFileSync('/t/' + f[1]); } catch (_) { r.writeHead(404); return r.end(); }
+    r.writeHead(200, { 'content-type': TYPES[f[2]] }); return r.end(b);
+  }
+  r.writeHead(200, { 'content-type': 'text/html' }); r.end(html);
+}).listen(8099);
 const b = await chromium.launch();
 let fails = 0;
 const ok = (m) => console.log('ok   ' + m);
@@ -118,6 +129,67 @@ async function open(opts) {
     return window.__got;
   });
   dbl === '.' ? ok('android: one tap handed to sendInput twice is sent once') : fail(`android: one tap handed twice gave ${JSON.stringify(dbl)}`);
+  await ctx.close();
+}
+
+// ---- Android keyboard, through the browser's own IME path ----
+// Words composed letter by letter and committed, as Gboard does, then a
+// space: the textarea really changes, so xterm sends what it would on a
+// phone. Each case starts well clear of the previous one.
+{
+  const { ctx, page } = await open({
+    viewport: { width: 412, height: 860 }, isMobile: true, hasTouch: true,
+    userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Mobile Safari/537.36',
+  });
+  await page.locator('.xterm-helper-textarea').focus();
+  const cdp = await ctx.newCDPSession(page);
+  const compose = async (word) => {
+    for (let i = 1; i <= word.length; i++) {
+      await cdp.send('Input.imeSetComposition', { text: word.slice(0, i), selectionStart: i, selectionEnd: i });
+      await page.waitForTimeout(40);
+    }
+    await cdp.send('Input.insertText', { text: word });
+    await page.waitForTimeout(40);
+  };
+  const space = async () => { await cdp.send('Input.insertText', { text: ' ' }); await page.waitForTimeout(80); };
+  const line = async (what, words, want) => {
+    await page.waitForTimeout(1800);
+    await page.evaluate(() => { window.__got = ''; });
+    for (let i = 0; i < words.length; i++) {
+      await compose(words[i]);
+      if (i < words.length - 1) await space();
+    }
+    await page.waitForTimeout(250);
+    const g = await page.evaluate(() => window.__got);
+    g === want ? ok(`android ime: ${what} (${JSON.stringify(g)})`) : fail(`android ime: ${what}: want ${JSON.stringify(want)}, got ${JSON.stringify(g)}`);
+  };
+  await line('a word of other letters typed right after the last arrives', ['curl', 'wxw.example.com'], 'curl wxw.example.com');
+  await line('"www" typed right after the last word arrives', ['curl', 'www.example.com'], 'curl www.example.com');
+  await line('"aaa" and "zzz" typed word by word arrive', ['echo', 'aaa', 'zzz'], 'echo aaa zzz');
+  // The keyboard re-composing the word just committed and growing it with
+  // repeats of its own letters ("yes" -> "yessss"): still dropped.
+  await line('the just-committed word re-composed with repeated letters is dropped', ['yes', 'yessss'], 'yes ');
+  await line('the just-committed word re-composed with mixed repeats is dropped', ['hmm', 'hmmhhmmmm'], 'hmm ');
+
+  // Line breaks in what the keyboard inserts: one Enter (\r) each.
+  await page.waitForTimeout(1800);
+  await page.evaluate(() => { window.__got = ''; });
+  await cdp.send('Input.insertText', { text: 'echo 1\necho 2\necho 3\n' });
+  await page.waitForTimeout(250);
+  let g = await page.evaluate(() => window.__got);
+  g === 'echo 1\recho 2\recho 3\r'
+    ? ok('android ime: three lines inserted by the keyboard are three Enters')
+    : fail(`android ime: three inserted lines gave ${JSON.stringify(g)}, want three Enters`);
+  await page.waitForTimeout(1800);
+  await page.evaluate(() => { window.__got = ''; });
+  await cdp.send('Input.imeSetComposition', { text: 'ls\npwd', selectionStart: 6, selectionEnd: 6 });
+  await page.waitForTimeout(40);
+  await cdp.send('Input.insertText', { text: 'ls\npwd\n' });
+  await page.waitForTimeout(250);
+  g = await page.evaluate(() => window.__got);
+  g === 'ls\rpwd\r'
+    ? ok('android ime: a composition carrying two lines is two Enters')
+    : fail(`android ime: a composition of two lines gave ${JSON.stringify(g)}, want ${JSON.stringify('ls\rpwd\r')}`);
   await ctx.close();
 }
 // ---- iOS: a held delete key goes on repeating ----

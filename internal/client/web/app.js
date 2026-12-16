@@ -4153,7 +4153,34 @@
               e.stopPropagation();
             }
             return;
+          case 'insertLineBreak':
+          case 'insertParagraph':
+            // A line break the keyboard inserts as an edit (multi-line text
+            // from the keyboard arrives as text, a break, text, …). xterm
+            // only forwards insertText, so each break vanished and the lines
+            // ran together. Each one is Enter, the same \r the iOS path
+            // sends. A Return KEY never gets here: xterm sends it from the
+            // keydown and cancels it, so no edit follows.
+            if (ANDROID) {
+              e.preventDefault();
+              e.stopPropagation();
+              sendInput('\r');
+              lastCommittedData = '\r';
+              lastCommittedAt = performance.now();
+              lastCommitSource = 'key';
+            }
+            return;
           case 'insertText':
+            if (ANDROID && !e.isComposing && e.data && /[\r\n]/.test(e.data)) {
+              // The same line breaks inside one insertText: Enter each.
+              e.preventDefault();
+              e.stopPropagation();
+              sendInput(e.data.replace(/\r\n?|\n/g, '\r'));
+              lastCommittedData = e.data;
+              lastCommittedAt = performance.now();
+              lastCommitSource = 'key';
+              return;
+            }
             if (!e.isComposing) {
               const now = performance.now();
               // Samsung "smart punctuation": a single tap on `.`, `,`,
@@ -4211,13 +4238,20 @@
         compositionStartedCold = dt >= AUTOCORRECT_ACTIVE_TYPING_MS;
       }, true);
 
-      // Pattern that real English almost never has — 3+ consecutive
-      // identical characters. Samsung's "extend the composition with
-      // hallucinated characters" autocorrect produces strings like
-      // "hmmhhmmmm" / "yessss" / "noooo"; this catches them. Trade-off:
-      // intentional emphasis ("hmmm", "okayyy") gets flagged too, but
-      // those aren't useful shell input anyway.
-      const AUTOCORRECT_REPEAT_RX = /(.)\1{2,}/;
+      // Samsung's autocorrect re-composes the word just committed and grows
+      // it with hallucinated repeats of its own letters ("yes" -> "yessss",
+      // "no" -> "noooo", "hmm" -> "hmmhhmmmm"). What marks it is the word it
+      // regrows, not the repeats: a word of its own that happens to repeat a
+      // letter ("www", "aaa", "zzz") starts with something else and is
+      // always the user's. So: a composition that begins with the word just
+      // committed and adds only letters that word already has.
+      let lastComposedWord = '';
+      const regrowsLastWord = (d) => {
+        const w = lastComposedWord;
+        if (!w || !d || d.length <= w.length || !d.startsWith(w)) return false;
+        for (const c of d.slice(w.length)) if (!w.includes(c)) return false;
+        return true;
+      };
 
       document.addEventListener('compositionupdate', (e) => {
         if (!isHelperTarget(e)) return;
@@ -4231,10 +4265,9 @@
           // first update arrives multi-char ("--dang", "you're").
           if ((e.data || '').length > 1) inSuspiciousComposition = true;
         }
-        // Repeated-char pattern check on every update — catches Samsung
-        // growing a normal-looking composition with hallucinated chars
-        // (single-char growth bypasses the first-update heuristic).
-        if (AUTOCORRECT_REPEAT_RX.test(e.data || '')) {
+        // Checked on every update — the regrowth comes one char at a time,
+        // which the first-update heuristic never sees.
+        if (regrowsLastWord(e.data || '')) {
           inSuspiciousComposition = true;
         }
       }, true);
@@ -4256,7 +4289,17 @@
           clearTimeout(suppressTimer);
           suppressTimer = setTimeout(() => { suppressNextDataChunk = null; }, 200);
           suppressMultiCharUntil = performance.now() + SUSPICIOUS_DROP_MS;
+        } else if (ANDROID && e.data && /[\r\n]/.test(e.data)) {
+          // A composition carrying line breaks: xterm commits the field's
+          // text as it is, \n and all, which a shell does not take as Enter.
+          // Send it with each break as Enter (\r), and drop xterm's raw copy.
+          suppressNextDataChunk = e.data;
+          clearTimeout(suppressTimer);
+          suppressTimer = setTimeout(() => { suppressNextDataChunk = null; }, 200);
+          sendInput(e.data.replace(/\r\n?|\n/g, '\r'));
         }
+        // The word a later composition might regrow: only one that was kept.
+        if (e.data && !inSuspiciousComposition) lastComposedWord = e.data;
         inSuspiciousComposition = false;
         compositionFirstUpdateSeen = false;
         if (e.data) {
