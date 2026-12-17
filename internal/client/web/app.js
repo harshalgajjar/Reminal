@@ -11017,6 +11017,22 @@
       if (wait <= 0) { chipRefreshAt = Date.now(); clearTimeout(chipRefreshT); chipRefreshT = 0; updateHeldChip(); }
       else if (!chipRefreshT) chipRefreshT = setTimeout(() => { chipRefreshT = 0; chipRefreshAt = Date.now(); updateHeldChip(); }, wait);
     }
+    // The queue that waits for the person, in characters: old, the keys that
+    // may not have been delivered; since, those typed after them, queued
+    // behind (k: held while not connected, behind them too). Old ones that
+    // left (an ack covered them) make the next in line the old ones.
+    function undeliveredSplit(k) {
+      let old = 0, since = 0;
+      for (const g of undeliveredHere()) for (const p of g.unconf) { let n = 0; try { n = new TextDecoder().decode(base64ToU8(p.plain)).length; } catch (_) {} if (g.behind) since += n; else old += n; }
+      if (old) since += k || 0;
+      else if (since) { old = since; since = k || 0; }
+      return { old, since };
+    }
+    // The chip's line for that queue (the UX Designer's words): the old keys,
+    // and how many typed since wait behind them.
+    function undeliveredWords(old, since, withReturn = '') {
+      return heldChars(old) + withReturn + ' may not have been delivered' + (since ? '. The ' + since + ' typed since ' + (since === 1 ? 'waits' : 'wait') + ' until you send or discard' : '');
+    }
     function updateHeldChip() {
       const chip = document.getElementById('held-chip');
       if (!chip) return;
@@ -11029,12 +11045,15 @@
       // Pieces a lost socket may have taken, that could not be sent again
       // (typedLedger's undelivered): said, with Send and Discard, never
       // shown as text (it may have been typed at a password prompt).
-      const lost = k ? 0 : undeliveredChars();
+      // Keys that wait for the person, and those typed since, queued behind
+      // them (held while not connected too): one queue, said in one line.
+      const split = wakeGate ? { old: 0, since: 0 } : undeliveredSplit(k);
+      const lost = split.old;
       // A Return in it is said: sent, it would run what is on the line.
       const withReturn = lost && undeliveredHasReturn() ? ', including a Return,' : '';
-      const text = !k ? (lost ? heldChars(lost) + withReturn + ' may not have been delivered' : heldOverflow ? 'A paste too large to hold was not sent' : ns.n ? heldChars(ns.n) + ' typed, not shown yet' : '') : late
+      const text = lost ? undeliveredWords(lost, split.since, withReturn) : !k ? (heldOverflow ? 'A paste too large to hold was not sent' : ns.n ? heldChars(ns.n) + ' typed, not shown yet' : '') : late
         ? heldChars(k) + ' typed while it was not connected: kept, to send or discard once it connects'
-        : heldChars(k) + (wakeSlow() ? ' typed, held: it is taking long to wake' : wakeGate ? ' typed, waiting for it to wake' : inputLive() ? ' typed, not sent yet' : ' typed, waiting for it to connect') + (heldOverflow ? ' (some too many to hold will not be sent)' : '') + (!wakeGate && undeliveredChars() ? ', behind ' + heldChars(undeliveredChars()) + ' that may not have been delivered' : '');
+        : heldChars(k) + (wakeSlow() ? ' typed, held: it is taking long to wake' : wakeGate ? ' typed, waiting for it to wake' : inputLive() ? ' typed, not sent yet' : ' typed, waiting for it to connect') + (heldOverflow ? ' (some too many to hold will not be sent)' : '');
       document.getElementById('held-chip-text').textContent = text;
       // Waiting on a woken agent that may never be back (its resume refused,
       // it is gone, it went back to the shell): sending what is held into
@@ -11081,7 +11100,13 @@
     // the person's own choice (it may have reached the session after all).
     document.getElementById('held-send').addEventListener('click', () => {
       if (wakeGate) endWakeGate(true);
-      else if (undeliveredChars()) { const t = typedLedgerTake(); if (t) sendInput(t); }
+      else if (undeliveredChars()) {
+        // The whole queue, in the order typed: the keys held while not
+        // connected came after the undelivered ones.
+        let t = typedLedgerTake();
+        if (heldInput.length) { for (const it of heldInput) t += it.data; dropHeldInput(); }
+        if (t) sendInput(t);
+      }
       term.focus();
     });
     function flushHeldInput() {

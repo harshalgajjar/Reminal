@@ -47,7 +47,7 @@ const FUNCS = ['u8ToBase64', 'base64ToU8', 'deliverInput', 'holdInput', 'dropHel
   'undeliveredHere', 'typedLedgerTake', 'typedLedgerChanged', 'undeliveredChars', 'heldCount', 'discardHeld'];
 // The page's helpers for keys queued behind (none before the fix: the test
 // then shows what the page did without them).
-const OPTIONAL = ['undeliveredWaitsHere', 'queueBehindUndelivered'];
+const OPTIONAL = ['undeliveredWaitsHere', 'queueBehindUndelivered', 'undeliveredSplit', 'undeliveredWords'];
 
 function page(sid = 'AAAA1111') {
   let clock = 1_000_000;
@@ -76,7 +76,7 @@ function page(sid = 'AAAA1111') {
 
 // The flap: keys held past INPUT_HOLD_MS while not connected, kept for the
 // person once live; keys typed after that.
-async function flapped(p) {
+async function flapped(p, typeNew = true) {
   p.ctx.live = false;
   await p.type('old');
   p.later(p.ctx.INPUT_HOLD_MS + 1000);
@@ -84,7 +84,7 @@ async function flapped(p) {
   p.ctx.flushHeldInput();
   assert.equal(p.sent.join(''), '', 'keys held past INPUT_HOLD_MS are not sent by themselves');
   assert.equal(p.ctx.undeliveredChars(), 3, 'they wait for the person');
-  await p.type('new');
+  if (typeNew) await p.type('new');
 }
 
 test('keys typed after older ones that wait for the person queue behind them; Send types all, in order', async () => {
@@ -116,6 +116,45 @@ test('keys held while not connected go behind older ones that wait, once live', 
   p.ctx.flushHeldInput();
   assert.equal(p.sent.join(''), '', 'nothing overtakes the older keys');
   assert.equal(p.ctx.typedLedgerTake(), 'oldnewmore', 'all of them, in the order typed');
+});
+
+// The chip's line (the UX Designer's words), counted in characters.
+test('the chip: old keys only', async () => {
+  const p = page();
+  await flapped(p, false);
+  const s = p.ctx.undeliveredSplit(0);
+  assert.deepEqual({ ...s }, { old: 3, since: 0 });
+  assert.equal(p.ctx.undeliveredWords(s.old, s.since), '3 characters may not have been delivered');
+});
+
+test('the chip: old keys and keys typed since', async () => {
+  const p = page();
+  await flapped(p);
+  const s = p.ctx.undeliveredSplit(0);
+  assert.equal(p.ctx.undeliveredWords(s.old, s.since), '3 characters may not have been delivered. The 3 typed since wait until you send or discard');
+  assert.equal(p.ctx.undeliveredWords(12, 5), '12 characters may not have been delivered. The 5 typed since wait until you send or discard');
+});
+
+test('the chip: singulars', () => {
+  const p = page();
+  assert.equal(p.ctx.undeliveredWords(1, 1), '1 character may not have been delivered. The 1 typed since waits until you send or discard');
+  assert.equal(p.ctx.undeliveredWords(1, 0), '1 character may not have been delivered');
+});
+
+test('the chip: keys held while not connected count as typed since', async () => {
+  const p = page();
+  await flapped(p);
+  p.ctx.live = false;
+  await p.type('ab');
+  const s = p.ctx.undeliveredSplit(p.ctx.heldCount());
+  assert.deepEqual({ ...s }, { old: 3, since: 5 });
+});
+
+test('the chip: old keys gone (an ack covered them), the ones behind are the old ones', async () => {
+  const p = page();
+  await flapped(p);
+  p.ctx.liveOrphans.splice(0, 1); // the old group left
+  assert.deepEqual({ ...p.ctx.undeliveredSplit(0) }, { old: 3, since: 0 });
 });
 
 test('another session\'s kept keys hold back nothing here', async () => {
