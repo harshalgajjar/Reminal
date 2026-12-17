@@ -103,6 +103,9 @@ function page() {
   let glue = 'function inputLive() { return !!(live && agentLive && authed && cryptoKey && ws && ws.readyState === 1); }\n';
   for (const n of ['termCapable', 'termAcking', 'termRunResendable']) glue += line(n).replace(/^const /, 'var ') + '\n';
   for (const n of FUNCS) glue += need(n) + '\n';
+  // Helpers some builds of the page have and others do not (the queue behind
+  // keys that wait for Send or Discard): lifted when there.
+  for (const n of ['undeliveredWaitsHere', 'queueBehindUndelivered', 'heldIsText']) glue += fnSrc(app, n) + '\n';
   vm.runInNewContext(glue, ctx);
 
   const text = (data) => { try { return new TextDecoder().decode(ctx.base64ToU8(data.slice(7))); } catch (_) { return '?'; } };
