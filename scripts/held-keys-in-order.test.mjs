@@ -59,7 +59,7 @@ function page(sid = 'AAAA1111') {
     document: { dispatchEvent() {}, getElementById() { return null; } }, Event: class {},
     sessionId: sid, live: true,
     heldInput: [], heldBytes: 0, heldSince: 0, heldOverflow: false, heldLateTimer: 0, reholdTries: 0, reholdTimer: 0,
-    sendChain: Promise.resolve(), bytesSent: 0, liveOrphans: [], wakeGate: null, notes: [],
+    sendChain: Promise.resolve(), bytesSent: 0, liveOrphans: [], wakeGate: null, notes: [], inputSerial: 0,
     term: { focus() {} },
     updateHeldChip() {}, viewerNote: (s) => ctx.notes.push(s), dbg() {}, noteKeySent() {},
     liveOrphansFlush() {}, termLinkHold: () => false, termProcWaiting: () => false, endWakeGate() {},
@@ -150,11 +150,21 @@ test('the chip: keys held while not connected count as typed since', async () =>
   assert.deepEqual({ ...s }, { old: 3, since: 5 });
 });
 
-test('the chip: old keys gone (an ack covered them), the ones behind are the old ones', async () => {
+// With #804 (a late link ok joins the new stream to the old count): an ack shows the older keys did arrive, and
+// their group leaves. The keys queued behind it then waited for nothing: released by themselves, in the order
+// typed, and typing goes on (before: they stayed "undelivered" for good, and every key after queued behind them).
+test('an ack that clears the older keys releases the keys queued behind them, in order', async () => {
   const p = page();
   await flapped(p);
-  p.ctx.liveOrphans.splice(0, 1); // the old group left
-  assert.deepEqual({ ...p.ctx.undeliveredSplit(0) }, { old: 3, since: 0 });
+  await p.type('!?');
+  const old = p.ctx.liveOrphans.find((g) => !g.behind);
+  old.state = 'resent'; // as onTermAck leaves a group every piece of which the machine acked
+  p.ctx.typedLedgerChanged();
+  await p.ctx.sendChain;
+  assert.equal(p.sent.join(''), 'new!?', 'the queued keys went, in the order typed');
+  assert.equal(p.ctx.undeliveredChars(), 0, 'nothing left in the chip');
+  await p.type('x');
+  assert.equal(p.sent.join(''), 'new!?x', 'typing goes on at once');
 });
 
 test('another session\'s kept keys hold back nothing here', async () => {

@@ -11126,7 +11126,7 @@
         const items = heldInput, over = heldOverflow;
         dropHeldInput();
         if (over) viewerNote('Some of what you typed while not connected was too much to hold and was not sent.');
-        for (const it of items) queueBehindUndelivered(it.data);
+        for (const it of items) queueBehindUndelivered(it.data, it.n);
         return;
       }
       const items = heldInput, over = heldOverflow;
@@ -11158,20 +11158,21 @@
     // types all of them in the order typed; Discard lets all of them go; the
     // chip counts all of them.
     function undeliveredWaitsHere() { return !!sessionId && undeliveredHere().length > 0; }
-    function queueBehindUndelivered(data) {
+    // kn: the key's own number as typed (deliverInput's n), kept for its release.
+    function queueBehindUndelivered(data, kn) {
       let g = liveOrphans[liveOrphans.length - 1];
       if (!g || !g.behind || g.sid !== sessionId || g.state !== 'undelivered') {
         g = { st: null, sid: sessionId, pieces: [], unconf: [], at: Date.now(), state: 'undelivered', behind: true };
         liveOrphans.push(g);
       }
-      g.unconf.push({ n: 0, at: Date.now(), plain: u8ToBase64(new TextEncoder().encode(data)) });
+      g.unconf.push({ n: 0, kn: kn || 0, at: Date.now(), plain: u8ToBase64(new TextEncoder().encode(data)) });
       typedLedgerChanged();
     }
     function deliverInput(data, n) {
       const result = sendChain.then(async () => {
         // Behind keys that wait for the person (undelivered): queued behind
         // them, so none overtakes them.
-        if (undeliveredWaitsHere()) { queueBehindUndelivered(data); return; }
+        if (undeliveredWaitsHere()) { queueBehindUndelivered(data, n); return; }
         // Behind a key held again (its frame did not go out): held too, so
         // none overtakes it.
         if (!inputLive() || heldInput.length) { holdInput(data, n); return; }
@@ -14781,7 +14782,25 @@
       for (const b of out) { try { text += new TextDecoder().decode(base64ToU8(b)); } catch (_) {} }
       return text;
     }
-    function typedLedgerChanged() { try { document.dispatchEvent(new Event('reminal-typed-ledger')); } catch (_) {} try { updateHeldChip(); } catch (_) {} }
+    function typedLedgerChanged() {
+      // Keys queued behind older ones that waited for the person, once
+      // nothing undelivered is left ahead of them (an ack showed the older
+      // ones did arrive, or they left otherwise): released, in the order
+      // typed, by themselves. They waited only for what was ahead of them;
+      // kept, every key typed after would have queued behind them for good.
+      try {
+        const here = undeliveredHere();
+        if (here.length && here.every((g) => g.behind)) {
+          const items = [];
+          for (const g of here) { for (const p of g.unconf) { try { items.push({ d: new TextDecoder().decode(base64ToU8(p.plain)), n: p.kn || 0 }); } catch (_) {} } g.state = 'taken'; }
+          liveOrphans = liveOrphans.filter((g) => g.state !== 'taken');
+          dbg('released ' + items.length + ' key(s) queued behind keys that are no longer waiting');
+          for (const it of items) deliverInput(it.d, it.n);
+        }
+      } catch (_) {}
+      try { document.dispatchEvent(new Event('reminal-typed-ledger')); } catch (_) {}
+      try { updateHeldChip(); } catch (_) {}
+    }
     // How many characters typedLedger holds as undelivered (0 before the
     // ledger exists: the chip asks as the page loads).
     // Whether what typedLedger holds as undelivered has a Return in it.
