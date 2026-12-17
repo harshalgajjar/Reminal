@@ -318,8 +318,8 @@ test('keys typed during the wait for the tag are held, then queued behind the lo
   await p.settle();
   p.ackNow(p.ctx.sealState.stream);
   // The lost ones wait for the person (Send or Discard): the keys typed
-  // after them queue behind them, never typed ahead (hunt-1216, held keys
-  // in order). Send types them all, in the order typed, once.
+  // after them queue behind them, never typed ahead (held keys in order).
+  // Send types them all, in the order typed, once.
   assert.equal(p.m.program, '', 'nothing typed ahead of the lost keys');
   assert.equal(p.undelivered(), 'zk1wq2', 'the lost ones are offered, the later keys behind them');
   const t = p.ctx.typedLedgerTake();

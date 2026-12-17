@@ -8982,7 +8982,7 @@
     // resume on one socket (an owner answer that came on a retried attempt,
     // on a slow link) has the agent replay the same frames again, the first
     // replay having moved the page's last past them. Read as a restart, the
-    // page drew them all a second time (hunt-1216: a command line drawn
+    // page drew them all a second time (found offline: a command line drawn
     // twice after a reconnect, the shell and the program given it once).
     function frameSeqRestart(seq, last, resumedFrom) {
       if (seq === 1) return true;
@@ -11031,7 +11031,7 @@
       else if (since) { old = since; since = k || 0; }
       return { old, since };
     }
-    // The chip's line for that queue (the UX Designer's words): the old keys,
+    // The chip's line for that queue (its signed words): the old keys,
     // and how many typed since wait behind them.
     function undeliveredWords(old, since, withReturn = '') {
       return heldChars(old) + withReturn + ' may not have been delivered' + (since ? '. The ' + since + ' typed since ' + (since === 1 ? 'waits' : 'wait') + ' until you send or discard' : '');
@@ -11155,7 +11155,7 @@
     // long, or a lost socket's that could not be sent again, with Send and
     // Discard) queue BEHIND them, never ahead: sent ahead, the program got
     // the newer keys with a hole where the older ones were, and Send then
-    // typed the older ones after them, out of order (hunt-1216: a network
+    // typed the older ones after them, out of order (found offline: a network
     // that dropped five times in 20 s held 119 keys past INPUT_HOLD_MS; the
     // keys typed after it went through, ahead of them). Queued behind, Send
     // types all of them in the order typed; Discard lets all of them go; the
