@@ -87,6 +87,9 @@ func RunDaemon(version string) error {
 	// Sessions a restart ended come back as they were — the daemon starts at
 	// login, so this is the moment after a reboot. See restore.go.
 	go restoreAtStart()
+	// And one that stops unexpectedly while the daemon runs comes back by
+	// itself: each live session's process is waited on (autorestore.go).
+	go startAutoRestore()
 	// A session serving the machine's directory while no daemon answered
 	// (its service down, or not yet started) hands it over now, not at its
 	// next recheck: told once this daemon answers on its notes socket.

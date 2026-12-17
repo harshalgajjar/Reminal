@@ -42,6 +42,11 @@ func runRestore(args []string) error {
 				what = r.Fg
 			}
 			fmt.Printf("  %-20s %s  %s in %s  %s\n", r.Name, cBold(r.ID), what, r.Cwd, cDim("last seen "+restoreAgo(time.Since(r.SavedAt))+" ago"))
+			// The daemon brought it back by itself until it kept stopping:
+			// said, with how to bring it back.
+			if ar := session.ReadAutoRestore(r.ID); ar.Stopped && ar.Why != "" {
+				fmt.Printf("  %-20s %s\n", "", cDim(ar.Why+". To bring it back: reminal restore "+r.ID))
+			}
 		}
 		fmt.Println("\n  reminal restore <id|name>   bring one back · reminal restore --all")
 		return nil
@@ -66,6 +71,9 @@ func runRestore(args []string) error {
 	}
 	failed := 0
 	for _, r := range pick {
+		// Brought back by hand: the daemon's count of automatic restores
+		// starts afresh.
+		session.ClearAutoRestore(r.ID)
 		sp, err := client.RestoreSession(r)
 		if err != nil && client.SessionRunning(r.ID) {
 			// It did not report back in time, but it is running.
