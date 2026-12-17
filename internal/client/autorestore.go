@@ -42,8 +42,7 @@ const (
 // within the window.
 var autoRestoreBackoff = []time.Duration{5 * time.Second, 30 * time.Second, 2 * time.Minute}
 
-// The words (owner-visible).
-// (2026-12-17): the restore banner's note on each automatic restore; why
+// The words (owner-visible): the restore banner's note on each automatic restore; why
 // reminal restore lists it once it gave up (that list adds "To bring it
 // back: reminal restore <ID>"); the daemon's notice then, for "<name> (<ID>)".
 const (
