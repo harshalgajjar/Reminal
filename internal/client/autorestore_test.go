@@ -270,10 +270,10 @@ func TestAutoRestoreStopsAfterThreeTriesInTenMinutes(t *testing.T) {
 	if len(rs) != 3 {
 		t.Fatalf("brought back past its budget: %q", rs)
 	}
-	if !st.Stopped || st.Why != "Stopped unexpectedly 3 times in 10 minutes, so it is no longer brought back on its own" {
+	if !st.Stopped || st.Why != "Kept stopping after 3 tries in 10 minutes, so it is no longer brought back on its own" {
 		t.Errorf("not said why it is left, in the signed words: %+v", st)
 	}
-	if want := "  reminal: n-AGENT002 (AGENT002) kept stopping, so it is no longer brought back on its own. See: reminal restore\n"; len(notices) != 1 || notices[0] != want {
+	if want := "  reminal: n-AGENT002 (AGENT002) kept stopping after 3 tries, so it is no longer brought back on its own. See: reminal restore\n"; len(notices) != 1 || notices[0] != want {
 		t.Errorf("notices %q: want one, %q", notices, want)
 	}
 	for i, r := range rs {

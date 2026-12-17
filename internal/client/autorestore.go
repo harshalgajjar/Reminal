@@ -48,8 +48,8 @@ var autoRestoreBackoff = []time.Duration{5 * time.Second, 30 * time.Second, 2 * 
 // back: reminal restore <ID>"); the daemon's notice then, for "<name> (<ID>)".
 const (
 	autoRestoreBannerFmt = "Brought back after it stopped unexpectedly (try %d of %d)."
-	autoRestoreStopWhy   = "Stopped unexpectedly %d times in %d minutes, so it is no longer brought back on its own"
-	autoRestoreNoticeFmt = "  reminal: %s kept stopping, so it is no longer brought back on its own. See: reminal restore\n"
+	autoRestoreStopWhy   = "Kept stopping after %d tries in %d minutes, so it is no longer brought back on its own"
+	autoRestoreNoticeFmt = "  reminal: %s kept stopping after %d tries, so it is no longer brought back on its own. See: reminal restore\n"
 )
 
 // autoRestoreEnd says whether a session whose record was kept ended in a way
@@ -190,7 +190,7 @@ func (ar *autoRestorer) exited(id string, armed time.Time) {
 	}
 	if len(recent) >= autoRestoreMax {
 		st.Tries, st.Stopped = recent, true
-		// The tries it was brought back (autoRestoreMax), as signed: "3 times".
+		// The tries it was brought back (autoRestoreMax), as signed: "after 3 tries".
 		st.Why = fmt.Sprintf(autoRestoreStopWhy, autoRestoreMax, int(autoRestoreWindow/time.Minute))
 		ar.d.writeState(id, st)
 		ar.d.log(id, "auto-restore: stopped after %d stops in the window: %s (last: %s)", len(recent)+1, st.Why, why)
@@ -198,7 +198,7 @@ func (ar *autoRestorer) exited(id string, armed time.Time) {
 		if r.Name != "" {
 			label = r.Name + " (" + id + ")"
 		}
-		ar.d.notify(autoRestoreNoticeFmt, label)
+		ar.d.notify(autoRestoreNoticeFmt, label, autoRestoreMax)
 		return
 	}
 	n := len(recent)
