@@ -271,10 +271,26 @@ async function caseH() {
   await page.waitForTimeout(3000);
   await typeKeys('pqrstuvwxyz');
   await page.waitForTimeout(8000);
-  const r = await page.evaluate(() => { const b = window.__term.buffer.active, rows = []; let s = ''; for (let y = 0; y < b.length; y++) { const l = b.getLine(y); if (l) { const x = l.translateToString(true); rows.push(x); s += x; } } const f = s.replace(/\s+/g, ''); return { once: f.split('abcdefghijpqrstuvwxyz').length - 1, old: (f.match(/KLMNO|[KLMNO]{2,}/g) || []).length, tail: rows.filter((x) => x.trim()).slice(-4) }; });
+  const screen = () => page.evaluate(() => { const b = window.__term.buffer.active, rows = []; let s = ''; for (let y = 0; y < b.length; y++) { const l = b.getLine(y); if (l) { const x = l.translateToString(true); rows.push(x); s += x; } } return { f: s.replace(/\s+/g, ''), tail: rows.filter((x) => x.trim()).slice(-4) }; });
+  // The old keys (KLMNO) were never delivered: they wait for the person (Send or Discard), never typed by
+  // themselves; the keys typed after them (pqrstuvwxyz) queue BEHIND them, never ahead (the screen would get
+  // "abcdefghijpqrstuvwxyz", a hole where KLMNO was, and Send would type KLMNO after them, out of order).
+  const w = await screen();
   const s = await state(page);
-  const ok = ready && r.once === 1 && r.old === 0 && /^5 characters may not have been delivered$/.test(s.chip);
-  report('h: superseded old keys, channel back', ok, r, s, ` | old keys typed ${r.old}x (want 0) | in order: ${r.once === 1 ? 'yes' : 'no'}`);
+  const waited = !/[KLMNO]/.test(w.f.replace(/^.*abcdefghij/, '')) && !/pqrstuvwxyz/.test(w.f);
+  const chipOK = /^5 characters may not have been delivered\. The 11 typed since wait until you send or discard$/.test(s.chip);
+  // Send: all of them, in the order typed, once.
+  await page.evaluate(() => { try { document.getElementById('held-send').click(); } catch (_) {} });
+  await page.waitForTimeout(6000);
+  // Sent: the chip clears once the machine's acks for them come ("typed, not shown yet" until then).
+  await page.waitForFunction(() => document.getElementById('held-chip').hidden, null, { timeout: 30000 }).catch(() => {});
+  const a = await screen();
+  const s2 = await state(page);
+  const r = { once: a.f.split('abcdefghijKLMNOpqrstuvwxyz').length - 1, old: (a.f.match(/KLMNO/g) || []).length, tail: a.tail };
+  // After Send nothing is left waiting for the person (no "may not have been delivered"); what Send typed may
+  // still be counted "typed, not shown yet" until the machine acks it (on this fallen-back stream it may not).
+  const ok = ready && waited && chipOK && r.once === 1 && r.old === 1 && !/may not have been delivered|wait until/.test(s2.chip) && s2.undelivered === 0;
+  report('h: superseded old keys, channel back', ok, r, s, ` | before Send: newer keys held behind ${waited ? 'yes' : 'NO'} | after Send: in order once ${r.once === 1 ? 'yes' : 'no'}, old keys typed ${r.old}x (want 1, by Send) | chip after ${s2.chip ? '"' + s2.chip + '"' : 'none'} (acks ${s2.acks ? 'yes' : 'no'}, unacked ${s2.unacked}/${s2.pieces}, relay acks ${s2.ackIn}, undelivered ${s2.undelivered})`);
   await ctx.close();
 }
 

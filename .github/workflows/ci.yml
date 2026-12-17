@@ -69,6 +69,11 @@ jobs:
       - name: Test a resumed replay is not read as a restart
         run: node --test scripts/replay-not-restart.test.mjs
 
+      # Held keys and keys typed after them are sent in typed order, and the
+      # chip counts (functions lifted from app.js): plain Node.
+      - name: Test held keys stay in typed order
+        run: node --test scripts/held-keys-in-order.test.mjs
+
       # A tapped notification opens the session it names: the service worker
       # (sw.js) and the page's handlers (lifted from app.js), plain Node.
       - name: Test that a tapped notification opens its session
