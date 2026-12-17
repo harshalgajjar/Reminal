@@ -42,11 +42,14 @@ const (
 // within the window.
 var autoRestoreBackoff = []time.Duration{5 * time.Second, 30 * time.Second, 2 * time.Minute}
 
-// Placeholder words (owner-visible), to be settled with the UX Designer.
+// The words (owner-visible).
+// (2026-12-17): the restore banner's note on each automatic restore; why
+// reminal restore lists it once it gave up (that list adds "To bring it
+// back: reminal restore <ID>"); the daemon's notice then, for "<name> (<ID>)".
 const (
-	autoRestoreBannerFmt = "brought back automatically after it stopped unexpectedly (try %d of %d)"
-	autoRestoreStopWhy   = "stopped unexpectedly %d times in %d minutes, so reminal stopped bringing it back on its own"
-	autoRestoreNoticeFmt = "  reminal: session %s%s kept stopping unexpectedly; not bringing it back again on its own. See reminal restore.\n"
+	autoRestoreBannerFmt = "Brought back after it stopped unexpectedly (try %d of %d)."
+	autoRestoreStopWhy   = "Stopped unexpectedly %d times in %d minutes, so it is no longer brought back on its own"
+	autoRestoreNoticeFmt = "  reminal: %s kept stopping, so it is no longer brought back on its own. See: reminal restore\n"
 )
 
 // autoRestoreEnd says whether a session whose record was kept ended in a way
@@ -187,14 +190,15 @@ func (ar *autoRestorer) exited(id string, armed time.Time) {
 	}
 	if len(recent) >= autoRestoreMax {
 		st.Tries, st.Stopped = recent, true
-		st.Why = fmt.Sprintf(autoRestoreStopWhy, len(recent)+1, int(autoRestoreWindow/time.Minute))
+		// The tries it was brought back (autoRestoreMax), as signed: "3 times".
+		st.Why = fmt.Sprintf(autoRestoreStopWhy, autoRestoreMax, int(autoRestoreWindow/time.Minute))
 		ar.d.writeState(id, st)
-		ar.d.log(id, "auto-restore: stopped: %s (last: %s)", st.Why, why)
-		name := ""
+		ar.d.log(id, "auto-restore: stopped after %d stops in the window: %s (last: %s)", len(recent)+1, st.Why, why)
+		label := id
 		if r.Name != "" {
-			name = " (" + r.Name + ")"
+			label = r.Name + " (" + id + ")"
 		}
-		ar.d.notify(autoRestoreNoticeFmt, id, name)
+		ar.d.notify(autoRestoreNoticeFmt, label)
 		return
 	}
 	n := len(recent)

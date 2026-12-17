@@ -45,7 +45,7 @@ func runRestore(args []string) error {
 			// The daemon brought it back by itself until it kept stopping:
 			// said, with how to bring it back.
 			if ar := session.ReadAutoRestore(r.ID); ar.Stopped && ar.Why != "" {
-				fmt.Printf("  %-20s %s\n", "", cDim(ar.Why+". Bring it back with: reminal restore "+r.ID))
+				fmt.Printf("  %-20s %s\n", "", cDim(ar.Why+". To bring it back: reminal restore "+r.ID))
 			}
 		}
 		fmt.Println("\n  reminal restore <id|name>   bring one back · reminal restore --all")

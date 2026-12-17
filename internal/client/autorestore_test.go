@@ -4,6 +4,7 @@
 package client
 
 import (
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -116,8 +117,12 @@ func newARRig(t *testing.T, state map[string]session.AutoRestore) *arRig {
 			g.mu.Unlock()
 			return &SpawnedSession{ID: r.ID, PID: pid}, nil
 		},
-		log:    func(string, string, ...any) {},
-		notify: func(format string, args ...any) { g.mu.Lock(); g.notices = append(g.notices, format); g.mu.Unlock() },
+		log: func(string, string, ...any) {},
+		notify: func(format string, args ...any) {
+			g.mu.Lock()
+			g.notices = append(g.notices, fmt.Sprintf(format, args...))
+			g.mu.Unlock()
+		},
 	})
 	return g
 }
@@ -210,7 +215,7 @@ func TestAutoRestoreBringsBackAnAgentKilledOutright(t *testing.T) {
 		t.Fatal("brought back before 5 s")
 	}
 	g.advance(time.Second)
-	if rs, _, _ := g.seen("AGENT001"); len(rs) != 1 || !strings.Contains(rs[0], "AGENT001 brought back automatically") || !strings.Contains(rs[0], "try 1 of 3") {
+	if rs, _, _ := g.seen("AGENT001"); len(rs) != 1 || rs[0] != "AGENT001 Brought back after it stopped unexpectedly (try 1 of 3)." {
 		t.Fatalf("restores %q", rs)
 	}
 	if np := g.lastPID("AGENT001"); np == 0 || np == pid {
@@ -265,11 +270,16 @@ func TestAutoRestoreStopsAfterThreeTriesInTenMinutes(t *testing.T) {
 	if len(rs) != 3 {
 		t.Fatalf("brought back past its budget: %q", rs)
 	}
-	if !st.Stopped || !strings.Contains(st.Why, "stopped unexpectedly 4 times in 10 minutes") {
-		t.Errorf("not said why it is left: %+v", st)
+	if !st.Stopped || st.Why != "Stopped unexpectedly 3 times in 10 minutes, so it is no longer brought back on its own" {
+		t.Errorf("not said why it is left, in the signed words: %+v", st)
 	}
-	if len(notices) != 1 {
-		t.Errorf("notices %q: want one", notices)
+	if want := "  reminal: n-AGENT002 (AGENT002) kept stopping, so it is no longer brought back on its own. See: reminal restore\n"; len(notices) != 1 || notices[0] != want {
+		t.Errorf("notices %q: want one, %q", notices, want)
+	}
+	for i, r := range rs {
+		if want := fmt.Sprintf("AGENT002 Brought back after it stopped unexpectedly (try %d of 3).", i+1); r != want {
+			t.Errorf("restore %d note %q, want %q", i+1, r, want)
+		}
 	}
 }
 
