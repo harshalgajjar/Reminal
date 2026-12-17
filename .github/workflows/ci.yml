@@ -258,7 +258,7 @@ jobs:
           set -e
           for pair in darwin/arm64 darwin/amd64 windows/amd64 windows/arm64; do
             echo "  vetting ${pair}"
-            GOOS="${pair%/*}" GOARCH="${pair#*/}" go vet ./cmd/... ./internal/... ./extensions/...
+            GOOS="${pair%/*}" GOARCH="${pair#*/}" go vet ./...
           done
 
   # A key asked for by an agent is written to a file or handed to a command

@@ -26,7 +26,10 @@ func main() {
 	must(windows.CreatePseudoConsole(windows.Coord{X: 200, Y: 80}, inR, outW, 0, &pc))
 	attrs, err := windows.NewProcThreadAttributeList(1)
 	must(err)
-	must(attrs.Update(windows.PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, unsafe.Pointer(pc), unsafe.Sizeof(pc)))
+	// The attribute's value is the pseudo console handle itself (an HPCON),
+	// not a pointer to it: its bits are read as a pointer through the
+	// handle's own address, never converted from an integer.
+	must(attrs.Update(windows.PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, *(*unsafe.Pointer)(unsafe.Pointer(&pc)), unsafe.Sizeof(pc)))
 	si := &windows.StartupInfoEx{ProcThreadAttributeList: attrs.List()}
 	si.Cb = uint32(unsafe.Sizeof(*si))
 	// Without this the child inherits this process's own stdio (a pipe, under
