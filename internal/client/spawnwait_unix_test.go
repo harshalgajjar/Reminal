@@ -66,6 +66,9 @@ func TestASpawnStillConnectingPastTheTimeoutIsWaitedFor(t *testing.T) {
 	if slow.Load() != 1 {
 		t.Fatalf("still connecting said %d times, want once", slow.Load())
 	}
+	if SpawnSlowWords != "Still connecting. The new session is running and waiting for the relay." {
+		t.Fatalf("the words said while it waits: %q", SpawnSlowWords)
+	}
 }
 
 // Ended at 0.5 s, before its line: said at once, in its own words (its crash
@@ -90,8 +93,8 @@ func TestASpawnThatDiesBeforeReadySaysWhyAtOnce(t *testing.T) {
 	if took > 900*time.Millisecond {
 		t.Fatalf("a child that ended at 0.5 s was waited on for %v", took.Round(100*time.Millisecond))
 	}
-	if strings.Contains(err.Error(), "EOF") || !strings.Contains(err.Error(), "panic: relay key unreadable") {
-		t.Fatalf("its end not said in its own words: %v", err)
+	if err.Error() != "The new session ended before it was ready: panic: relay key unreadable" {
+		t.Fatalf("its end not said in the signed words with its own reason: %q", err)
 	}
 }
 
@@ -108,8 +111,8 @@ func TestASpawnStillConnectingAtTheBoundIsGivenUp(t *testing.T) {
 	if took < 3500*time.Millisecond || took > 6*time.Second {
 		t.Fatalf("given up after %v, want at the bound (4 s)", took.Round(100*time.Millisecond))
 	}
-	if !strings.Contains(err.Error(), "still connecting") || !strings.Contains(err.Error(), "reminal list") {
-		t.Fatalf("words: %v", err)
+	if err.Error() != "Still connecting after 2 minutes. It may still come up; check with: reminal list" {
+		t.Fatalf("words: %q", err)
 	}
 }
 

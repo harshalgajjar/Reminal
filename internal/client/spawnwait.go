@@ -84,9 +84,15 @@ type recvOpt func(*recvOpts)
 // caller's own place to say it (a CLI line, a step's line).
 func withSlowNote(f func(id string)) recvOpt { return func(o *recvOpts) { o.slow = f } }
 
-// SpawnSlowWords is what a person is shown when a new session is still
-// connecting past spawnHandshakeTimeout. (The UX Designer's to sign off.)
-const SpawnSlowWords = "Still connecting to the relay. The new session is up and waiting for the relay to take it"
+// The words: SpawnSlowWords while a new
+// session is still connecting past spawnHandshakeTimeout; spawnDiedWords
+// (then its reason) when it ended before it was ready; spawnGaveUpWords at
+// spawnHandshakeBound.
+const (
+	SpawnSlowWords   = "Still connecting. The new session is running and waiting for the relay."
+	spawnDiedWords   = "The new session ended before it was ready: "
+	spawnGaveUpWords = "Still connecting after 2 minutes. It may still come up; check with: reminal list"
+)
 
 // spawnDeathReason is why session id's process ended before it was ready, in
 // its own words: what it printed as it died (its crash file), else its last

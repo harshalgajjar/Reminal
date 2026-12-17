@@ -86,7 +86,7 @@ func prepareHandshake(cmd *exec.Cmd) (recv func(timeout time.Duration, opts ...r
 						if why == "" {
 							why = "it left no word of why"
 						}
-						return "", fmt.Errorf("the new session ended before it was ready (%s)", why)
+						return "", errors.New(spawnDiedWords + why)
 					}
 					return "", fmt.Errorf("read handshake: %w", res.err)
 				}
@@ -109,7 +109,7 @@ func prepareHandshake(cmd *exec.Cmd) (recv func(timeout time.Duration, opts ...r
 				}
 				bound = time.After(left)
 			case <-bound:
-				return "", fmt.Errorf("detached reminal was still connecting to the relay after %s; it may yet come up (reminal list)", spawnHandshakeBound)
+				return "", errors.New(spawnGaveUpWords)
 			}
 		}
 	}
