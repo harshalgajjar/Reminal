@@ -40,6 +40,7 @@ import (
 	"path/filepath"
 	"reminal/internal/atomicfile"
 	"reminal/internal/atrest"
+	"reminal/internal/session"
 	"strconv"
 	"strings"
 	"sync"
@@ -82,6 +83,8 @@ type notesReq struct {
 	// every event — the drain-once queue this service replaces is what made
 	// dismissals reach only one publisher.
 	Since uint64 `json:"since,omitempty"`
+	// PID is the session process a "watch" names (autorestore.go).
+	PID int `json:"pid,omitempty"`
 }
 
 type notesResp struct {
@@ -414,6 +417,15 @@ func (d *notesDaemon) dispatch(req notesReq) notesResp {
 		// `reminal add owner` wrote an owner (TellDirectoryHosts): the
 		// daemon's directory host looks again now.
 		NudgeDirectoryHost()
+		return notesResp{OK: true}
+	case "watch":
+		// A session as it starts: the daemon waits on its process, to bring
+		// it back should it stop unexpectedly (autorestore.go). Only the
+		// process its own record names.
+		if a, err := session.ReadActiveByID(req.ID); err != nil || a == nil || a.PID != req.PID {
+			return notesResp{Err: "not this session's process"}
+		}
+		autoRestoreWatch(req.ID, req.PID)
 		return notesResp{OK: true}
 	case "get":
 		return notesResp{OK: true, Notes: d.snapshot()}

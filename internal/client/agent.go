@@ -967,6 +967,9 @@ func (a *Agent) run() error {
 	_, _ = holdLive(a.sessionID)
 	a.forgetDeadHarness()
 	a.recordActive(0)
+	// The daemon waits on this process from now on, to bring the session
+	// back should it stop unexpectedly (autorestore.go).
+	go askDaemonToWatch(a.sessionID, os.Getpid())
 	// The session's copy of its screen is freed last, after everything that
 	// still reads it on the way out (settleRestore's record of the session,
 	// deferred just below, runs first).

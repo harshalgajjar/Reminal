@@ -432,7 +432,7 @@ func clearRestoreIf(id string, may func() error) error {
 			return err
 		}
 	}
-	for _, suf := range []string{".sealed", ".json", ".scrollback.sealed", ".scrollback.json", ".conv", ".written", sufAsleep, sufWaking, sufAwakePin} {
+	for _, suf := range []string{".sealed", ".json", ".scrollback.sealed", ".scrollback.json", ".conv", ".written", sufAsleep, sufWaking, sufAwakePin, sufAutoRestore} {
 		if p, err := restorePath(strings.ToUpper(id), suf); err == nil {
 			_ = os.Remove(p)
 			_ = os.Remove(p + ".tmp")
