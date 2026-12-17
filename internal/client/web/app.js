@@ -8968,7 +8968,23 @@
       // parts addressed to it (snapshot_part), when it can unpack them.
       // snap_ack: the screen first, the history paced behind live output.
       const snap = snapPartsOK() ? { viewer: viewerId, snap: 'gz+parts', snap_ack: true } : {};
+      // The lowest seq this socket asked to be replayed from: what comes back
+      // above it is our own replay (frameSeqRestart).
+      if (ws.__resumedFrom == null || lastSeq < ws.__resumedFrom) ws.__resumedFrom = lastSeq;
       ws.send(JSON.stringify({ type: 'resume', from_seq: lastSeq, ...snap }));
+    }
+    // frameSeqRestart: whether a frame's seq says the agent started counting
+    // again (a hot restart): seq 1, or far behind the page's last. Never a
+    // frame this socket's own resume asked for (above resumedFrom): a second
+    // resume on one socket (an owner answer that came on a retried attempt,
+    // on a slow link) has the agent replay the same frames again, the first
+    // replay having moved the page's last past them. Read as a restart, the
+    // page drew them all a second time (hunt-1216: a command line drawn
+    // twice after a reconnect, the shell and the program given it once).
+    function frameSeqRestart(seq, last, resumedFrom) {
+      if (seq === 1) return true;
+      if (!(seq + 32 < last)) return false;
+      return !(resumedFrom != null && seq > resumedFrom);
     }
 
     // ---- A joining snapshot in parts (snapshot_part) ----
@@ -10349,7 +10365,7 @@
             // may be far ahead of the relay, and "far behind" is how a
             // restart is told).
             if (termSeq && msg.seq <= termSeq && msg.seq !== 1 && Date.now() >= awaitingSnapshotUntil) break;
-            if (msg.seq === 1 || msg.seq + 32 < lastSeq) {
+            if (frameSeqRestart(msg.seq, lastSeq, ws && ws.__resumedFrom)) {
               lastSeq = 0; wsDataStarted = 0; termSeq = 0;
             } else if (msg.seq <= lastSeq) {
               // A snapshot is tagged with the seq of the newest entry it
