@@ -4,7 +4,7 @@
 // A replay the page's own resume asked for is never read as the agent
 // starting to count again.
 //
-// The case this was found by (hunt-1216, offline, 412, a slow link: 1.5 s
+// The case this was found by (offline, at phone width, a slow link: 1.5 s
 // each way, 2 % loss, 7 s freezes): after a reconnect the page asked the
 // agent to resume from seq 473 twice on one socket (the owner answer came on
 // a retried attempt). The first replay moved the page's last seq to 508; the

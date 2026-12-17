@@ -5,7 +5,7 @@
 // lost socket's that could not be sent again: "may not have been delivered",
 // Send and Discard) are never overtaken by keys typed after them.
 //
-// The case this was found by (hunt-1216, a network that dropped five times
+// The case this was found by (offline, a network that dropped five times
 // in 20 s, both sides): the page held 119 keys while it reconnected, past
 // INPUT_HOLD_MS, so once live they were kept for the person rather than sent.
 // The keys typed next went through at once, ahead of them: the program got
@@ -118,7 +118,7 @@ test('keys held while not connected go behind older ones that wait, once live', 
   assert.equal(p.ctx.typedLedgerTake(), 'oldnewmore', 'all of them, in the order typed');
 });
 
-// The chip's line (the UX Designer's words), counted in characters.
+// The chip's line (its signed words), counted in characters.
 test('the chip: old keys only', async () => {
   const p = page();
   await flapped(p, false);
