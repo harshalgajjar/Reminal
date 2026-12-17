@@ -11034,7 +11034,7 @@
       const withReturn = lost && undeliveredHasReturn() ? ', including a Return,' : '';
       const text = !k ? (lost ? heldChars(lost) + withReturn + ' may not have been delivered' : heldOverflow ? 'A paste too large to hold was not sent' : ns.n ? heldChars(ns.n) + ' typed, not shown yet' : '') : late
         ? heldChars(k) + ' typed while it was not connected: kept, to send or discard once it connects'
-        : heldChars(k) + (wakeSlow() ? ' typed, held: it is taking long to wake' : wakeGate ? ' typed, waiting for it to wake' : inputLive() ? ' typed, not sent yet' : ' typed, waiting for it to connect') + (heldOverflow ? ' (some too many to hold will not be sent)' : '');
+        : heldChars(k) + (wakeSlow() ? ' typed, held: it is taking long to wake' : wakeGate ? ' typed, waiting for it to wake' : inputLive() ? ' typed, not sent yet' : ' typed, waiting for it to connect') + (heldOverflow ? ' (some too many to hold will not be sent)' : '') + (!wakeGate && undeliveredChars() ? ', behind ' + heldChars(undeliveredChars()) + ' that may not have been delivered' : '');
       document.getElementById('held-chip-text').textContent = text;
       // Waiting on a woken agent that may never be back (its resume refused,
       // it is gone, it went back to the shell): sending what is held into
@@ -11052,6 +11052,17 @@
     // for the agent: what is typed next goes to what is there.
     function discardHeld() {
       const k = heldCount(), waking = !!wakeGate;
+      // Keys held behind older ones that wait for the person: Discard lets
+      // the whole queue go, the older ones with them (never the newer kept
+      // to be typed without the older ones before them).
+      if (k && !waking && undeliveredChars()) {
+        const n = k + undeliveredChars();
+        typedLedgerTake();
+        dropHeldInput();
+        viewerNote(heldChars(n) + ' that had not reached the session ' + (n === 1 ? 'was' : 'were') + ' let go.');
+        term.focus();
+        return;
+      }
       if (!k && undeliveredChars()) {
         const n = undeliveredChars();
         typedLedgerTake();
@@ -11085,6 +11096,14 @@
         keepHeldFor(sessionId, 'What you typed while not connected waited too long and was not sent: send it or discard it.');
         return;
       }
+      // Older keys still wait for the person: what was held goes behind them.
+      if (undeliveredWaitsHere()) {
+        const items = heldInput, over = heldOverflow;
+        dropHeldInput();
+        if (over) viewerNote('Some of what you typed while not connected was too much to hold and was not sent.');
+        for (const it of items) queueBehindUndelivered(it.data);
+        return;
+      }
       const items = heldInput, over = heldOverflow;
       dropHeldInput();
       if (over) viewerNote('Some of what you typed while not connected was too much to hold and was not sent.');
@@ -11104,8 +11123,30 @@
       const ms = Math.min(2000, 50 * 2 ** reholdTries++);
       reholdTimer = setTimeout(() => { reholdTimer = 0; flushHeldInput(); }, ms);
     }
+    // Keys typed while older ones wait for the person (undelivered: held too
+    // long, or a lost socket's that could not be sent again, with Send and
+    // Discard) queue BEHIND them, never ahead: sent ahead, the program got
+    // the newer keys with a hole where the older ones were, and Send then
+    // typed the older ones after them, out of order (hunt-1216: a network
+    // that dropped five times in 20 s held 119 keys past INPUT_HOLD_MS; the
+    // keys typed after it went through, ahead of them). Queued behind, Send
+    // types all of them in the order typed; Discard lets all of them go; the
+    // chip counts all of them.
+    function undeliveredWaitsHere() { return !!sessionId && undeliveredHere().length > 0; }
+    function queueBehindUndelivered(data) {
+      let g = liveOrphans[liveOrphans.length - 1];
+      if (!g || !g.behind || g.sid !== sessionId || g.state !== 'undelivered') {
+        g = { st: null, sid: sessionId, pieces: [], unconf: [], at: Date.now(), state: 'undelivered', behind: true };
+        liveOrphans.push(g);
+      }
+      g.unconf.push({ n: 0, at: Date.now(), plain: u8ToBase64(new TextEncoder().encode(data)) });
+      typedLedgerChanged();
+    }
     function deliverInput(data, n) {
       const result = sendChain.then(async () => {
+        // Behind keys that wait for the person (undelivered): queued behind
+        // them, so none overtakes them.
+        if (undeliveredWaitsHere()) { queueBehindUndelivered(data); return; }
         // Behind a key held again (its frame did not go out): held too, so
         // none overtakes it.
         if (!inputLive() || heldInput.length) { holdInput(data, n); return; }

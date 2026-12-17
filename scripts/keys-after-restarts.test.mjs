@@ -59,6 +59,7 @@ const onlineSrc = (() => {
 })();
 
 const FUNCS = ['u8ToBase64', 'base64ToU8', 'send', 'deliverInput', 'holdInput', 'dropHeldInput', 'keepHeldFor', 'flushHeldInput', 'reholdRetry',
+  'undeliveredWaitsHere', 'queueBehindUndelivered',
   'termNumber', 'termRemember', 'termRekey', 'termResend', 'liveLost', 'liveSameProcess', 'liveOrphansFlush', 'undeliveredHere', 'typedLedger',
   'typedLedgerTake', 'typedLedgerChanged', 'undeliveredChars', 'termCapsSeen', 'termCapsForget', 'termRetag', 'termEpochOK', 'termSameProcess',
   'termAskAcks', 'termKeepPeer', 'termCountsFor', 'onTermAck', 'termSendWanted', 'termOnHandshake', 'termLinkWatch', 'termLinkSend', 'termLinkOk',
@@ -300,7 +301,7 @@ test('keys typed and lost, the same process proven back (its offer in the wait):
   }
 });
 
-test('keys typed during the wait for the tag are held, then typed once after the lost ones are offered', async () => {
+test('keys typed during the wait for the tag are held, then queued behind the lost ones offered (never ahead of them)', async () => {
   const p = await joined();
   await p.restart({ proven: true });
   p.net.lose = true;
@@ -316,6 +317,11 @@ test('keys typed during the wait for the tag are held, then typed once after the
   p.offer();
   await p.settle();
   p.ackNow(p.ctx.sealState.stream);
-  assert.equal(p.m.program, 'wq2', 'the held keys went once');
-  assert.equal(p.undelivered(), 'zk1', 'the lost ones are offered');
+  // The lost ones wait for the person (Send or Discard): the keys typed
+  // after them queue behind them, never typed ahead (hunt-1216, held keys
+  // in order). Send types them all, in the order typed, once.
+  assert.equal(p.m.program, '', 'nothing typed ahead of the lost keys');
+  assert.equal(p.undelivered(), 'zk1wq2', 'the lost ones are offered, the later keys behind them');
+  const t = p.ctx.typedLedgerTake();
+  assert.equal(t, 'zk1wq2', 'Send takes them all, in the order typed');
 });

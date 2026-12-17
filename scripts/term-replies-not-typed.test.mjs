@@ -78,7 +78,7 @@ function page(sid = 'AAAA1111') {
   let glue = 'function inputLive() { return live; }\nfunction wakeHolds() { return false; }\n';
   for (const n of ['u8ToBase64', 'base64ToU8', 'sendInput', 'holdInput', 'dropHeldInput', 'keepHeldFor', 'flushHeldInput',
     'deliverInput', 'send', 'termNumber', 'termRemember', 'liveLost', 'undeliveredHere', 'typedLedger',
-    'typedLedgerTake', 'typedLedgerChanged', 'undeliveredChars', 'undeliveredHasReturn']) glue += need(n) + '\n';
+    'typedLedgerTake', 'typedLedgerChanged', 'undeliveredChars', 'undeliveredHasReturn', 'undeliveredWaitsHere', 'queueBehindUndelivered']) glue += need(n) + '\n';
   // Helpers some builds of the page have and others do not (heldIsText: the
   // wake path's): lifted when there.
   for (const n of ['heldIsText']) glue += fnSrc(app, n) + '\n';
