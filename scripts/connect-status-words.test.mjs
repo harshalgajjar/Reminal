@@ -22,7 +22,7 @@ const APP_WORDS = [
   'No answer from this machine. If its reminal is older than 3.15.6, update it.',
   'This machine is too busy to confirm this device right now. Retry, or enter the PIN.',
   'Couldn’t connect as an owner. Enter the PIN, or add this device as an owner.',
-  'Still waiting for this machine to confirm this device. Enter the PIN to connect now.',
+  'Waiting for this machine to confirm this device. To connect now, enter its PIN.',
   'This machine is busy. Retrying…',
   'This machine is busy. Try again in a few minutes.',
   'This machine is busy. Trying again in ',

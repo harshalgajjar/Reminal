@@ -4843,15 +4843,27 @@
     // stays silent (a refusal says nothing), and waiting out that silence
     // took nine seconds on every open.
     const OWNER_RACE_MS = 300;
+    // On a slow link the machine's answer can come after the wait above, and
+    // after the retry it led to: each attempt on this socket stays valid
+    // (the last OWNER_ATTEMPTS_KEPT of them), so a late answer still keys the
+    // connection. With no PIN to fall back on, silence on a live socket is
+    // asked again every OWNER_SILENT_BACKOFF_MS once the waits above are
+    // spent, and said as waiting: never given up on with the socket still up.
+    const OWNER_ATTEMPTS_KEPT = 4;
+    const OWNER_SILENT_BACKOFF_MS = 30000;
+    // The wait itself is never shorter than two round trips and a second on
+    // the link this page has measured (observedRTT, as the PIN race uses).
+    function ownerWaitMs() { return Math.max(OWNER_TIMEOUT_MS, 2 * (observedRTT || 0) + 1000); }
     let ownerTimer = 0;
     let ownerSilentTries = 0;
     let ownerBusyTries = 0;
     const ownerAttempts = new Map();
 
     // retryOwnerInit re-runs the handshake once the current attempt is over.
+    // The earlier attempts stay: an answer to any of them, however late, keys
+    // the connection (OWNER_ATTEMPTS_KEPT; a new socket starts afresh).
     function retryOwnerInit(waitMs) {
       if (ownerTimer) { clearTimeout(ownerTimer); ownerTimer = 0; }
-      ownerAttempts.clear();
       setTimeout(() => { if (!cryptoKey) sendOwnerInit().catch(() => {}); }, waitMs);
     }
 
@@ -5128,6 +5140,7 @@
         const exID = Array.from(exIDBytes).map(b => b.toString(16).padStart(2, '0')).join('');
         const sigs = await ownerInitSigs(dk, sessionId, viewerEph);
         ownerAttempts.set(exID, { eph, exIDBytes, viewerEph, devicePubRaw: dk.pubRaw });
+        while (ownerAttempts.size > OWNER_ATTEMPTS_KEPT) ownerAttempts.delete(ownerAttempts.keys().next().value);
         dbg('▶ own_init sent ex=' + exID.slice(0, 6));
         if (sock !== ws || sock.readyState !== WebSocket.OPEN) return true; // superseded: the new socket handshakes itself
         sock.send(JSON.stringify({
@@ -5141,30 +5154,41 @@
         sendEarlyResume(sock, exID);
         if (pinValue) setTimeout(() => racePinHandshake(sock), Math.max(OWNER_RACE_MS, 2 * (observedRTT || 0) + 100));
         if (ownerTimer) clearTimeout(ownerTimer);
-        ownerTimer = setTimeout(() => {
-          ownerTimer = 0;
-          if (cryptoKey) return;
-          // No agent to answer: silence says nothing. Its coming back
-          // (agent_online) starts the handshake again, counted afresh.
-          if (!agentLive) { ownerAttempts.clear(); return; }
-          // The PIN handshake is already under way (racePinHandshake), with a
-          // watchdog of its own; an owner answer still coming may win yet.
-          if (pinValue && (kexAttempts.size || kexInFlight)) return;
-          if (pinValue ? ownerSilentTries < OWNER_SILENT_RETRIES : ownerSilentTries < OWNER_SILENT_WAITS.length) {
-            const wait = pinValue ? OWNER_RETRY_MS : OWNER_SILENT_WAITS[ownerSilentTries];
-            ownerSilentTries++;
-            dbg('owner handshake timed out — retry ' + ownerSilentTries + ' in ' + wait + 'ms');
-            // Asked again, as a machine just woken may need, but said now:
-            // silence is as likely a machine that does not own this browser,
-            // and the PIN gets in either way.
-            if (!pinValue) setStatus('Still waiting for this machine to confirm this device. Enter the PIN to connect now.', 'warn connecting');
-            retryOwnerInit(wait);
-            return;
-          }
-          ownerGaveUp('timeout');
-        }, OWNER_TIMEOUT_MS);
+        ownerTimer = setTimeout(() => ownerWaitEnd(sock), ownerWaitMs());
         return true;
       } finally { kexInFlight = false; }
+    }
+    // The wait for an owner answer on sock is over with none come.
+    function ownerWaitEnd(sock) {
+      ownerTimer = 0;
+      if (cryptoKey) return;
+      // Another socket now: its own handshake is its own.
+      if (sock !== ws || !ws || ws.readyState !== WebSocket.OPEN) return;
+      // The relay has not said yet that the agent is there (on a slow link
+      // its connected can come after this wait): the attempts stay, and the
+      // wait goes on. agent_online starts the handshake again, counted afresh.
+      if (!agentLive) { ownerTimer = setTimeout(() => ownerWaitEnd(sock), ownerWaitMs()); return; }
+      // The PIN handshake is already under way (racePinHandshake), with a
+      // watchdog of its own; an owner answer still coming may win yet.
+      if (pinValue && (kexAttempts.size || kexInFlight)) return;
+      if (pinValue ? ownerSilentTries < OWNER_SILENT_RETRIES : ownerSilentTries < OWNER_SILENT_WAITS.length) {
+        const wait = pinValue ? OWNER_RETRY_MS : OWNER_SILENT_WAITS[ownerSilentTries];
+        ownerSilentTries++;
+        dbg('owner handshake timed out — retry ' + ownerSilentTries + ' in ' + wait + 'ms');
+        // Asked again, as a machine just woken may need, but said now:
+        // silence is as likely a machine that does not own this browser,
+        // and the PIN gets in either way.
+        if (!pinValue) setStatus('Waiting for this machine to confirm this device. To connect now, enter its PIN.', 'warn connecting');
+        retryOwnerInit(wait);
+        return;
+      }
+      if (pinValue) { ownerGaveUp('timeout'); return; }
+      // No PIN to fall back on, and the socket is up: asked again, less
+      // often, and said. Given up on, the page stayed connected with no key
+      // and never asked again, while late answers kept coming.
+      dbg('owner handshake still unanswered — again in ' + OWNER_SILENT_BACKOFF_MS + 'ms');
+      setStatus('Waiting for this machine to confirm this device. To connect now, enter its PIN.', 'warn connecting');
+      retryOwnerInit(OWNER_SILENT_BACKOFF_MS);
     }
 
     // One owner answer per connection is checked at a time: a retried
@@ -10089,7 +10113,12 @@
               // with silence and a blank screen. "agent_online" is a
               // transition: the agent was away, the relay dropped what we
               // sent, and only a new one can complete the handshake.
-              if (msg.type === 'agent_online' || handshakeSock !== ws) {
+              // Or when nothing is outstanding on this socket (its attempts
+              // dropped, or given up on, before the relay's connected came):
+              // a handshake that left with auth is only waited for while one
+              // is still there to answer.
+              const noneOut = !cryptoKey && !kexInFlight && ownerAttempts.size === 0 && kexAttempts.size === 0;
+              if (msg.type === 'agent_online' || handshakeSock !== ws || noneOut) {
                 try { await startHandshake(); } catch (_) {}
               }
             } else if (!cryptoKey && kexAttempts.size === 0) {
