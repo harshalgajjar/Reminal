@@ -574,7 +574,10 @@
     // agent and waiting for its ready handshake. A viewer-side spawn wait MUST
     // exceed this plus that path's own overhead, or a slow-but-successful spawn is
     // misreported as a failure and the session is orphaned.
-    const SPAWN_HANDSHAKE_MS = 15000;
+    // The host now waits past 15 s for a child alive and still connecting to
+    // the relay, up to spawnHandshakeBound (two minutes, spawnwait.go): this is
+    // that bound, so a slow-but-successful start is never cut off here.
+    const SPAWN_HANDSHAKE_MS = 120000;
     // Host panel: request rides the already-open session channel — small reply margin.
     const HOST_SPAWN_TIMEOUT_MS = SPAWN_HANDSHAKE_MS + 2000;
     // Machines panel: request opens a FRESH directory channel and completes the

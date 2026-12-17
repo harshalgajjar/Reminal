@@ -39,7 +39,7 @@ const hsTokenEnv = "REMINAL_HS_TOKEN"
 // Detach: DETACHED_PROCESS (no console → survives this console closing, no
 // window flash) + CREATE_NEW_PROCESS_GROUP (a Ctrl-C to the parent's group
 // can't reach it) — together the moral equivalent of Setsid.
-func prepareHandshake(cmd *exec.Cmd) (recv func(timeout time.Duration) (string, error), afterStart func(), err error) {
+func prepareHandshake(cmd *exec.Cmd) (recv func(timeout time.Duration, opts ...recvOpt) (string, error), afterStart func(), err error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, nil, fmt.Errorf("create handshake listener: %w", err)
@@ -70,7 +70,11 @@ func prepareHandshake(cmd *exec.Cmd) (recv func(timeout time.Duration) (string, 
 		CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP | detachedProcess,
 	}
 
-	recv = func(timeout time.Duration) (string, error) {
+	// opts are the Unix side's (a child that says it is still connecting is
+	// waited for longer): a child here dials back once with its one line and
+	// says nothing before it, so the wait is timeout, as before.
+	recv = func(timeout time.Duration, opts ...recvOpt) (string, error) {
+		_ = opts
 		defer ln.Close()
 		deadline := time.Now().Add(timeout)
 		// Keep accepting until the deadline: a wrong-token connection (port

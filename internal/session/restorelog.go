@@ -55,6 +55,27 @@ func LogEnded(id, format string, args ...any) {
 	LogRestore(id, "ended: "+format, args...)
 }
 
+// LastEndedLine is the last "ended: ..." line session id left in the events
+// log, its words only (no time, no id); "" when it left none.
+func LastEndedLine(id string) string {
+	dir, err := restoreDir()
+	if err != nil {
+		return ""
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "events.log"))
+	if err != nil {
+		return ""
+	}
+	want := " " + strings.ToUpper(id) + " ended: "
+	last := ""
+	for _, l := range strings.Split(string(b), "\n") {
+		if i := strings.Index(l, want); i >= 0 {
+			last = l[i+len(want):]
+		}
+	}
+	return strings.TrimSpace(last)
+}
+
 // LogSent keeps that this process sent sig to pid, the process serving
 // session id, and why. With it, a session ended by reminal itself can be
 // told from one ended from outside, which leaves no such line.
