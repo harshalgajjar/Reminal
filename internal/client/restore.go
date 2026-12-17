@@ -1201,7 +1201,11 @@ func RestoreSessionWith(r session.Restore, note string) (*SpawnedSession, error)
 	}
 	afterStart()
 	reapDetached(cmd)
-	line, err := recv(spawnHandshakeTimeout)
+	// Alive and still connecting to the relay: waited for (spawnwait.go), and
+	// said, as a restore says each session it brings back.
+	line, err := recv(spawnHandshakeTimeout, withSlowNote(func(id string) {
+		fmt.Printf("reminal: restoring %s: %s\n", r.ID, SpawnSlowWords)
+	}))
 	if err != nil {
 		return nil, err
 	}

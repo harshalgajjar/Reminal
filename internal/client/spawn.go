@@ -24,7 +24,15 @@ import (
 // relay typically takes <1s on broadband; we give it generous headroom
 // for slow / hostile networks but bail before the user wonders what's
 // stuck.
-const spawnHandshakeTimeout = 15 * time.Second
+//
+// A child that says it is alive and still connecting is waited for past it,
+// up to spawnHandshakeBound (spawnwait.go). A var only for tests.
+var spawnHandshakeTimeout = 15 * time.Second
+
+// SpawnSlowNote, when set, is told once that a new session is still
+// connecting past spawnHandshakeTimeout (its id): `reminal new` prints
+// SpawnSlowWords. nil says nothing.
+var SpawnSlowNote func(id string)
 
 // SpawnedSession is the JSON the headless agent writes back to its
 // parent over the inherited handshake pipe. Mirrors session.Active for
@@ -130,7 +138,11 @@ func Spawn(name, cwd string) (*SpawnedSession, error) {
 	// as a parse error rather than a hang. On failure the child may
 	// already be running fine with a broken handshake channel — don't
 	// pretend we know its state; the user can `reminal list` / `kill`.
-	line, err := recv(spawnHandshakeTimeout)
+	line, err := recv(spawnHandshakeTimeout, withSlowNote(func(id string) {
+		if SpawnSlowNote != nil {
+			SpawnSlowNote(id)
+		}
+	}))
 	if err != nil {
 		return nil, err
 	}

@@ -2070,6 +2070,9 @@ func runNew(name, cwd string) error {
 	if os.Getenv("REMINAL_NEW_NESTED") == "1" {
 		return errors.New("refusing to spawn from inside another reminal new — protection against runaway recursion")
 	}
+	// A new session alive and still connecting to the relay past the first
+	// 15 s is waited for (spawnwait.go): said once, so the wait is not silent.
+	client.SpawnSlowNote = func(string) { fmt.Fprintln(os.Stderr, "  "+client.SpawnSlowWords) }
 	sp, err := client.Spawn(name, cwd)
 	if err != nil {
 		return err

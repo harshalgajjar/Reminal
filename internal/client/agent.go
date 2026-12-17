@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"maps"
@@ -512,6 +513,13 @@ type Agent struct {
 	// for a session the relay didn't yet know about, so an immediate viewer
 	// connect raced the child's registration and hit "session not found".
 	handshakeOnce sync.Once
+	// hsMu guards the handshake channel while the child says it is still
+	// connecting (sayConnecting) and as its final line goes (writeHandshake):
+	// hsDone once that line is written; hsFile the fd's file, kept open
+	// between the lines (a second os.NewFile on it, closed, would close it).
+	hsMu   sync.Mutex
+	hsDone bool
+	hsFile io.WriteCloser
 	// replayDone is closed once a restored session's scrollback is replayed
 	// into its screen (Run): what a viewer is answered from. nil before Run.
 	replayDone chan struct{}
@@ -1278,7 +1286,12 @@ func (a *Agent) run() error {
 		}
 	}()
 
+	// A spawned child: alive and still connecting, said to its parent until
+	// its final line goes (spawnwait.go).
+	connecting := make(chan struct{})
+	go a.sayConnectingUntilReady(connecting)
 	err := a.serveRelay(shellExit)
+	close(connecting)
 	if !a.restarting.Load() {
 		a.sayEnded("%s", a.endReason(err))
 	}
@@ -1610,12 +1623,65 @@ func (a *Agent) writeHandshake() {
 	if err != nil {
 		return
 	}
-	f, err := handshakeWriter(a.handshakeFD, a.handshakeAddr)
-	if err != nil {
-		return
+	a.hsMu.Lock()
+	defer a.hsMu.Unlock()
+	a.hsDone = true
+	f := a.hsFile
+	if f == nil {
+		if f, err = handshakeWriter(a.handshakeFD, a.handshakeAddr); err != nil {
+			return
+		}
 	}
 	_, _ = f.Write(append(data, '\n'))
 	_ = f.Close()
+}
+
+// sayConnecting tells the parent, before the final line, that this child is
+// alive and still connecting to the relay (spawnwait.go): the parent then
+// waits past spawnHandshakeTimeout. The fd channel only: the Windows one
+// takes one line, and says nothing before it.
+func (a *Agent) sayConnecting() {
+	if a.handshakeFD <= 0 || !hsProgressOn {
+		return
+	}
+	a.hsMu.Lock()
+	defer a.hsMu.Unlock()
+	if a.hsDone {
+		return
+	}
+	if a.hsFile == nil {
+		f, err := handshakeWriter(a.handshakeFD, "")
+		if err != nil {
+			return
+		}
+		a.hsFile = f
+	}
+	line, _ := json.Marshal(hsProgress{Progress: "connecting", ID: a.sessionID})
+	_, _ = a.hsFile.Write(append(line, '\n'))
+}
+
+// sayConnectingUntilReady says it at once, then every spawnProgressEvery,
+// until the final line has gone (or stop).
+func (a *Agent) sayConnectingUntilReady(stop <-chan struct{}) {
+	if a.handshakeFD <= 0 || !hsProgressOn {
+		return
+	}
+	t := time.NewTicker(spawnProgressEvery)
+	defer t.Stop()
+	for {
+		a.sayConnecting()
+		a.hsMu.Lock()
+		done := a.hsDone
+		a.hsMu.Unlock()
+		if done {
+			return
+		}
+		select {
+		case <-stop:
+			return
+		case <-t.C:
+		}
+	}
 }
 
 // activeRecord builds the session.Active value the agent writes to
