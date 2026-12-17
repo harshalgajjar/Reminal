@@ -59,6 +59,11 @@ jobs:
       - name: Test lost keys across restarts
         run: node --test scripts/keys-after-restarts.test.mjs
 
+      # Keys the machine typed are never offered again after a slow link's
+      # reconnect (functions lifted from app.js): plain Node.
+      - name: Test keys typed once across a slow reconnect
+        run: node --test scripts/slow-link-keys-once.test.mjs
+
       # A tapped notification opens the session it names: the service worker
       # (sw.js) and the page's handlers (lifted from app.js), plain Node.
       - name: Test that a tapped notification opens its session
