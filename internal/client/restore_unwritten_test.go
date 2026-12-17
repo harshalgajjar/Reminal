@@ -54,8 +54,8 @@ func TestAConversationNeverWrittenIsStartedAfreshNotResumed(t *testing.T) {
 	if !reflect.DeepEqual(argv, []string{"claude"}) {
 		t.Errorf("restore types %q: a conversation that was never written can't be resumed (Claude Code exits, a bare shell is left); want a fresh claude", argv)
 	}
-	if note == "" {
-		t.Error("started afresh without a word: the person must be told why it was not resumed")
+	if want := "Started afresh: claude's conversation was never saved (nothing had been sent yet). If it is saved somewhere else, run: claude --resume " + r.Conv; note != want {
+		t.Errorf("note %q, want %q: the person must be told why it was not resumed, in the signed words", note, want)
 	}
 	// Control: the same record, its conversation on disk (a turn ran): resumed
 	// by its id, as before.

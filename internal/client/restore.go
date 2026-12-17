@@ -719,8 +719,8 @@ func resumePlanBody(r session.Restore, peers []session.Restore, shell string) (a
 			flags, _, _ := resumeFlagsFor(r, shellUnsafe(shell))
 			back := shellCommand(rs.byID(r.Fg, flags, r.Conv), shell)
 			if notOnDisk {
-				// Placeholder words, for the UX Designer.
-				note = r.Fg + "'s conversation was not found (it had not been sent anything yet): started afresh; if it is kept somewhere else: " + back
+				// The note shown when the conversation was never saved.
+				note = "Started afresh: " + r.Fg + "'s conversation was never saved (nothing had been sent yet). If it is saved somewhere else, run: " + back
 			} else {
 				note = r.Fg + " had not been sent anything: started afresh; its last conversation, if it has one: " + back
 			}
