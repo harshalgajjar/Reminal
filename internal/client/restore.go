@@ -192,6 +192,12 @@ func (a *Agent) turnSeenIn(r session.Restore) bool {
 	if r.Conv != "" && session.ConvWritten(a.sessionID, r.Conv) {
 		return true
 	}
+	// Not on disk where its agent keeps them: no turn ran in it, whatever
+	// the screen showed (an agent's start can read as working) or an earlier
+	// record said (that same reading, carried from save to save).
+	if convNotWritten(r.Fg, r.Conv) {
+		return false
+	}
 	if prev, err := session.PeekRestore(a.sessionID); err == nil && prev.Fg == r.Fg && prev.Conv == r.Conv && !prev.NoTurn {
 		return true
 	}
@@ -695,6 +701,14 @@ func resumePlanBody(r session.Restore, peers []session.Restore, shell string) (a
 	if _, ok := resumeFlags(r); !ok {
 		return nil, r.Fg + " was running a one-off command here, not a conversation — nothing to resume"
 	}
+	// A record that says a turn ran, its conversation not on disk where its
+	// agent keeps them (a record that took the agent's start for a turn, from
+	// any version): resumed, the agent says "No conversation found" and exits,
+	// and the session is a bare shell with no word why. Started afresh, said.
+	notOnDisk := !r.NoTurn && convNotWritten(r.Fg, r.Conv)
+	if notOnDisk {
+		r.NoTurn = true
+	}
 	if r.NoTurn {
 		// Never sent anything: started afresh (resumeArgvFor) — no
 		// conversation to pick, nor anyone else's to take. Said how to go
@@ -703,7 +717,13 @@ func resumePlanBody(r session.Restore, peers []session.Restore, shell string) (a
 		note := ""
 		if session.ValidConv(r.Conv) && rs.byID != nil && argv != nil {
 			flags, _, _ := resumeFlagsFor(r, shellUnsafe(shell))
-			note = r.Fg + " had not been sent anything: started afresh; its last conversation, if it has one: " + shellCommand(rs.byID(r.Fg, flags, r.Conv), shell)
+			back := shellCommand(rs.byID(r.Fg, flags, r.Conv), shell)
+			if notOnDisk {
+				// The note shown when the conversation was never saved.
+				note = "Started afresh: " + r.Fg + "'s conversation was never saved (nothing had been sent yet). If it is saved somewhere else, run: " + back
+			} else {
+				note = r.Fg + " had not been sent anything: started afresh; its last conversation, if it has one: " + back
+			}
 		}
 		return argv, note
 	}
@@ -973,6 +993,9 @@ func LoadRestoreState(id string) (*ResumeState, func() (run, note string), error
 		}
 		if why := resumeTooBig(*r); why != "" {
 			return "", why
+		}
+		if note != "" {
+			session.LogRestore(r.ID, "restored (pid %d): record names %q (conv %q); typed %q; said: %q", os.Getpid(), r.Fg, r.Conv, argv, note)
 		}
 		return shellCommand(lowPriority(argv, sh), sh), note
 	})

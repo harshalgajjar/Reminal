@@ -96,6 +96,21 @@ func convThere(agent, conv, cwd string) (there, known bool) {
 	return false, false
 }
 
+// convNotWritten says agent's conversation conv is known not to be on disk:
+// the agent keeps its conversations as files, the folder it keeps them in is
+// there to look in, and conv is not in it. An agent writes a conversation on
+// its first message, so one never sent anything has an id and no file; its
+// resume by that id fails (Claude Code: "No conversation found", and exits).
+// Files only: an agent asked (a database) is not run for this. Not known
+// (no folder to look in, another config dir) is false: resumed as before.
+func convNotWritten(agent, conv string) bool {
+	if resumers[agent].store.file == nil || !session.ValidConv(conv) {
+		return false
+	}
+	there, known := convThere(agent, conv, "")
+	return known && !there
+}
+
 // globRoot is the folder a glob pattern looks under: its part before the
 // first wildcard.
 func globRoot(pattern string) string {
