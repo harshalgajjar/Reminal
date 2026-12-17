@@ -14941,6 +14941,19 @@
       try { o = JSON.parse(new TextDecoder().decode(await decrypt(cryptoKey, msg.data))); } catch (_) { return; }
       const st = sealState;
       termProcTag(o && o.e, o && o.f);
+      // A late ok for the link termContinue gave up on: the machine did link
+      // this stream to the old count, so what it acks on this stream covers
+      // the old count's pieces too (termCountsFor). Asked again at once (the
+      // machine answers with how far the count is typed): keys it typed leave
+      // the chip by that ack, and Send never types them a second time.
+      if (o && st && !st.linkPending && st.continuedFrom && o.ok === true && Number(o.stream) === st.stream &&
+          Number(o.from) === st.continuedFrom.stream && termEpochOK(o.e)) {
+        const prev = st.continuedFrom;
+        prev.countStreams = prev.countStreams || new Set([prev.stream]);
+        prev.countStreams.add(st.stream);
+        try { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'term_ack', data: '' })); } catch (_) {}
+        return;
+      }
       if (!o || !st || !st.linkPending || st.linkPending.draining || Number(o.stream) !== st.stream || !termEpochOK(o.e)) return;
       if (o.ok === true && Number(o.from) === st.linkPending.prev.stream) {
         // Under this handshake's key before they go again (termRekey); what is
@@ -15013,6 +15026,7 @@
       if (!st.termEpoch) st.termEpoch = prev.termEpoch;
       termLastSt = st; termLastSid = sessionId;
       prev.termSuperseded = true;
+      st.continuedFrom = prev; // a late ok for this link joins the two (onTermLinkAnswer)
       const inMerged = termMergedPieces(), unacked = prev.termSent.filter((p) => !p.acked && !inMerged.has(p)); // a piece in the merged group is not listed twice
       if (!unacked.length) return;
       let g = liveOrphans.find((x) => x.st === prev);
