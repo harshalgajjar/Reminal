@@ -14634,6 +14634,7 @@
       // stage 2: with acks (st.acks), only an acked piece is let go (onTermAck).
       while (termSent.length && (st.acks ? termSent[0].acked : termSent[0].at < (st.inAt || 0)) &&
              (termSent.length > TERM_RESEND_MAX || Date.now() - termSent[0].at > TERM_RESEND_MS)) termSent.shift();
+      if (st.ackAsked && !st.ackSeen) termAskAcks(st); // its request never answered: asked again (termAskAcks)
       typedLedgerChanged();
     }
     // termRekey puts kept pieces under the session key now, from what was
@@ -14903,9 +14904,19 @@
       const st = g && g.st;
       return !!(st && st.acks && !st.termOld && !st.acksDead && !st.termSuperseded && st.termEpoch && termCaps.epoch && st.termEpoch === termCaps.epoch && termCaps.sid === g.sid && g.sid === sessionId);
     }
+    // The machine acks a stream on the relay only once that stream asked
+    // (wantTermAcks), and answers the request at once. A request lost on its
+    // way (a relay that lost the link with it: the fallback) left the stream
+    // never acked, while the page waits for its acks (termContinue takes the
+    // old count's): what was sent on it stayed "typed, not shown yet" for good.
+    // So a stream asked and never answered asks again when a piece goes on it
+    // (termRemember), no sooner than TERM_LINK_WAIT_MS after the last ask; one
+    // answered is never asked again.
     function termAskAcks(st) {
-      if (!st || !st.stream || st.ackAsked || st !== sealState || !termAcking() || !ws || ws.readyState !== WebSocket.OPEN) return;
+      if (!st || !st.stream || st !== sealState || !termAcking() || !ws || ws.readyState !== WebSocket.OPEN) return;
+      if (st.ackAsked && (st.ackSeen || Date.now() - (st.ackAskedAt || 0) < TERM_LINK_WAIT_MS)) return;
       st.ackAsked = true;
+      st.ackAskedAt = Date.now();
       try { ws.send(JSON.stringify({ type: 'term_ack', data: '' })); } catch (_) {}
     }
     function termKeepPeer() { return termCapable() && !!(rtcTerm && rtcTerm.readyState === 'open'); }
