@@ -74,7 +74,7 @@ function page(late) {
     loadDeviceKeyPair: async () => ({ pubRaw: new Uint8Array(32) }),
     newEphemeralX25519: async () => ({ pub: new Uint8Array(32) }),
     ownerInitSigs: async () => ({ device_sig: 's', frames_sig: 'f' }),
-    u8ToBase64: () => 'AA==', dbg() {}, sendEarlyResume() {}, racePinHandshake() {}, setStatus() {}, ownerPinAsk() {}, mayShowPro: () => false,
+    u8ToBase64: () => 'AA==', dbg() {}, sendEarlyResume() {}, racePinHandshake() {}, setStatus(s) { ctx.status = s; }, ownerPinAsk() {}, mayShowPro: () => false,
     sendKexInit: async () => { sent.push('pake_init'); },
     hideSleepWakeScreen() {}, hideOverlay() {}, setBtnDisconnect() {}, renderRecents() {}, keyAskReset() {}, termProcWaitStart: () => false,
     liveLost() {}, termProcGone() {}, termCapsForget() {}, termKeepPeer: () => false, retryWebRTC() {}, orgAwayLook() {},
@@ -94,6 +94,9 @@ function page(late) {
   ctx.ownerGaveUp = (why) => { ctx.gaveUp = why; ctx.ownerAttempts.clear(); };
   let glue = '';
   for (const n of ['startHandshake', 'sendOwnerInit', 'retryOwnerInit', 'completeOwner']) glue += need(n) + '\n';
+  // Helpers and constants some builds of the page have and others do not: lifted when there.
+  for (const n of ['ownerWaitEnd', 'ownerWaitMs']) glue += fnSrc(app, n) + '\n';
+  for (const n of ['OWNER_ATTEMPTS_KEPT', 'OWNER_SILENT_BACKOFF_MS']) { const m = app.match(new RegExp('\\b' + n + ' = (\\d+)')); if (m) ctx[n] = Number(m[1]); }
   // The stand-in: the first check as completeOwnerChecked has it, then a key.
   glue += 'async function completeOwnerChecked(msg) { const att = ownerAttempts.get(msg.ex_id); if (!att) return false; cryptoKey = "K"; return true; }\n';
   glue += 'async function onMessage(msg) { const msgSock = ws; switch (msg.type) {\n' +
@@ -158,11 +161,22 @@ test('slow link: connected itself comes after the owner wait (6 s): the page sti
   assert.equal(p.ctx.cryptoKey, 'K', 'keyed once the answers come (sent: ' + p.sent.join(', ') + ')');
 });
 
-test('control: a machine that never answers is given up on, said, never waited for in silence', async () => {
+test('control: a machine that never answers is never waited for in silence', async () => {
   const p = page(10 ** 9);
   await p.ctx.startHandshake();
   p.deliver({ type: 'connected' });
   await p.advance(120000);
   assert.equal(p.ctx.cryptoKey, null);
-  assert.ok(p.ctx.gaveUp, 'the owner path ended and said so');
+  assert.ok(p.ctx.gaveUp || /Still waiting/.test(p.ctx.status || ''), 'said: given up, or still waiting (' + p.ctx.status + ')');
+});
+
+test('a live socket with no PIN is never given up on: the owner handshake is asked again, less often', async () => {
+  const p = page(10 ** 9);
+  await p.ctx.startHandshake();
+  p.deliver({ type: 'connected' });
+  await p.advance(180000);
+  const n = p.sent.filter((x) => x === 'own_init').length;
+  assert.equal(p.ctx.gaveUp, undefined, 'not given up on while the socket is up');
+  assert.ok(n >= 7 && n <= 12, 'asked again, backing off (' + n + ' asks in 3 minutes)');
+  assert.ok(p.ctx.ownerAttempts.size <= (p.ctx.OWNER_ATTEMPTS_KEPT || 1), 'the attempts kept are bounded (' + p.ctx.ownerAttempts.size + ')');
 });
