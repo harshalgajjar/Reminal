@@ -64,6 +64,11 @@ jobs:
       - name: Test keys typed once across a slow reconnect
         run: node --test scripts/slow-link-keys-once.test.mjs
 
+      # A replay the page's own resume asked for is never read as an agent
+      # restart (functions lifted from app.js): plain Node.
+      - name: Test a resumed replay is not read as a restart
+        run: node --test scripts/replay-not-restart.test.mjs
+
       # A tapped notification opens the session it names: the service worker
       # (sw.js) and the page's handlers (lifted from app.js), plain Node.
       - name: Test that a tapped notification opens its session
