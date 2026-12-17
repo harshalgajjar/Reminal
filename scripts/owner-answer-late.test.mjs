@@ -167,7 +167,7 @@ test('control: a machine that never answers is never waited for in silence', asy
   p.deliver({ type: 'connected' });
   await p.advance(120000);
   assert.equal(p.ctx.cryptoKey, null);
-  assert.ok(p.ctx.gaveUp || /Still waiting/.test(p.ctx.status || ''), 'said: given up, or still waiting (' + p.ctx.status + ')');
+  assert.ok(p.ctx.gaveUp || /^Waiting for this machine to confirm this device\. To connect now, enter its PIN\.$/.test(p.ctx.status || ''), 'said: given up, or still waiting (' + p.ctx.status + ')');
 });
 
 test('a live socket with no PIN is never given up on: the owner handshake is asked again, less often', async () => {

@@ -5178,7 +5178,7 @@
         // Asked again, as a machine just woken may need, but said now:
         // silence is as likely a machine that does not own this browser,
         // and the PIN gets in either way.
-        if (!pinValue) setStatus('Still waiting for this machine to confirm this device. Enter the PIN to connect now.', 'warn connecting');
+        if (!pinValue) setStatus('Waiting for this machine to confirm this device. To connect now, enter its PIN.', 'warn connecting');
         retryOwnerInit(wait);
         return;
       }
@@ -5187,7 +5187,7 @@
       // often, and said. Given up on, the page stayed connected with no key
       // and never asked again, while late answers kept coming.
       dbg('owner handshake still unanswered — again in ' + OWNER_SILENT_BACKOFF_MS + 'ms');
-      setStatus('Still waiting for this machine to confirm this device. Enter the PIN to connect now.', 'warn connecting');
+      setStatus('Waiting for this machine to confirm this device. To connect now, enter its PIN.', 'warn connecting');
       retryOwnerInit(OWNER_SILENT_BACKOFF_MS);
     }
 
