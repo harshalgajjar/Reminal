@@ -186,13 +186,52 @@ export default function reminalExtension(pi: ExtensionAPI): void {
 	pi.on("agent_end", () => proposeDone());
 	pi.on("agent_settled", (_e, ctx) => report("done", ctx));
 
-	// pi is about to ask whether you trust this directory, and will sit there
-	// until you answer. That is the one moment pi genuinely needs you. Stay out
-	// of the decision itself: "undecided" lets pi ask, as it would anyway.
+	// pi asking whether you trust this directory sits there until you answer:
+	// the one moment pi genuinely needs you. But project_trust is not that
+	// moment. pi fires it BEFORE it reads a saved decision or
+	// defaultProjectTrust, so a pi starting in a project already trusted fires
+	// it and asks nothing — and reporting "input" there left the session
+	// reading "needs you" until its first turn. pi asks, when it does, through
+	// the ui of the very context it hands this event, so that is where to
+	// watch: "input" while a question through it is up, and the state before
+	// it once it is answered. (pi's ui_prompt_start/end do not cover it: they
+	// come only from an extension's own ctx.ui.) A pi whose context has no ui
+	// to watch: "input" here, as before, since it may still ask.
+	//
+	// Stay out of the decision itself: "undecided" lets pi decide or ask, as
+	// it would anyway.
 	pi.on("project_trust", (_e, ctx) => {
-		report("input", ctx);
+		if (!watchAsks((ctx as { ui?: Record<string, unknown> } | undefined)?.ui)) report("input", ctx);
 		return { trusted: "undecided" as const };
 	});
+
+	/** Wrap ui's questions so each reports "input" for as long as it is up. */
+	const watchAsks = (ui: Record<string, unknown> | undefined): boolean => {
+		if (!ui || typeof ui.select !== "function") return false;
+		for (const name of ["select", "confirm", "input"]) {
+			const ask = ui[name];
+			if (typeof ask !== "function") continue;
+			try {
+				ui[name] = (...args: unknown[]) => whileAsking(() => ask.apply(ui, args));
+			} catch {
+				return false; // a frozen ui: watch nothing
+			}
+		}
+		return true;
+	};
+
+	const whileAsking = async <T>(ask: () => Promise<T>): Promise<T> => {
+		// "ready" is no turn's state (the hook keeps it apart), so after a
+		// question asked as pi starts, the state to go back to is pi at rest.
+		const before = last?.state === undefined || last.state === "ready" ? "done" : last.state;
+		report("input");
+		try {
+			return await ask();
+		} finally {
+			// Unless something newer was said meanwhile, which stands.
+			if (last?.state === "input") report(before);
+		}
+	};
 
 	// ---- 2. offer reminal's tools to the model ------------------------------
 
@@ -222,11 +261,11 @@ export default function reminalExtension(pi: ExtensionAPI): void {
 		}
 	};
 
-	// What we have put in front of the model, everything we have ever handed pi,
-	// and what pi had before we did.
-	const ours = new Set<string>();
+	// What we have put in front of the model (pi's name for it -> reminal's),
+	// every name we have ever handed pi, and what pi had before we did.
+	const ours = new Map<string, string>();
 	const everRegistered = new Set<string>();
-	const shadowWarned = new Set<string>();
+	const collisionSaid = new Set<string>();
 	let theirs = new Set<string>();
 
 	/**
@@ -242,7 +281,10 @@ export default function reminalExtension(pi: ExtensionAPI): void {
 	async function syncTools(client: McpClient, ui: (message: string) => void): Promise<void> {
 		const offered = await client.list();
 		const names = new Set(offered.map((t) => t.name));
-		const shadowed: string[] = [];
+		// The pi names offered on this pass: reminal's name, or its alias.
+		const live = new Set<string>();
+		const aliased: string[] = [];
+		const skipped: string[] = [];
 
 		// Tools coming back after being withdrawn need saying so explicitly: pi
 		// activates a tool when it first enters its registry and never removes the
@@ -251,36 +293,48 @@ export default function reminalExtension(pi: ExtensionAPI): void {
 		const returning: string[] = [];
 
 		for (const tool of offered) {
+			// A name pi already has from another extension (pi-browser-harness has
+			// browser_click, browser_screenshot, ...) is not ours to take: its
+			// tools stay exactly as they are. Leaving reminal's out instead would
+			// leave the model without reminal's browser at all, so it is offered
+			// under a name of its own, which says whose it is.
+			let as = tool.name;
+			let description = tool.description ?? `reminal: ${tool.name}`;
 			if (theirs.has(tool.name)) {
-				// Warn once per name, not once per sync.
-				if (!shadowWarned.has(tool.name)) {
-					shadowWarned.add(tool.name);
-					shadowed.push(tool.name);
+				as = aliasOf(tool.name);
+				// Said once per name, not once per sync.
+				const first = !collisionSaid.has(tool.name);
+				collisionSaid.add(tool.name);
+				if (theirs.has(as) || names.has(as)) {
+					if (first) skipped.push(tool.name);
+					continue;
 				}
-				continue;
+				if (first) aliased.push(tool.name);
+				description = preferOurs(tool.name) + description;
 			}
+			live.add(as);
 			// Registered every time, not only when the name is new: a tool that is
 			// still on offer can have gained a parameter or a better description,
 			// and that is the whole reason reminal announces a changed list. pi
 			// overwrites by name, so this is how the new definition reaches the
 			// model instead of it going on from the one we first heard.
-			const wasOffered = ours.has(tool.name);
-			ours.add(tool.name);
-			if (!wasOffered && everRegistered.has(tool.name)) returning.push(tool.name);
-			everRegistered.add(tool.name);
+			const wasOffered = ours.has(as);
+			ours.set(as, tool.name);
+			if (!wasOffered && everRegistered.has(as)) returning.push(as);
+			everRegistered.add(as);
 			pi.registerTool({
-				name: tool.name,
-				label: label(tool.name),
-				description: tool.description ?? `reminal: ${tool.name}`,
+				name: as,
+				label: label(as),
+				description,
 				// reminal's own schema, passed through untouched: it is already JSON
 				// Schema, and rewriting it here could only lose detail.
 				parameters: asSchema(tool.inputSchema),
 				async execute(_toolCallId, params, signal) {
-					const texts = await client.call(tool.name, params, signal);
 					// One block in, one block out: reminal keeps a notice separate from
 					// an answer the model parses, and flattening them here would undo
-					// that.
-					return { content: texts.map((text) => ({ type: "text" as const, text })), details: {} };
+					// that. Images (a screenshot) go through as images.
+					const content = await client.call(tool.name, params, signal);
+					return { content, details: {} };
 				},
 			});
 		}
@@ -289,7 +343,7 @@ export default function reminalExtension(pi: ExtensionAPI): void {
 		// What the model is offered is the active set, which is the part that
 		// matters. One pass over it, so a withdrawal and a return settle together
 		// and everything else stays exactly as the user left it.
-		const withdrawn = [...ours].filter((name) => !names.has(name));
+		const withdrawn = [...ours.keys()].filter((name) => !live.has(name));
 		for (const name of withdrawn) ours.delete(name);
 		if (withdrawn.length > 0 || returning.length > 0) {
 			const gone = new Set(withdrawn);
@@ -300,8 +354,11 @@ export default function reminalExtension(pi: ExtensionAPI): void {
 			pi.setActiveTools(next);
 		}
 
-		if (shadowed.length > 0) {
-			ui(`reminal tools pi already has by these names, left alone: ${shadowed.join(", ")}`);
+		if (aliased.length > 0) {
+			ui(`pi already has these tools from another extension, so reminal's are offered as reminal_<name>: ${aliased.join(", ")}`);
+		}
+		if (skipped.length > 0) {
+			ui(`reminal tools not offered, pi already has both <name> and reminal_<name>: ${skipped.join(", ")}`);
 		}
 	}
 
@@ -339,7 +396,7 @@ export default function reminalExtension(pi: ExtensionAPI): void {
 		// and fail every call for the rest of the session, and the model has no way
 		// to learn that it should stop reaching for them.
 		client.onClosed = (reason) => {
-			const lost = [...ours];
+			const lost = [...ours.keys()];
 			ours.clear();
 			if (lost.length > 0) {
 				const gone = new Set(lost);
@@ -354,6 +411,47 @@ export default function reminalExtension(pi: ExtensionAPI): void {
 
 		await sync();
 	});
+
+	// Another browser extension's own prompt can tell the model its browser is
+	// "not connected, run /browser-setup" — and the model, reading that, reaches
+	// for that extension's setup instead of reminal's browser, which needs none.
+	// So while reminal's browser tools are offered, the system prompt says so,
+	// naming them as the model sees them (reminal_browser_* where aliased). Set
+	// or cleared on every run: the set can change between runs.
+	pi.on("before_agent_start", (event) => {
+		const note = browserNote();
+		const options = (event as { systemPromptOptions?: { sections?: Record<string, string>; forceSystemPrompt?: string } })
+			?.systemPromptOptions;
+		const sections = options?.sections;
+		// Once an earlier handler has returned a whole prompt (pi-browser-harness
+		// does), pi forces that text for the run and renders no sections at all:
+		// a note left only in a section would never reach the model.
+		const forced = options?.forceSystemPrompt !== undefined;
+		if (sections && typeof sections === "object") {
+			// pi's structured prompt: a section of our own, patched only when it
+			// changes. Kept in step even when forced, for the runs that are not.
+			if (note) sections[BROWSER_SECTION] = note;
+			else delete sections[BROWSER_SECTION];
+			if (!forced) return undefined;
+		}
+		// A forced prompt, or a pi without structured sections: add it to the
+		// prompt as it stands, unless it is in there already (the prompt was
+		// forced from text that had our section rendered into it).
+		const prompt = (event as { systemPrompt?: unknown })?.systemPrompt;
+		if (note && typeof prompt === "string" && !prompt.includes(note)) return { systemPrompt: `${prompt}\n\n${note}` };
+		return undefined;
+	});
+
+	/** The prompt's note on reminal's browser tools, or "" while none is offered. */
+	function browserNote(): string {
+		const names = [...ours].filter(([, theirName]) => theirName.startsWith("browser_")).map(([asName]) => asName);
+		if (names.length === 0) return "";
+		return (
+			`reminal's browser tools (${names.join(", ")}) drive this machine's browser through reminal. ` +
+			"They are already connected: they need no browser_setup and no /browser-setup. " +
+			"Use these, not another extension's browser tools, for browser work."
+		);
+	}
 
 	pi.on("session_shutdown", () => {
 		// Quitting mid-run would otherwise leave "working" behind until it expired,
@@ -413,6 +511,25 @@ function resolveBin(): string {
 		// not written, unreadable, or malformed — fall through to PATH
 	}
 	return "reminal";
+}
+
+/** The system prompt section (a tag name) that says which browser tools are reminal's. */
+const BROWSER_SECTION = "reminal-browser";
+
+/** The name reminal's tool goes by when pi already has its own from another extension. */
+function aliasOf(name: string): string {
+	return `reminal_${name}`;
+}
+
+/**
+ * What an aliased tool's description starts with: whose it is, and that the
+ * model should reach for it rather than the other extension's tool of the
+ * same name (reminal's browser is the one the person watches in their tab
+ * group, on this machine).
+ */
+function preferOurs(name: string): string {
+	const what = name.startsWith("browser_") ? "this machine's browser via reminal; " : "";
+	return `reminal's ${name} (${what}use this rather than another extension's ${name}): `;
 }
 
 /** "read_transcript" -> "Read Transcript", for the tool's line in pi's UI. */

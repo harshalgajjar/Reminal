@@ -20,6 +20,14 @@ export interface McpTool {
 	inputSchema?: unknown;
 }
 
+/**
+ * One block of a tool's answer, in the shape pi hands the model. MCP's text and
+ * image blocks are already exactly pi's TextContent and ImageContent, so they
+ * pass through as they are: a screenshot is an image, and dropping it would
+ * leave the model blind to the very thing it asked to see.
+ */
+export type McpBlock = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
+
 interface Pending {
 	resolve: (value: unknown) => void;
 	reject: (err: Error) => void;
@@ -99,7 +107,8 @@ export class McpClient {
 	}
 
 	/**
-	 * Call one tool and return its result blocks, kept apart.
+	 * Call one tool and return its result blocks, kept apart: text, and images
+	 * (a screenshot) as images.
 	 *
 	 * Not joined into one string: reminal sends a notice — a version skew, say —
 	 * as its own block precisely so it is never inlined into result text that the
@@ -107,16 +116,26 @@ export class McpClient {
 	 * the two together turns a parseable answer into prose with a warning on the
 	 * front.
 	 */
-	async call(name: string, args: unknown, signal?: AbortSignal): Promise<string[]> {
+	async call(name: string, args: unknown, signal?: AbortSignal): Promise<McpBlock[]> {
 		const res = (await this.request("tools/call", { name, arguments: args ?? {} }, {
 			timeoutMs: CALL_TIMEOUT_MS,
 			signal,
-		})) as { content?: Array<{ text?: string }>; isError?: boolean } | undefined;
-		const texts = (res?.content ?? [])
-			.map((c) => (typeof c?.text === "string" ? c.text : ""))
-			.filter((t) => t !== "");
-		if (res?.isError) throw new Error(texts.join("\n") || `${name} failed`);
-		return texts;
+		})) as
+			| { content?: Array<{ type?: string; text?: string; data?: string; mimeType?: string }>; isError?: boolean }
+			| undefined;
+		const blocks: McpBlock[] = [];
+		for (const c of res?.content ?? []) {
+			if (c?.type === "image" && typeof c.data === "string" && c.data !== "" && typeof c.mimeType === "string") {
+				blocks.push({ type: "image", data: c.data, mimeType: c.mimeType });
+			} else if (typeof c?.text === "string" && c.text !== "") {
+				blocks.push({ type: "text", text: c.text });
+			}
+		}
+		if (res?.isError) {
+			const texts = blocks.flatMap((b) => (b.type === "text" ? [b.text] : []));
+			throw new Error(texts.join("\n") || `${name} failed`);
+		}
+		return blocks;
 	}
 
 	stop(): void {

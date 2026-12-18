@@ -16,6 +16,10 @@ import * as fs from "node:fs";
 
 const toolsFile = process.env.FAKE_TOOLS;
 
+/** A 1x1 PNG: what browser_screenshot answers with. The harness checks for it by value. */
+const FAKE_PNG =
+	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
 function currentNames() {
 	try {
 		return fs
@@ -88,6 +92,10 @@ process.stdin.on("data", (chunk) => {
 				const content = [{ type: "text", text: `${msg.params.name}: ${JSON.stringify(msg.params.arguments)}` }];
 				if (msg.params.name === "big") {
 					content.push({ type: "text", text: "─│✓⏺".repeat(40000) });
+				}
+				// A screenshot answers with an image block, as reminal's does.
+				if (msg.params.name === "browser_screenshot") {
+					content.unshift({ type: "image", data: FAKE_PNG, mimeType: "image/png" });
 				}
 				send({ jsonrpc: "2.0", id: msg.id, result: { content } });
 				break;
