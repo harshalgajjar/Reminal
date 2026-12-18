@@ -74,6 +74,10 @@ type agentTarget struct {
 	// targets carry no cliAdd, file, or hooks of their own.
 	install    func(home, exe string, remove bool) error
 	installHow string // what the plan line says, relative to $HOME
+	// refresh brings an installed copy up to this binary's at reminal's
+	// start, when it is one a reminal wrote and nobody changed
+	// (integrate_refresh.go).
+	refresh func(home, exe string) (piext.RefreshResult, string, error)
 
 	// Read-back (see integrate_check.go). A CLI-route agent keeps its
 	// registration somewhere its `mcp add` decides; checkFile/checkKey (JSON)
@@ -639,6 +643,7 @@ func agentTargets() []agentTarget {
 				return piext.Install(home, exe)
 			},
 			installHow: "extension in ~/.pi/agent/extensions + attention",
+			refresh:    piext.Refresh,
 		},
 	}
 }
@@ -756,6 +761,11 @@ func runIntegrate(args []string) error {
 	}
 	if healPlugin {
 		healPlugins(home)
+		// And its own extensions (pi's), copied into the agent's folder
+		// (integrate_refresh.go).
+		for _, line := range healExtensions(home, exe) {
+			fmt.Println(line)
+		}
 		// And its own hooks an upgrade added, for the agents already set up.
 		for _, line := range healAddedHooks(home, exe, nil) {
 			fmt.Println(line)
