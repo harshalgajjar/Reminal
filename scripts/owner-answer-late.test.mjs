@@ -52,8 +52,10 @@ const OWNER_TIMEOUT_MS = num('OWNER_TIMEOUT_MS');
 
 // One page on one socket, its clock and timers, and a relay whose answers
 // come `late` ms after the page's handshake left (auth_ok and connected, then
-// the machine's answer to each owner handshake, in order).
-function page(late) {
+// the machine's answer to each owner handshake, in order). opts: the PIN the
+// page has (pin), and its device key read from the browser's store after
+// keyMs (keyMs; none at all with noKey).
+function page(late, opts = {}) {
   let clock = 1_000_000;
   const timers = [];
   const sent = [];
@@ -64,18 +66,19 @@ function page(late) {
     clearTimeout: (t) => { const i = timers.indexOf(t); if (i >= 0) timers.splice(i, 1); },
     crypto: { getRandomValues: (a) => { for (let i = 0; i < a.length; i++) a[i] = Math.floor(Math.random() * 256); return a; } },
     WebSocket: { OPEN: 1 },
-    sessionId: 'AAAA1111', pinValue: '', observedRTT: 0, cryptoKey: null, agentLive: false, kexInFlight: false,
+    sessionId: 'AAAA1111', pinValue: opts.pin || '', observedRTT: 0, cryptoKey: null, agentLive: false, kexInFlight: false,
     ownerAttempts: new Map(), kexAttempts: new Map(), kexExID: '', keyExID: '', ownerTimer: 0, kexTimer: 0,
     ownerSilentTries: 0, ownerBusyTries: 0, handshakeSock: null, ownerCheckingSock: null, keyComing: null, earlyResume: null,
     sealState: null, connMachineKey: '', winStreamsNeedRestart: false, connectedAt: 0, liveIn: '', notReadySince: 0, backoffMs: 1000,
     redialNow: false, fatal: false, flows: 0,
     OWNER_TIMEOUT_MS, OWNER_RACE_MS: num('OWNER_RACE_MS'), OWNER_RETRY_MS: num('OWNER_RETRY_MS'), OWNER_SILENT_RETRIES: num('OWNER_SILENT_RETRIES'),
     OWNER_SILENT_WAITS: JSON.parse(app.match(/const OWNER_SILENT_WAITS = (\[[^\]]*\]);/)[1]),
-    loadDeviceKeyPair: async () => ({ pubRaw: new Uint8Array(32) }),
+    loadDeviceKeyPair: () => { const k = opts.noKey ? null : { pubRaw: new Uint8Array(32) }; return opts.keyMs ? new Promise((r) => ctx.setTimeout(() => r(k), opts.keyMs)) : Promise.resolve(k); },
     newEphemeralX25519: async () => ({ pub: new Uint8Array(32) }),
     ownerInitSigs: async () => ({ device_sig: 's', frames_sig: 'f' }),
     u8ToBase64: () => 'AA==', dbg() {}, sendEarlyResume() {}, racePinHandshake() {}, setStatus(s) { ctx.status = s; }, ownerPinAsk() {}, mayShowPro: () => false,
-    sendKexInit: async () => { sent.push('pake_init'); },
+    // As the page's: one at a time, and kept until answered (or the socket goes).
+    sendKexInit: async () => { if (ctx.cryptoKey || ctx.kexInFlight) return; sent.push('pake_init'); ctx.kexAttempts.set('k' + sent.length, {}); },
     hideSleepWakeScreen() {}, hideOverlay() {}, setBtnDisconnect() {}, renderRecents() {}, keyAskReset() {}, termProcWaitStart: () => false,
     liveLost() {}, termProcGone() {}, termCapsForget() {}, termKeepPeer: () => false, retryWebRTC() {}, orgAwayLook() {},
     startSessionFlow() { ctx.flows++; }, ownerAnswerNote: () => '', setOwnNote() {}, ownerAnswerKind() {}, ownerAnswerId() {}, renderHost() {},
@@ -107,8 +110,9 @@ function page(late) {
     ctx, sent,
     queue: Promise.resolve(),
     // Messages are handled one after the other, as the page's socket does.
-    deliver(m) { p.queue = p.queue.then(() => ctx.onMessage(m)).catch(() => {}); },
-    async settle() { for (let i = 0; i < 6; i++) { await p.queue; await new Promise((r) => setImmediate(r)); } },
+    deliver(m) { p.queue = p.queue.then(() => ctx.onMessage(m)).catch((e) => { ctx.errs = (ctx.errs || []).concat(String(e)); }); },
+    // (A message whose handling waits on a timer of this clock does not hold the clock.)
+    async settle() { for (let i = 0; i < 6; i++) { await Promise.race([p.queue, new Promise((r) => setImmediate(r))]); await new Promise((r) => setImmediate(r)); } },
     async advance(ms) {
       const end = clock + ms;
       for (;;) {
@@ -179,4 +183,38 @@ test('a live socket with no PIN is never given up on: the owner handshake is ask
   assert.equal(p.ctx.gaveUp, undefined, 'not given up on while the socket is up');
   assert.ok(n >= 7 && n <= 12, 'asked again, backing off (' + n + ' asks in 3 minutes)');
   assert.ok(p.ctx.ownerAttempts.size <= (p.ctx.OWNER_ATTEMPTS_KEPT || 1), 'the attempts kept are bounded (' + p.ctx.ownerAttempts.size + ')');
+});
+
+// The handshake leaves with auth (ws.onopen), and its first step is reading
+// this browser's device key from IndexedDB: a few ms. On a near link the
+// relay's auth_ok and connected come back sooner than that, while nothing is
+// registered yet (no attempt, nothing in flight). Taken for a socket with
+// nothing outstanding, connected started a second handshake: two PIN
+// handshakes for one connect, each spending one of the relay's per-address
+// PIN allowance (10, one back a minute), so a few reloads left a person whose
+// PIN had just changed with "This machine is busy" instead of its mismatch.
+async function connectedWhileKeyLoads(opts) {
+  const p = page(10 ** 9, { keyMs: 5, ...opts });
+  p.ctx.handshakeSock = null;
+  p.ctx.startHandshake().catch(() => {}); // as ws.onopen: not awaited
+  p.ctx.setTimeout(() => p.deliver({ type: 'connected' }), 1);
+  await p.advance(3000);
+  return p;
+}
+test('connected while the device key is still read, no key (a PIN join): one PIN handshake', async () => {
+  const p = await connectedWhileKeyLoads({ pin: '123456', noKey: true });
+  assert.deepEqual(p.sent, ['pake_init'], 'sent: ' + p.sent.join(', '));
+});
+test('connected while the device key is still read, an owner key and a PIN: one owner handshake', async () => {
+  const p = await connectedWhileKeyLoads({ pin: '123456' });
+  assert.equal(p.sent.filter((x) => x === 'own_init').length, 1, 'sent: ' + p.sent.join(', '));
+});
+test('connected while the device key is still read, an owner with no PIN: one owner handshake, still keyed', async () => {
+  const p = page(2000, { keyMs: 5 });
+  p.ctx.handshakeSock = null;
+  p.ctx.startHandshake().catch(() => {});
+  p.ctx.setTimeout(() => p.deliver({ type: 'connected' }), 1);
+  await p.advance(3000);
+  assert.equal(p.sent.filter((x) => x === 'own_init').length, 1, 'sent: ' + p.sent.join(', '));
+  assert.equal(p.ctx.cryptoKey, 'K');
 });

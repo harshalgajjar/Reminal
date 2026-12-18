@@ -5130,10 +5130,13 @@
       if (!ws || ws.readyState !== WebSocket.OPEN) return false;
       if (cryptoKey || kexInFlight) return false;
       const sock = ws; // see sendKexInit: the handshake belongs to this socket
-      const dk = await loadDeviceKeyPair();
-      if (!dk) return false; // no owner key → can't try PIN-free
+      // In flight from before the device key is read: the relay's connected
+      // can come while it is (a near link), and with nothing in flight it
+      // started a second handshake, a second PIN handshake spent.
       kexInFlight = true;
       try {
+        const dk = await loadDeviceKeyPair();
+        if (!dk) return false; // no owner key → can't try PIN-free
         const eph = await newEphemeralX25519();
         const viewerEph = eph.pub;
         const exIDBytes = crypto.getRandomValues(new Uint8Array(16));
