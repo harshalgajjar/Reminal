@@ -11,7 +11,13 @@ Two things, installed together by `reminal integrate`:
   extension asks reminal what it offers and registers what it is given, so it
   always matches the reminal on the machine.
 
-It never shadows a tool pi already has, and it does nothing at all — quietly —
+It never shadows a tool pi already has. When another extension already has a
+name (pi-browser-harness has `browser_click`, `browser_screenshot`, ...),
+reminal's tool is offered as `reminal_<name>` instead, its description saying
+whose it is. While reminal's browser tools are offered, pi's system prompt
+names them and says they are already connected (no `/browser-setup`), so
+another browser extension's prompt does not send the model to its own setup.
+And it does nothing at all — quietly —
 when reminal is not installed or you are not in a reminal session.
 
 ## How it is installed

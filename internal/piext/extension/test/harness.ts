@@ -12,13 +12,24 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import reminalExtension from "../index.ts";
+import { McpClient } from "../mcp.ts";
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
 
-/** One fake pi: collects what the extension subscribes to and registers. */
-function fakePi() {
+type Tool = { name: string; label: string; description: string; parameters: unknown; execute: Function };
+
+/**
+ * One fake pi: collects what the extension subscribes to and registers.
+ *
+ * `others` are extensions pi loaded before reminal's (pi-browser-harness, say):
+ * what they register is pi's already, kept apart in `foreign`, and reminal's
+ * extension must never register over one of them (`clobbered`).
+ */
+function fakePi(others: Array<(pi: ExtensionAPI) => void> = []) {
 	const handlers = new Map<string, Handler[]>();
-	const tools = new Map<string, { label: string; description: string; parameters: unknown; execute: Function }>();
+	const tools = new Map<string, Tool>();
+	const foreign = new Map<string, Tool>();
+	const clobbered: string[] = [];
 	const notices: string[] = [];
 	const ctx = { ui: { notify: (m: string) => notices.push(m) } };
 	// pi activates a newly registered tool, and an extension may narrow the set.
@@ -28,6 +39,12 @@ function fakePi() {
 			handlers.set(event, [...(handlers.get(event) ?? []), handler]);
 		},
 		registerTool(tool: any) {
+			if (tool.fromOtherExtension) {
+				foreign.set(tool.name, tool);
+				if (!active.includes(tool.name)) active.push(tool.name);
+				return;
+			}
+			if (foreign.has(tool.name) || BUILT_INS.includes(tool.name)) clobbered.push(tool.name);
 			// pi activates a tool when it FIRST enters the registry, not on any
 			// later registration of the same name (_refreshToolRegistry only adds
 			// names absent from the previous registry). It never removes a
@@ -38,8 +55,8 @@ function fakePi() {
 			tools.set(tool.name, tool);
 			if (!known && !active.includes(tool.name)) active.push(tool.name);
 		},
-		// pi's built-ins — the names an extension must not shadow.
-		getAllTools: () => BUILT_INS.map((name) => ({ name })),
+		// pi's built-ins, every other extension's tools, and ours: what pi has.
+		getAllTools: () => [...BUILT_INS, ...foreign.keys(), ...tools.keys()].map((name) => ({ name })),
 		getActiveTools: () => [...active],
 		setActiveTools: (names: string[]) => {
 			active = [...names];
@@ -50,7 +67,140 @@ function fakePi() {
 		for (const h of handlers.get(event) ?? []) out.push(await h(payload, ctx));
 		return out;
 	};
-	return { pi, handlers, tools, notices, ctx, emit, activeTools: () => [...active] };
+	for (const other of others) other(pi);
+	return { pi, handlers, tools, foreign, clobbered, notices, ctx, emit, activeTools: () => [...active] };
+}
+
+/**
+ * A stand-in for npm:pi-browser-harness (0.11.0): an extension that registers
+ * its own browser_* tools, 40 of them, many with the same names as reminal's.
+ * With it loaded, reminal's browser has to stay reachable.
+ */
+const BROWSER_HARNESS_TOOLS = [
+	"browser_click", "browser_close_tab", "browser_console", "browser_current_tab", "browser_dispatch_key",
+	"browser_download", "browser_drag_and_drop", "browser_execute_js", "browser_fill", "browser_fill_form",
+	"browser_focus", "browser_go_back", "browser_go_forward", "browser_handle_dialog", "browser_http_get",
+	"browser_list_tabs", "browser_navigate", "browser_network_requests", "browser_new_tab", "browser_open_urls",
+	"browser_page_info", "browser_press_key", "browser_print_to_pdf", "browser_read_page", "browser_reload",
+	"browser_run_script", "browser_screenshot", "browser_scroll", "browser_select_option", "browser_set_checked",
+	"browser_setup", "browser_snapshot", "browser_switch_tab", "browser_type", "browser_upload_file",
+	"browser_viewport_resize", "browser_wait", "browser_wait_for", "browser_wait_for_load", "browser_web_search",
+];
+
+/**
+ * Another extension, loaded before reminal's. It registers its tools in its own
+ * session_start handler, as pi-browser-harness does (registerAllTools, on its
+ * first session_start), so they are pi's by the time reminal's handler looks.
+ */
+function otherExtension(names: string[]) {
+	return (pi: ExtensionAPI) => {
+		let registered = false;
+		pi.on("session_start", () => {
+			if (registered) return;
+			registered = true;
+			for (const name of names) {
+				pi.registerTool({
+					name,
+					label: name,
+					description: `another extension's ${name}`,
+					parameters: { type: "object", properties: {} },
+					execute: async () => ({ content: [{ type: "text", text: `other ${name}` }], details: {} }),
+					fromOtherExtension: true, // the fake pi's mark: not reminal's
+				} as never);
+			}
+		});
+		// And its own word in the system prompt, returned as a whole prompt as
+		// pi-browser-harness does, which forces it for the rest of the run.
+		pi.on("before_agent_start", (event: { systemPrompt: string }) => ({
+			systemPrompt: `${event.systemPrompt}\n\n${OTHER_PROMPT}`,
+		}));
+	};
+}
+
+/**
+ * reminal tools that may be unreachable in pi, each with the reason. Nothing
+ * else may be: a name reminal offers is reachable as itself or as
+ * reminal_<name>. Add a name here only with a reason a reviewer can check.
+ */
+const UNREACHABLE_ALLOWED = new Map<string, string>([
+	// ["name", "why the model never needs it in pi"],
+]);
+
+/** What an aliased tool's description must start with: whose it is, and to prefer it. */
+function preferOurs(name: string): string {
+	const what = name.startsWith("browser_") ? "this machine's browser via reminal; " : "";
+	return `reminal's ${name} (${what}use this rather than another extension's ${name}): `;
+}
+
+/** What the system prompt must say while these browser tools (as pi names them) are reminal's. */
+function browserNoteFor(names: string[]): string {
+	return (
+		`reminal's browser tools (${names.join(", ")}) drive this machine's browser through reminal. ` +
+		"They are already connected: they need no browser_setup and no /browser-setup. " +
+		"Use these, not another extension's browser tools, for browser work."
+	);
+}
+
+/**
+ * Start a run as pi 1.10.0 does (core/extensions/runner.js emitBeforeAgentStart)
+ * and return reminal's browser note as it stands in the run's final system
+ * prompt: undefined if it is not there, and a failure if it is there twice.
+ *
+ * Handlers run in load order. Each sees the prompt rendered from the options as
+ * they stand; one that returns `systemPrompt` FORCES the prompt, and from then
+ * on the prompt is that text alone — sections set later are not rendered
+ * (core/system-prompt.js buildSystemPromptState). pi-browser-harness returns
+ * one, so a note kept only in a section is lost whenever it runs first.
+ */
+async function promptNote(p: ReturnType<typeof fakePi>): Promise<string | undefined> {
+	const options: { sections: Record<string, string>; forceSystemPrompt?: string } = { sections: {} };
+	const render = () =>
+		options.forceSystemPrompt ??
+		["base", ...Object.entries(options.sections).map(([k, v]) => `<${k}>\n${v}\n</${k}>`)].join("\n\n");
+	for (const handler of p.handlers.get("before_agent_start") ?? []) {
+		const event = {
+			type: "before_agent_start",
+			get systemPrompt() {
+				return render();
+			},
+			systemPromptOptions: options,
+		};
+		const result = (await handler(event, p.ctx)) as { systemPrompt?: string } | undefined;
+		if (result?.systemPrompt !== undefined) options.forceSystemPrompt = result.systemPrompt;
+	}
+	const prompt = render();
+	const found = prompt.match(/reminal's browser tools \([^)]*\)[^\n]*?for browser work\./g) ?? [];
+	assert.ok(found.length <= 1, `reminal's browser note is in the system prompt ${found.length} times:\n${prompt}`);
+	if (p.foreign.size > 0 && p.handlers.get("before_agent_start")!.length > 1) {
+		assert.ok(prompt.includes(OTHER_PROMPT), "the other extension's own prompt text was dropped");
+	}
+	return found[0];
+}
+
+/** What pi-browser-harness adds to the prompt (its words, in short), forcing it. */
+const OTHER_PROMPT = "Browser tools are available but not connected. Run /browser-setup.";
+
+/**
+ * Every name in `offered` that the model cannot reach in `p`: not reminal's own
+ * active tool by that name, nor an active reminal_<name> whose description says
+ * it is reminal's. Also checks the other extensions were left exactly alone.
+ */
+function unreachable(p: ReturnType<typeof fakePi>, offered: string[]): string[] {
+	const active = p.activeTools();
+	const out: string[] = [];
+	for (const name of offered) {
+		if (UNREACHABLE_ALLOWED.has(name)) continue;
+		if (!p.foreign.has(name) && !BUILT_INS.includes(name) && p.tools.has(name) && active.includes(name)) continue;
+		const alias = p.tools.get(`reminal_${name}`);
+		if (alias && active.includes(`reminal_${name}`) && alias.description.startsWith(preferOurs(name))) continue;
+		out.push(name);
+	}
+	assert.deepEqual(p.clobbered, [], "reminal registered over another extension's tool");
+	for (const [name, tool] of p.foreign) {
+		assert.equal(tool.description, `another extension's ${name}`, `another extension's ${name} was changed`);
+		assert.ok(active.includes(name), `another extension's ${name} was deactivated`);
+	}
+	return out;
 }
 
 const BUILT_INS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
@@ -85,6 +235,13 @@ assert.equal(a.tools.size, offeredOnce, "re-offered tools on the next session");
 
 for (const name of BUILT_INS) assert.ok(!a.tools.has(name), `shadowed pi's ${name}`);
 
+// No browser tools offered here (no browser host set up): nothing about them in
+// the prompt, either way pi asks.
+assert.equal(await promptNote(a), undefined, "the prompt names browser tools that are not offered");
+for (const r of await a.emit("before_agent_start", { type: "before_agent_start", systemPrompt: "base" })) {
+	assert.equal(r, undefined, "the prompt was changed with no browser tools offered");
+}
+
 // Every tool needs a schema and labels pi can put in front of a model.
 for (const [name, tool] of a.tools) {
 	assert.equal((tool.parameters as Record<string, unknown>)?.type, "object", `${name} has no object schema`);
@@ -112,6 +269,73 @@ await assert.rejects(
 );
 
 await a.emit("session_shutdown", { type: "session_shutdown", reason: "quit" });
+
+// ---------------------------------------------------------------------------
+// 1b. every tool reminal offers is reachable in pi, beside another extension
+// ---------------------------------------------------------------------------
+
+// The guard against reminal's tools going missing in pi: the real `reminal mcp`'s
+// whole list, with an extension loaded first that already has 40 browser_*
+// names. Every name must reach the model, as itself or as reminal_<name>.
+//
+// reminal offers its browser tools only once its browser host is set up (by
+// `reminal integrate`), so this runs in a home where it is: the host's
+// manifest, where Chrome reads it on Linux and on macOS.
+{
+	const realHome = process.env.HOME;
+	const home = fs.mkdtempSync(path.join(os.tmpdir(), "reminal-pi-home-"));
+	const manifest = JSON.stringify({ name: "app.reminal.browser", path: process.env.REMINAL_BIN, type: "stdio" });
+	for (const dir of [
+		path.join(home, ".config", "google-chrome", "NativeMessagingHosts"),
+		path.join(home, "Library", "Application Support", "Google", "Chrome", "NativeMessagingHosts"),
+	]) {
+		fs.mkdirSync(dir, { recursive: true });
+		fs.writeFileSync(path.join(dir, "app.reminal.browser.json"), manifest);
+	}
+	process.env.HOME = home;
+	try {
+		const probe = new McpClient(process.env.REMINAL_BIN ?? "reminal");
+		await probe.start();
+		const offered = (await probe.list()).map((t) => t.name);
+		probe.stop();
+		assert.ok(offered.includes("browser_screenshot"), `reminal mcp offered no browser tools here: ${offered.join(", ")}`);
+		const colliding = offered.filter((n) => BROWSER_HARNESS_TOOLS.includes(n));
+		assert.ok(colliding.length > 0, "nothing collides with the other extension: the guard would guard nothing");
+
+		const d = fakePi([otherExtension(BROWSER_HARNESS_TOOLS)]);
+		reminalExtension(d.pi);
+		await d.emit("session_start", { type: "session_start", reason: "startup" });
+		const missing = unreachable(d, offered);
+		assert.deepEqual(missing, [], `reminal tools the model cannot reach in pi: ${missing.join(", ")}`);
+		for (const name of colliding) {
+			assert.ok(d.tools.has(`reminal_${name}`), `reminal's ${name} is not offered as reminal_${name}`);
+		}
+		// And the prompt names every one of reminal's browser tools, as offered.
+		const browserAs = offered.filter((n) => n.startsWith("browser_")).map((n) => (colliding.includes(n) ? `reminal_${n}` : n));
+		assert.equal(await promptNote(d), browserNoteFor(browserAs), "the system prompt does not name reminal's browser tools");
+		console.log(`reachable beside another extension: ${offered.length} tools, ${colliding.length} as reminal_<name> (${colliding.join(", ")})`);
+		await d.emit("session_shutdown", { type: "session_shutdown", reason: "quit" });
+
+		// pi loads ~/.pi/agent/extensions before packages, and the first tool by a
+		// name wins: there reminal's browser tools keep their own names, and the
+		// other extension's prompt can still steer the model to its setup. The
+		// prompt names them as they are.
+		const f = fakePi();
+		reminalExtension(f.pi);
+		await f.emit("session_start", { type: "session_start", reason: "startup" });
+		const plain = offered.filter((n) => n.startsWith("browser_"));
+		assert.deepEqual(unreachable(f, offered), []);
+		assert.equal(await promptNote(f), browserNoteFor(plain), "the system prompt does not name reminal's browser tools");
+		// The other extension's prompt handler after ours, forcing the prompt from
+		// text that already has our section in it: the note is there once, not twice.
+		f.pi.on("before_agent_start", (event: { systemPrompt: string }) => ({ systemPrompt: `${event.systemPrompt}\n\n${OTHER_PROMPT}` }));
+		assert.equal(await promptNote(f), browserNoteFor(plain), "a prompt forced after ours lost reminal's browser note");
+		await f.emit("session_shutdown", { type: "session_shutdown", reason: "quit" });
+	} finally {
+		process.env.HOME = realHome;
+		fs.rmSync(home, { recursive: true, force: true });
+	}
+}
 
 // ---------------------------------------------------------------------------
 // 2. the attention state reminal is told
@@ -292,13 +516,13 @@ await c.emit("session_start", { type: "session_start", reason: "startup" });
 assert.deepEqual([...c.tools.keys()], ["always_here"]);
 
 /** Rewrite what the server offers, then wait for the extension to catch up. */
-async function offer(names: string[], settled: () => boolean, what: string) {
-	fs.writeFileSync(toolsFile, `${names.join("\n")}\n`);
+async function offer(names: string[], settled: () => boolean, what: string, p = c, file = toolsFile) {
+	fs.writeFileSync(file, `${names.join("\n")}\n`);
 	for (let i = 0; i < 100; i++) {
 		if (settled()) return;
 		await new Promise((r) => setTimeout(r, 50));
 	}
-	throw new Error(`${what}: never happened. offered to the model: ${c.activeTools()}`);
+	throw new Error(`${what}: never happened. offered to the model: ${p.activeTools()}`);
 }
 
 // A tool that appears has to become usable without restarting pi — and active,
@@ -356,6 +580,77 @@ assert.ok(c.notices.length > beforeDeath, "the user was never told the tools had
 
 await c.emit("session_shutdown", { type: "session_shutdown", reason: "quit" });
 fs.rmSync(toolsFile, { force: true });
+
+// ---------------------------------------------------------------------------
+// 3b. names another extension already has, and images
+// ---------------------------------------------------------------------------
+
+// Another extension has browser_click and browser_screenshot, and both "taken"
+// and "reminal_taken". reminal's browser tools are offered as reminal_<name>,
+// and keep up with reminal's answer under that name; "taken" has nowhere to go
+// and is said so, once.
+const toolsFile2 = path.join(os.tmpdir(), `reminal-pi-faketools2-${process.pid}`);
+fs.writeFileSync(toolsFile2, "always_here\nbrowser_click\nbrowser_screenshot\ntaken\n");
+process.env.FAKE_TOOLS = toolsFile2;
+const e = fakePi([otherExtension(["browser_click", "browser_screenshot", "taken", "reminal_taken"])]);
+reminalExtension(e.pi);
+await e.emit("session_start", { type: "session_start", reason: "startup" });
+assert.deepEqual(unreachable(e, ["always_here", "browser_click", "browser_screenshot"]), []);
+assert.deepEqual([...e.tools.keys()].sort(), ["always_here", "reminal_browser_click", "reminal_browser_screenshot"]);
+assert.equal(
+	e.tools.get("reminal_browser_click")!.description,
+	"reminal's browser_click (this machine's browser via reminal; use this rather than another extension's browser_click): fake browser_click",
+);
+const saidOnce = [...e.notices];
+assert.equal(saidOnce.length, 2, `notices: ${saidOnce.join("; ")}`);
+assert.match(saidOnce[0], /offered as reminal_<name>: browser_click, browser_screenshot$/);
+assert.match(saidOnce[1], /not offered.*: taken$/);
+
+// The system prompt says which browser tools are reminal's, by the names the
+// model sees, that they need no setup, and to use them: another browser
+// extension's prompt can say its browser is "not connected, run /browser-setup",
+// which sent a model to that extension's setup instead.
+const noted = browserNoteFor(["reminal_browser_click", "reminal_browser_screenshot"]);
+assert.equal(await promptNote(e), noted, "the system prompt does not name reminal's browser tools");
+// A pi without structured prompt sections gets it added to the prompt instead.
+// (Ours is the last handler; the other extension's comes first.)
+assert.deepEqual(
+	(await e.emit("before_agent_start", { type: "before_agent_start", systemPrompt: "base" })).at(-1),
+	{ systemPrompt: `base\n\n${noted}` },
+);
+
+// The alias calls reminal's tool, and an image block in its answer reaches pi
+// as pi's own image content, beside the text.
+const shot = await e.tools.get("reminal_browser_screenshot")!.execute("call-6", {}, undefined, undefined, e.ctx);
+assert.deepEqual(shot.content[0], {
+	type: "image",
+	data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+	mimeType: "image/png",
+}, "browser_screenshot's image block was lost");
+assert.deepEqual(shot.content[1], { type: "text", text: "browser_screenshot: {}" });
+
+// An alias withdrawn and offered back, as any other tool: the other extension's
+// tool of that name is never touched (unreachable() checks), and nothing is said
+// again.
+await offer(["always_here", "browser_screenshot", "taken"], () => !e.activeTools().includes("reminal_browser_click"), "a withdrawn alias should stop being offered", e, toolsFile2);
+assert.ok(e.activeTools().includes("browser_click"), "the other extension's browser_click was deactivated");
+assert.equal(await promptNote(e), browserNoteFor(["reminal_browser_screenshot"]), "the prompt names a withdrawn browser tool");
+await offer(["always_here", "browser_click", "browser_screenshot", "taken"], () => e.activeTools().includes("reminal_browser_click"), "a returning alias should be offered again", e, toolsFile2);
+assert.equal(await promptNote(e), browserNoteFor(["reminal_browser_screenshot", "reminal_browser_click"]));
+assert.deepEqual(unreachable(e, ["always_here", "browser_click", "browser_screenshot"]), []);
+assert.deepEqual(e.notices, saidOnce, "a name's collision was said more than once");
+
+// And a dead server's aliases come off the table, the other extension's stay.
+fs.writeFileSync(toolsFile2, "always_here\n!die\n");
+for (let i = 0; i < 100 && e.activeTools().includes("reminal_browser_screenshot"); i++) {
+	await new Promise((r) => setTimeout(r, 50));
+}
+assert.ok(!e.activeTools().includes("reminal_browser_screenshot"), "a dead server's alias is still offered");
+assert.ok(e.activeTools().includes("browser_screenshot"), "the other extension's browser_screenshot went with it");
+assert.equal(await promptNote(e), undefined, "the prompt still names reminal's browser tools after they went");
+
+await e.emit("session_shutdown", { type: "session_shutdown", reason: "quit" });
+fs.rmSync(toolsFile2, { force: true });
 fs.rmSync(fakeBin, { force: true });
 
 console.log("ok");
