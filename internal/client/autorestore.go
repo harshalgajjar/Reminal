@@ -5,6 +5,7 @@ package client
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"strings"
 	"sync"
@@ -117,6 +118,10 @@ type autoRestorer struct {
 	d        autoRestoreDeps
 	mu       sync.Mutex
 	watching map[string]int // session id -> the pid waited on
+	// cannotWatch says once, in the daemon's log, that no process can be
+	// watched for its exit here (the first refusal's reason): said per daemon
+	// start, not per session.
+	cannotWatch sync.Once
 }
 
 func newAutoRestorer(d autoRestoreDeps) *autoRestorer {
@@ -144,6 +149,12 @@ func (ar *autoRestorer) watch(id string, pid int) {
 			delete(ar.watching, id)
 		}
 		ar.mu.Unlock()
+		// Without the kernel's word on a process's exit (pidfd_open refused:
+		// Linux before 5.3, an emulation, a seccomp filter), nothing is
+		// watched: said, once, rather than nothing at all.
+		ar.cannotWatch.Do(func() {
+			log.Printf("auto-restore: cannot watch session processes for their exit on this machine (%v); an agent session that stops unexpectedly will not be brought back automatically here (reminal restore still brings it back)", err)
+		})
 		return
 	}
 	go func() {
