@@ -186,13 +186,52 @@ export default function reminalExtension(pi: ExtensionAPI): void {
 	pi.on("agent_end", () => proposeDone());
 	pi.on("agent_settled", (_e, ctx) => report("done", ctx));
 
-	// pi is about to ask whether you trust this directory, and will sit there
-	// until you answer. That is the one moment pi genuinely needs you. Stay out
-	// of the decision itself: "undecided" lets pi ask, as it would anyway.
+	// pi asking whether you trust this directory sits there until you answer:
+	// the one moment pi genuinely needs you. But project_trust is not that
+	// moment. pi fires it BEFORE it reads a saved decision or
+	// defaultProjectTrust, so a pi starting in a project already trusted fires
+	// it and asks nothing — and reporting "input" there left the session
+	// reading "needs you" until its first turn. pi asks, when it does, through
+	// the ui of the very context it hands this event, so that is where to
+	// watch: "input" while a question through it is up, and the state before
+	// it once it is answered. (pi's ui_prompt_start/end do not cover it: they
+	// come only from an extension's own ctx.ui.) A pi whose context has no ui
+	// to watch: "input" here, as before, since it may still ask.
+	//
+	// Stay out of the decision itself: "undecided" lets pi decide or ask, as
+	// it would anyway.
 	pi.on("project_trust", (_e, ctx) => {
-		report("input", ctx);
+		if (!watchAsks((ctx as { ui?: Record<string, unknown> } | undefined)?.ui)) report("input", ctx);
 		return { trusted: "undecided" as const };
 	});
+
+	/** Wrap ui's questions so each reports "input" for as long as it is up. */
+	const watchAsks = (ui: Record<string, unknown> | undefined): boolean => {
+		if (!ui || typeof ui.select !== "function") return false;
+		for (const name of ["select", "confirm", "input"]) {
+			const ask = ui[name];
+			if (typeof ask !== "function") continue;
+			try {
+				ui[name] = (...args: unknown[]) => whileAsking(() => ask.apply(ui, args));
+			} catch {
+				return false; // a frozen ui: watch nothing
+			}
+		}
+		return true;
+	};
+
+	const whileAsking = async <T>(ask: () => Promise<T>): Promise<T> => {
+		// "ready" is no turn's state (the hook keeps it apart), so after a
+		// question asked as pi starts, the state to go back to is pi at rest.
+		const before = last?.state === undefined || last.state === "ready" ? "done" : last.state;
+		report("input");
+		try {
+			return await ask();
+		} finally {
+			// Unless something newer was said meanwhile, which stands.
+			if (last?.state === "input") report(before);
+		}
+	};
 
 	// ---- 2. offer reminal's tools to the model ------------------------------
 

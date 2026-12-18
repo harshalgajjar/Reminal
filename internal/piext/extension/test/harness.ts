@@ -493,6 +493,55 @@ for (let round = 0; round < 12; round++) {
 	assert.equal(got, "done", `round ${round}: a finished turn left the session reading ${got}`);
 }
 
+// pi fires project_trust BEFORE it reads the saved decision or
+// defaultProjectTrust (pi 1.10.0, dist/core/project-trust.js:25-38), so the
+// event alone asks nothing: a pi starting in a project already trusted fires it
+// and goes straight on. It asks only by calling select on the very context it
+// handed the event (:53, :10). A stand-in for that context, as pi builds it
+// (dist/cli/project-trust.js):
+function trustContext(select: (...args: unknown[]) => Promise<unknown>) {
+	return { cwd: "/project", mode: "tui", hasUI: true, ui: { select, confirm: select, input: select, notify() {} } };
+}
+async function fireTrust(on: ReturnType<typeof fakePi>, ctx: unknown) {
+	const out = [];
+	for (const h of on.handlers.get("project_trust") ?? []) out.push(await h({ type: "project_trust", cwd: "/project" }, ctx));
+	return out;
+}
+
+// Trusted already: project_trust, nothing asked, then pi is up. The session must
+// not read "needs you" — nothing is waiting on anyone.
+{
+	const seen = new Set<string>();
+	const ctx = trustContext(async () => assert.fail("nothing should ask here"));
+	assert.deepEqual(await fireTrust(b, ctx), [{ trusted: "undecided" }]);
+	await b.emit("session_start", { type: "session_start", reason: "startup" });
+	for (let i = 0; i < 30; i++) {
+		try {
+			seen.add(JSON.parse(fs.readFileSync(statePath, "utf8")).state);
+		} catch {
+			// not written
+		}
+		await new Promise((r) => setTimeout(r, 50));
+	}
+	assert.ok(!seen.has("input"), `a trusted project, nothing asked, read as needing you (${[...seen]})`);
+}
+
+// Really asked, as a pi starts: "input" while the prompt is up, and once it is
+// answered, back off it. Nothing came before it, so it lands on pi at rest.
+{
+	const t = fakePi();
+	reminalExtension(t.pi);
+	fs.rmSync(statePath, { force: true });
+	let answer: (v: string) => void = () => {};
+	const ctx = trustContext(() => new Promise((r) => { answer = r; }));
+	assert.deepEqual(await fireTrust(t, ctx), [{ trusted: "undecided" }]);
+	const asked = ctx.ui.select("Trust project folder?", ["Trust", "Do not trust"], { blockedKind: "permission" });
+	assert.equal(await settlesOn("input"), "input", "a trust prompt on screen should read as needing you");
+	answer("Trust");
+	assert.equal(await asked, "Trust", "the answer has to reach pi unchanged");
+	assert.equal(await settlesOn("done"), "done", "an answered trust prompt left the session reading needs you");
+}
+
 fs.rmSync(statePath, { force: true });
 delete process.env.REMINAL_SESSION;
 
