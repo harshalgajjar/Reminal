@@ -15,12 +15,11 @@ import (
 	"time"
 )
 
-// A session that went quiet after a long coloured output gets a fresh
-// terminal for its copy of the screen, holding the same screen and
-// scrollback: a wasm instance never gives memory back, so what the output
-// and the restore dumps' reads of it took is the session's for good, unless
-// the instance is made again. Made again, nothing a viewer or a dump is
-// given differs.
+// A session that went quiet after a long coloured output, then cleared its
+// scrollback, gets a fresh terminal for its copy of the screen, holding the
+// same screen and scrollback: a wasm instance never gives memory back, so
+// what the output took is the session's for good, unless the instance is
+// made again. Made again, nothing a viewer or a dump is given differs.
 func TestAQuietSessionGetsAFreshTerminalWithTheSameScreen(t *testing.T) {
 	isolateHome(t)
 	out := filepath.Join(t.TempDir(), "out")
@@ -35,7 +34,7 @@ func TestAQuietSessionGetsAFreshTerminalWithTheSameScreen(t *testing.T) {
 	if err := os.WriteFile(out, []byte(b.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	a := quietShell(t, `read go; cat `+out+`; printf '\033[1;33m$ \033[0m'`)
+	a := quietShell(t, `read go; cat `+out+`; printf '\033[H\033[2J\033[3Jafter the clear\n\033[1;33m$ \033[0m'`)
 	a.sessionID, a.pin = "QUIET002", "123456"
 	a.scrollbackLines = 10000
 	a.screenMu.Lock()
@@ -51,7 +50,7 @@ func TestAQuietSessionGetsAFreshTerminalWithTheSameScreen(t *testing.T) {
 		a.screenMu.Lock()
 		r := a.screen.Render()
 		a.screenMu.Unlock()
-		if strings.Contains(r, "00029999") && strings.Contains(r, "$ ") {
+		if strings.Contains(r, "after the clear") && strings.Contains(r, "$ ") {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -76,16 +75,16 @@ func TestAQuietSessionGetsAFreshTerminalWithTheSameScreen(t *testing.T) {
 
 	a.saveRestore() // output since the last dump: dumped, the history read
 	before := look()
-	a.screenMu.Lock()
-	t0 := a.screen.t
-	a.screenMu.Unlock()
+	grown := a.screen.t.MemorySize()
 
 	a.saveRestore() // nothing since: the session is quiet
-	a.screenMu.Lock()
-	fresh := a.screen.t != t0
-	a.screenMu.Unlock()
-	if !fresh {
-		t.Fatal("a quiet session still has the terminal its output grew: its memory is never given back")
+	now := a.screen.t.MemorySize()
+	t.Logf("its terminal held %.1f MiB, made again %.1f MiB", float64(grown)/(1<<20), float64(now)/(1<<20))
+	if grown < 16<<20 {
+		t.Fatalf("fixture: the output grew the terminal to %.1f MiB only", float64(grown)/(1<<20))
+	}
+	if now > grown/4 {
+		t.Fatalf("a quiet session still holds %.1f MiB of the %.1f its output grew: its memory is never given back", float64(now)/(1<<20), float64(grown)/(1<<20))
 	}
 	after := look()
 	if !slices.Equal(after.history, before.history) {

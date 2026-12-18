@@ -63,6 +63,13 @@ type sessionScreen struct {
 	// count.rows rows: kept so a resize need not format all of it
 	// (HistoryLines).
 	count lineCount
+	// savedCursor says a program saved the cursor (DECSC) since the terminal
+	// was made: what a terminal made again (Renew) would not carry.
+	savedCursor bool
+	// renewAt is the memory its terminal is renewed past (Renew): what it
+	// held when it was made or last renewed, or last could not be, and
+	// renewSlack more.
+	renewAt uint64
 }
 
 // newSessionScreen is a screen of cols by rows keeping at most maxLines of
@@ -75,7 +82,7 @@ func newSessionScreen(cols, rows, maxLines int) (*sessionScreen, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &sessionScreen{t: t, maxLines: maxLines}, nil
+	return &sessionScreen{t: t, maxLines: maxLines, renewAt: t.MemorySize() + renewSlack}, nil
 }
 
 // defaultScreenLines bounds the scrollback when no limit was set.
@@ -96,6 +103,9 @@ func (s *sessionScreen) Write(p []byte) (int, error) {
 	// is read with the start of this one too.
 	seam := append(s.tail, p[:min(len(p), altTail)]...)
 	sw := entersAltScreen(p) || entersAltScreen(seam)
+	if savesCursor(p) || savesCursor(seam) {
+		s.savedCursor = true
+	}
 	if len(p) >= altTail {
 		s.tail = append(s.tail[:0], p[len(p)-altTail:]...)
 	} else {
@@ -130,6 +140,37 @@ func entersAltScreen(p []byte) bool {
 		}
 	}
 	return false
+}
+
+// savesCursor says p saves the cursor: DECSC (ESC 7) or SCOSC (CSI s).
+func savesCursor(p []byte) bool {
+	return bytes.Contains(p, []byte("\x1b7")) || bytes.Contains(p, []byte("\x1b[s"))
+}
+
+// renewSlack is how much more memory than it held when made (or last
+// renewed) its terminal holds before it is renewed: below it, making it
+// again is work for little.
+const renewSlack = 8 << 20
+
+// Renew makes its terminal again, holding the same (vtwasm.Renew), once it
+// holds renewSlack more memory than when it was made or last renewed: a
+// wasm instance never gives memory back, so what a burst of output, and the
+// reads of it, grew stays the session's until it is. Not after a program
+// saved the cursor (savedCursor), which the terminal made again would not
+// carry. Nothing it shows changes, so nothing kept of it (gen) does. It
+// says whether it was made again.
+func (s *sessionScreen) Renew() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.savedCursor || s.t.MemorySize() < s.renewAt {
+		return false
+	}
+	err := s.t.Renew()
+	// Renewed or not, not tried again until it grows by as much again:
+	// one that could not be (its state, or one not made the same) is
+	// formatted whole for nothing each time.
+	s.renewAt = s.t.MemorySize() + renewSlack
+	return err == nil
 }
 
 // decset is a DEC private mode set, its modes captured.

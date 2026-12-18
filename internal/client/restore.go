@@ -170,6 +170,23 @@ func (a *Agent) saveRestore() {
 				a.restoreSeq = seq
 			}
 		}
+	} else {
+		a.renewScreen()
+	}
+}
+
+// renewScreen makes the session's copy of its screen a fresh terminal,
+// holding the same, once a save finds no output since the last dump
+// (restoreSaveEvery or more of quiet) and its terminal has grown
+// (sessionScreen.Renew): the memory a burst of output and the dumps' reads
+// of it took is given back. The renew's own garbage (its copy of the whole
+// terminal, formatted) is handed back too, on a goroutine of its own.
+func (a *Agent) renewScreen() {
+	a.screenMu.Lock()
+	renewed := a.screen != nil && a.screen.Renew()
+	a.screenMu.Unlock()
+	if renewed {
+		go freeOSMemory()
 	}
 }
 
