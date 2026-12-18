@@ -182,6 +182,15 @@ func TestABurstOfRevokesRestartsOnce(t *testing.T) {
 	}
 }
 
+// shortRekeyTimings shortens RekeySessions' budget and its pause between
+// tries for one test, and puts them back when it ends.
+func shortRekeyTimings(t *testing.T, within, every time.Duration) {
+	t.Helper()
+	origWithin, origEvery := rekeyConfirmWithin, rekeyRetryEvery
+	rekeyConfirmWithin, rekeyRetryEvery = within, every
+	t.Cleanup(func() { rekeyConfirmWithin, rekeyRetryEvery = origWithin, origEvery })
+}
+
 // fakeControl serves a control socket at the pid's path that answers each
 // verb from replies; what it returns lists the verbs it was sent.
 func fakeControl(t *testing.T, pid int, replies map[string]string) func() string {
@@ -256,9 +265,7 @@ func TestRekeySessionsReportsEverySession(t *testing.T) {
 	}
 	isolateShortHome(t)
 	// A short retry budget so the unreachable stand-in is given up on quickly.
-	origWithin, origEvery := rekeyConfirmWithin, rekeyRetryEvery
-	rekeyConfirmWithin, rekeyRetryEvery = time.Second, 50*time.Millisecond
-	t.Cleanup(func() { rekeyConfirmWithin, rekeyRetryEvery = origWithin, origEvery })
+	shortRekeyTimings(t, time.Second, 50*time.Millisecond)
 	old := rekeyStandIn(t)
 	cur := rekeyStandIn(t)
 	gone := rekeyStandIn(t)
@@ -660,9 +667,7 @@ func TestRekeySessionsRetriesASessionMidRestart(t *testing.T) {
 		t.Skip("starts a stand-in process")
 	}
 	isolateShortHome(t)
-	origWithin, origEvery := rekeyConfirmWithin, rekeyRetryEvery
-	rekeyConfirmWithin, rekeyRetryEvery = 3*time.Second, 50*time.Millisecond
-	t.Cleanup(func() { rekeyConfirmWithin, rekeyRetryEvery = origWithin, origEvery })
+	shortRekeyTimings(t, 3*time.Second, 50*time.Millisecond)
 
 	pid := rekeyStandIn(t) // alive, its control socket not up yet
 	if err := session.WriteActive(session.Active{ID: "MIDRST01", PID: pid}); err != nil {
@@ -692,9 +697,7 @@ func TestRekeySessionsFollowsARestartedSuccessor(t *testing.T) {
 		t.Skip("starts a stand-in process")
 	}
 	isolateShortHome(t)
-	origWithin, origEvery := rekeyConfirmWithin, rekeyRetryEvery
-	rekeyConfirmWithin, rekeyRetryEvery = 3*time.Second, 50*time.Millisecond
-	t.Cleanup(func() { rekeyConfirmWithin, rekeyRetryEvery = origWithin, origEvery })
+	shortRekeyTimings(t, 3*time.Second, 50*time.Millisecond)
 
 	// The session as first read: a live process, no control socket yet.
 	c := exec.Command(os.Args[0])
@@ -736,9 +739,7 @@ func TestRekeySessionsReportsAnEndedSessionSeparately(t *testing.T) {
 		t.Skip("starts a stand-in process")
 	}
 	isolateShortHome(t)
-	origWithin, origEvery := rekeyConfirmWithin, rekeyRetryEvery
-	rekeyConfirmWithin, rekeyRetryEvery = time.Second, 50*time.Millisecond
-	t.Cleanup(func() { rekeyConfirmWithin, rekeyRetryEvery = origWithin, origEvery })
+	shortRekeyTimings(t, time.Second, 50*time.Millisecond)
 
 	c := exec.Command(os.Args[0])
 	c.Env = append(os.Environ(), "REMINAL_TEST_STAND_IN=1")
@@ -776,9 +777,7 @@ func TestRekeySessionsWaitsThroughAMissingRecord(t *testing.T) {
 		t.Skip("starts a stand-in process")
 	}
 	isolateShortHome(t)
-	origWithin, origEvery := rekeyConfirmWithin, rekeyRetryEvery
-	rekeyConfirmWithin, rekeyRetryEvery = 3*time.Second, 50*time.Millisecond
-	t.Cleanup(func() { rekeyConfirmWithin, rekeyRetryEvery = origWithin, origEvery })
+	shortRekeyTimings(t, 3*time.Second, 50*time.Millisecond)
 
 	c := exec.Command(os.Args[0])
 	c.Env = append(os.Environ(), "REMINAL_TEST_STAND_IN=1")
