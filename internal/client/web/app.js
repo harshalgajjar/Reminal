@@ -8569,6 +8569,12 @@
         }
         paint(cols, rows);
       }
+      // What was reported is forgotten: the agent asked for it again (it
+      // forgot it when a viewer left), so the next report goes whatever it says.
+      function forgetReported() {
+        lastReportC = lastReportR = 0;
+        lastReportAway = null;
+      }
       // parked: a warm socket being unparked, whose agent is not live to
       // this page yet but takes the resize behind the unpark (resumeWarm).
       function report(wrap, parked) {
@@ -8604,8 +8610,7 @@
         },
         adoptPty(c, r) {
           if (c === 0 && r === 0) {
-            lastReportC = lastReportR = 0;
-            lastReportAway = null;
+            forgetReported();
             ptyC = ptyR = 0;
             sync();
             return;
