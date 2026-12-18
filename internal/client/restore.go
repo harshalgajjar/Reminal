@@ -170,6 +170,26 @@ func (a *Agent) saveRestore() {
 				a.restoreSeq = seq
 			}
 		}
+	} else {
+		a.forgetRenderedHistory()
+	}
+}
+
+// forgetRenderedHistory lets go of the history rendered for the last dump,
+// once a save finds no output since it (restoreSaveEvery or more of quiet):
+// kept for the next dump, it was megabytes held for as long as the session
+// stayed quiet, and the next dump, or join, renders it again, the same. The
+// joins' copies made from it go with it. Held by the screen too
+// (sessionScreen.ForgetHistory): the dump's cache is the screen's slice, and
+// letting go of one alone freed nothing.
+func (a *Agent) forgetRenderedHistory() {
+	a.screenMu.Lock()
+	defer a.screenMu.Unlock()
+	a.histCache, a.histKey = nil, ""
+	a.joinDeduped, a.joinDedupedKey = nil, ""
+	a.joinFinal, a.joinFinalKey = nil, ""
+	if a.screen != nil {
+		a.screen.ForgetHistory()
 	}
 }
 

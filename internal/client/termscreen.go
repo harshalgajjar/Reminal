@@ -278,6 +278,21 @@ func (s *sessionScreen) historyLocked() []string {
 	return s.history
 }
 
+// ForgetHistory lets go of the history as last rendered (History), which is
+// rendered again when next asked for, the same: a long coloured scrollback
+// is megabytes of it, held for nothing while the session is quiet. Not while
+// a program is on the alternate screen, where the history is the one kept
+// from the main screen (mainHistory) and cannot be rendered again.
+func (s *sessionScreen) ForgetHistory() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.t.AltScreen() {
+		return
+	}
+	s.history, s.historyKey, s.historyGen = nil, "", 0
+	s.mainHistory, s.mainHistoryKey = nil, ""
+}
+
 // HistoryKey names History's content: the same while what scrolled off is
 // the same, however the screen below it changed.
 func (s *sessionScreen) HistoryKey() string {
