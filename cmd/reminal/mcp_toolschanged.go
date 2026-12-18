@@ -77,6 +77,16 @@ func toolsKey(tools []map[string]any) string {
 	return strings.Join(names, "\n")
 }
 
+// mcpToolListBuild builds the list for the watch. A variable so a test can
+// count the builds.
+var mcpToolListBuild = mcpToolList
+
+// mcpWatchKey is how one server's watch names the list a client would get
+// now.
+func mcpWatchKey() func() string {
+	return func() string { return toolsKey(mcpToolListBuild()) }
+}
+
 // toolsWatch remembers which list the client was last given, or last told
 // about, and tells it when the list it would get now is a different one.
 type toolsWatch struct {
