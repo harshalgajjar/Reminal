@@ -120,8 +120,9 @@ jobs:
       - name: Test the own-this-machine question
         run: node --test scripts/own-machine-ask.test.mjs
 
-      - name: Test
-        run: go test ./...
+      # internal/client runs in the client job's shards, both ways.
+      - name: Test (every package but internal/client)
+        run: go test $(go list ./... | grep -vx 'reminal/internal/client')
 
       # The direct channel's terminal rules (scripts/term-channel-test/
       # mutations.sh): each one undone in a copy has to make its test fail.
@@ -131,14 +132,43 @@ jobs:
       # The window mirror carries state shared between the capture loop, the
       # daemon's per-connection goroutines and a geometry probe, so races here
       # are the kind that surface as a frozen picture rather than a crash.
-      - name: Test with the race detector
-        run: go test -race ./...
+      - name: Test with the race detector (every package but internal/client)
+        run: go test -race $(go list ./... | grep -vx 'reminal/internal/client')
       # third_party/ultraviolet is a module of its own (the root go.mod's
       # replace points at it), so ./... above leaves it out: its tests,
       # with reminal's line-move checks, run here.
       - name: Test the ultraviolet copy
         working-directory: third_party/ultraviolet
         run: go vet ./... && go test -race ./...
+
+  # internal/client, plainly and under the race detector, in four shards side
+  # by side, split by its tests' measured times (scripts/ci/shard.sh), as
+  # release.yml runs it. In one go test the package took 511-575 s under
+  # -race on these runners, against go's 10 m a package: a slower runner
+  # cut it off ("panic: test timed out"), naming whichever test was running.
+  # client-sharded.test.sh keeps every workflow from running it whole again.
+  client:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    name: client (${{ matrix.shard }}/4)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: true
+      - name: Test, and with the race detector (internal/client, shard ${{ matrix.shard }} of 4)
+        run: |
+          set -e
+          # The split itself checked once a run: every test in one shard,
+          # and no workflow running the package whole.
+          if [ ${{ matrix.shard }} = 1 ]; then sh scripts/ci/shard.test.sh; sh scripts/ci/client-sharded.test.sh; fi
+          re=$(sh scripts/ci/shard.sh 4 ${{ matrix.shard }})
+          go test -run "$re" ./internal/client
+          go test -race -run "$re" ./internal/client
 
   # The relay Worker's TypeScript, checked the way it is deployed. The Go
   # tests above never compile it, so a type error in cloudflare/src could

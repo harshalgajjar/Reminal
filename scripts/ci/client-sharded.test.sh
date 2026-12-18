@@ -12,7 +12,8 @@
 # A go test line in a step of the root module (no working-directory) that
 # names ./... or ./internal/client and no -run of its own is a whole-package
 # run, and fails here. A -run (the shard's pattern, or a handful of tests)
-# keeps it a part.
+# keeps it a part, and so does a package list with internal/client taken
+# out (go list ./... | grep -vx 'reminal/internal/client').
 #
 #   sh scripts/ci/client-sharded.test.sh [WORKFLOW...]   (default: ci.yml, release.yml)
 set -eu
@@ -25,7 +26,7 @@ for wf in "$@"; do
     /^[[:space:]]*-[[:space:]]+(name|uses|run):/ { wd = "" }
     /^[[:space:]]*working-directory:/ { wd = $2 }
     /^[[:space:]]*#/ { next }
-    /go test/ && wd == "" && !/-run[[:space:]=]/ && (/\.\/\.\.\./ || /\.\/internal\/client([[:space:]\/]|$)/) { print FILENAME ":" NR ": " $0 }
+    /go test/ && wd == "" && !/-run[[:space:]=]/ && !/grep -vx .reminal\/internal\/client/ && (/\.\/\.\.\./ || /\.\/internal\/client([[:space:]\/]|$)/) { print FILENAME ":" NR ": " $0 }
   ' "$wf")
   if [ -n "$bad" ]; then
     printf 'FAIL %s runs the whole of internal/client in one go test (shard it: scripts/ci/shard.sh):\n%s\n' "$(basename "$wf")" "$bad"
