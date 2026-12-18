@@ -14,10 +14,12 @@ import (
 // alone (GOGC 100) an idle session host's heap sat at half again what was
 // live, some 31 MB against 19. Soft: a process that needs more takes it,
 // collecting more often as it does, and the runtime holds collection to at
-// most half its CPU. Measured idle, a 20 MiB limit was under what a session
-// host keeps live and collected some 50 times a minute; this one leaves room
-// above it.
-const defaultMemoryLimit = 30 << 20
+// most half its CPU. Measured (200x50, `seq 1 200000`, 57 MB of coloured
+// output, idle after each): at 20 and 30 MiB a session host idle after the
+// coloured output collected some 40-50 times a minute, under the limit with
+// what it keeps live; at 40 MiB it collects as often as with none (0.3 a
+// minute) and still starts at 28 MB instead of 44.
+const defaultMemoryLimit = 40 << 20
 
 func init() { setDefaultMemoryLimit() }
 
