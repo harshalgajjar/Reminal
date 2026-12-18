@@ -33,7 +33,7 @@ const harnessLimited = "limited"
 // first letter or digit, lowercase, all whitespace removed (as the login
 // notices are read: Claude Code draws its spaces as cursor movements).
 type limitNotice struct {
-	re *regexp.Regexp
+	re *lazyRegexp
 	// whole: the notice is its row's to its end — what follows its words is
 	// only when it resets, nothing more — read with the rows it wraps onto.
 	// A sentence that starts with its words and goes on is an agent's own
@@ -118,7 +118,7 @@ func onGlyph(glyph string, ns []limitNotice) []limitNotice {
 func notices(res ...string) []limitNotice {
 	out := make([]limitNotice, len(res))
 	for i, r := range res {
-		out[i] = limitNotice{re: regexp.MustCompile("^(?:" + r + ")")}
+		out[i] = limitNotice{re: lazyRE("^(?:" + r + ")")}
 	}
 	return out
 }
@@ -246,7 +246,7 @@ const claudeNoticeGlyphs = "⎿∷"
 func wholeRows(end string, res ...string) []limitNotice {
 	out := make([]limitNotice, len(res))
 	for i, r := range res {
-		out[i] = limitNotice{re: regexp.MustCompile("^(?:" + r + ")" + end + "$"), whole: true}
+		out[i] = limitNotice{re: lazyRE("^(?:" + r + ")" + end + "$"), whole: true}
 	}
 	return out
 }
