@@ -191,6 +191,31 @@ func shortRekeyTimings(t *testing.T, within, every time.Duration) {
 	t.Cleanup(func() { rekeyConfirmWithin, rekeyRetryEvery = origWithin, origEvery })
 }
 
+// A sign-out started in the background and not waited for (a self-revoke's,
+// handleDirRevokeSelf: go RekeySessions()) can still be trying a session
+// when another test shortens the timings for itself. Its reads of the budget
+// and of the pause between tries must not race that change: the race
+// detector caught exactly this in a CI shard (a revoke-self test's sign-out
+// still running under the next rekey test).
+func TestRekeyTimingsChangeWhileASignOutRuns(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts a stand-in process")
+	}
+	isolateShortHome(t)
+	shortRekeyTimings(t, time.Second, 5*time.Millisecond)
+	pid := rekeyStandIn(t) // alive, no socket: the sign-out keeps retrying it
+	if err := session.WriteActive(session.Active{ID: "BGRACE01", PID: pid}); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { RekeySessions(); close(done) }() // in the background, as a self-revoke starts it
+	for i := 0; i < 20; i++ {
+		time.Sleep(10 * time.Millisecond)
+		shortRekeyTimings(t, time.Second, time.Duration(5+i%3)*time.Millisecond) // a test setting its own
+	}
+	<-done
+}
+
 // fakeControl serves a control socket at the pid's path that answers each
 // verb from replies; what it returns lists the verbs it was sent.
 func fakeControl(t *testing.T, pid int, replies map[string]string) func() string {
