@@ -52,6 +52,12 @@ for n in claude qwen gemini opencode pi; do
     echo " $HARNESSES " | grep -q " $n:" || continue
     eventually 40 has_conv $(id $n); c=$(record $(id $n) conv); eval "CONV_$n=$c"; [ -n "$c" ] && ok "$n: its hook reported conversation $c" || fail "$n: no conversation id"
 done
+# codex has no hook: its record names the conversation its own process holds.
+if echo " $HARNESSES " | grep -q " codex:"; then
+    conv_saved() { [ -n "$(restore_field $(id codex) conv)" ]; }
+    eventually 40 conv_saved; CONV_codex=$(restore_field $(id codex) conv)
+    [ -n "$CONV_codex" ] && ok "codex: its record names conversation $CONV_codex" || fail "codex: its record names no conversation"
+fi
 
 reboot_box || exit 1
 ok "box rebooted with all of them mid-conversation"
@@ -69,8 +75,8 @@ resume_of() {
     case $1 in
         claude) echo "claude --resume $CONV_claude" ;;
         qwen) echo "qwen --resume $CONV_qwen" ;;
-        gemini) echo "gemini --resume latest" ;;
-        codex) echo "codex resume ${CODEX_EXTRA:+$CODEX_EXTRA }--last" ;;
+        gemini) echo "gemini --resume $CONV_gemini" ;;
+        codex) echo "codex resume ${CODEX_EXTRA:+$CODEX_EXTRA }$CONV_codex" ;;
         opencode) echo "opencode --session $CONV_opencode" ;;
         pi) echo "pi --session $CONV_pi" ;;
         cursor) echo "cursor-agent --continue" ;;

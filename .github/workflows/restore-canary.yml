@@ -1,0 +1,64 @@
+# Each night, the restore of every agent reminal resumes, against the LATEST
+# release of each (scripts/restore-harness-test builds its agents' image
+# from npm with no versions pinned): one session of each in its folder, then
+# three of one agent in one folder, each back on its own conversation after
+# a daemon restart and a reboot. A new release that changes what reminal
+# reads of an agent's own store fails here, and an issue says so, before a
+# person's restore meets it. The readers' contract tests (the fields they
+# read, from real files' shapes) run first.
+name: restore-canary
+
+on:
+  schedule:
+    - cron: "41 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+      - name: What each agent's store reader reads
+        run: go test ./internal/client -run 'Store|ConvByPrompts|LiveConv|ExactConv|EveryResumable|TheLinesSent' -count=1
+
+  restore:
+    needs: contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Each agent alone in its folder, across a reboot
+        run: scripts/restore-harness-test/run.sh
+      - name: Three of one agent in one folder, each back on its own
+        run: |
+          for plan in "claude:3" "codex:3" "gemini:3" "qwen:3" "pi:3" "opencode:3"; do
+            echo "::group::$plan"
+            scripts/restore-harness-test/run.sh up
+            PLAN="$plan" scripts/restore-harness-test/check-multi.sh
+            echo "::endgroup::"
+          done
+      - name: The agents' versions it ran with
+        if: always()
+        run: docker run --rm --entrypoint sh reminal-harnesses -c 'for a in claude codex gemini qwen opencode pi; do printf "%-9s %s\n" $a "$($a --version 2>&1 | head -1)"; done' || true
+      - name: Say so in an issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Restore canary failed: an agent's latest release"
+          n=$(gh issue list --state open --label restore-canary --json number --jq '.[0].number' || true)
+          body="The nightly restore against each agent's latest release failed: $RUN"
+          if [ -n "$n" ]; then gh issue comment "$n" --body "$body"
+          else gh label create restore-canary --color B60205 >/dev/null 2>&1 || true
+               gh issue create --title "$title" --label restore-canary --body "$body"; fi
+      - name: Clean up
+        if: always()
+        run: scripts/restore-harness-test/run.sh down || true
