@@ -1454,6 +1454,44 @@ func (a *Agent) syncSizeToPTY() {
 
 // coalesceViewerResize records one viewer's wrap and resizes the PTY to
 // the min of every wrap once the viewport is quiet. See viewersize.go.
+// takeResize takes one viewer's resize report, on stream.
+func (a *Agent) takeResize(stream uint32, rs protocol.Message) {
+	if rs.Cols == 0 || rs.Rows == 0 {
+		// No size: a tab whose terminal has nothing to measure (a view in
+		// its place) says only whether it is in sight. Its tab is here all
+		// the same. Never sizes the terminal.
+		if rs.Viewer == "" {
+			return
+		}
+		a.peerViewerSeen(rs.Viewer)
+		a.noteStreamViewer(stream, rs.Viewer)
+		if a.sight.note(rs.Viewer, rs.Away) {
+			a.updateActiveViewers(int(a.curViewers.Load()))
+		}
+		return
+	}
+	// Each viewer reports its viewport (tagged with a per-tab id).
+	// The PTY becomes min(widths)×min(heights) of the CURRENT
+	// reports, so a laptop cannot overwrite a phone's keyboard-
+	// open height and hide the input, and a closed keyboard can
+	// still grow the PTY back. Reset happens when the last
+	// viewer leaves (TypeClosed below).
+	a.coalesceViewerResize(rs.Viewer, rs.Cols, rs.Rows)
+	// Its tab is here, on the relay, on this stream: its direct
+	// channel's grace ends, and the stream is its (term_link binds to it).
+	a.peerViewerSeen(rs.Viewer)
+	a.noteStreamViewer(stream, rs.Viewer)
+	if a.sight.note(rs.Viewer, rs.Away) {
+		a.updateActiveViewers(int(a.curViewers.Load()))
+	}
+	// Do not rebroadcast the PTY just because this wrap differs
+	// from it. Web viewers already paint min(wrap, last PTY);
+	// rebroadcasting on every mismatch re-enters adoptPty and
+	// can ResizeObserver-report the painted grid as a new wrap.
+	// applyEffectiveSize broadcasts when the PTY actually moves;
+	// TypeConnected publishes it to a joining tab.
+}
+
 func (a *Agent) coalesceViewerResize(id string, cols, rows uint16) {
 	if cols < minTermCols || rows < minTermRows {
 		sizeLog("drop %s %dx%d (min is %dx%d)", id, cols, rows, minTermCols, minTermRows)
@@ -3614,29 +3652,10 @@ func (a *Agent) runReader(conn *websocket.Conn, cursorCh chan uint64) error {
 				continue
 			}
 			var rs protocol.Message
-			if json.Unmarshal(plaintext, &rs) != nil || rs.Cols == 0 || rs.Rows == 0 {
+			if json.Unmarshal(plaintext, &rs) != nil {
 				continue
 			}
-			// Each viewer reports its viewport (tagged with a per-tab id).
-			// The PTY becomes min(widths)×min(heights) of the CURRENT
-			// reports, so a laptop cannot overwrite a phone's keyboard-
-			// open height and hide the input, and a closed keyboard can
-			// still grow the PTY back. Reset happens when the last
-			// viewer leaves (TypeClosed below).
-			a.coalesceViewerResize(rs.Viewer, rs.Cols, rs.Rows)
-			// Its tab is here, on the relay, on this stream: its direct
-			// channel's grace ends, and the stream is its (term_link binds to it).
-			a.peerViewerSeen(rs.Viewer)
-			a.noteStreamViewer(msg.Stream, rs.Viewer)
-			if a.sight.note(rs.Viewer, rs.Away) {
-				a.updateActiveViewers(int(a.curViewers.Load()))
-			}
-			// Do not rebroadcast the PTY just because this wrap differs
-			// from it. Web viewers already paint min(wrap, last PTY);
-			// rebroadcasting on every mismatch re-enters adoptPty and
-			// can ResizeObserver-report the painted grid as a new wrap.
-			// applyEffectiveSize broadcasts when the PTY actually moves;
-			// TypeConnected publishes it to a joining tab.
+			a.takeResize(msg.Stream, rs)
 		case protocol.TypeResume:
 			// FromSeq is the highest seq the viewer has received. We replay
 			// everything with Seq > FromSeq, so the next seq to send is FromSeq+1.

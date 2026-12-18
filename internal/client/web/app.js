@@ -8413,6 +8413,7 @@
       // handshake), which has been told nothing yet — told at once, even
       // when this screen's size is the one the last session was told.
       let lastReportC = 0, lastReportR = 0, lastReportAway = null, lastReportKey = null;
+      let lastSightAway = null, lastSightKey = null; // the sight last said, with a size or alone (reportSight)
       // The PTY an agent said it has, under its key: another session's is
       // no limit on this one's grid.
       let ptyC = 0, ptyR = 0, ptyKey = null;
@@ -8569,6 +8570,24 @@
         }
         paint(cols, rows);
       }
+      // What was reported is forgotten: the agent asked for it again (it
+      // forgot it when a viewer left), so the next report goes whatever it says.
+      function forgetReported() {
+        lastReportC = lastReportR = 0;
+        lastReportAway = null;
+        lastSightAway = null;
+      }
+      // A terminal with no size to report (a view that takes its place leaves
+      // nothing to measure) still says whether it is in sight: a report with
+      // no size, which the agent reads for its sight alone. Unsaid, the agent
+      // took a covered tab as looking, and after a leave (it forgets every
+      // report) or a re-attach it never heard otherwise.
+      function reportSight(away) {
+        if (cryptoKey === lastSightKey && away === lastSightAway) return null;
+        lastSightAway = away;
+        lastSightKey = cryptoKey;
+        return send({ type: 'resize', cols: 0, rows: 0, away });
+      }
       // parked: a warm socket being unparked, whose agent is not live to
       // this page yet but takes the resize behind the unpark (resumeWarm).
       function report(wrap, parked) {
@@ -8576,13 +8595,15 @@
         // encrypt, and a report remembered as sent is never sent again.
         if (!ownsTerminal || (!agentLive && !parked) || !cryptoKey) return null;
         if (!wrap) wrap = measure();
-        if (!wrap) return null;
         const away = !TermSight.inSight();
+        if (!wrap) return reportSight(away);
         if (cryptoKey === lastReportKey && wrap.cols === lastReportC && wrap.rows === lastReportR && away === lastReportAway) return null;
         lastReportC = wrap.cols;
         lastReportR = wrap.rows;
         lastReportAway = away;
         lastReportKey = cryptoKey;
+        lastSightAway = away; // said with the size
+        lastSightKey = cryptoKey;
         sizeTrace('send', wrap.cols, wrap.rows);
         return send({ type: 'resize', cols: wrap.cols, rows: wrap.rows, away });
       }
@@ -8604,8 +8625,7 @@
         },
         adoptPty(c, r) {
           if (c === 0 && r === 0) {
-            lastReportC = lastReportR = 0;
-            lastReportAway = null;
+            forgetReported();
             ptyC = ptyR = 0;
             sync();
             return;

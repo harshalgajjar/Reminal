@@ -64,6 +64,12 @@ jobs:
       - name: Test keys typed once across a slow reconnect
         run: node --test scripts/slow-link-keys-once.test.mjs
 
+      # A covered terminal says it is away though it has no size to report,
+      # and again when asked after a leave or on a re-attach (the page's
+      # report lifted from app.js): plain Node.
+      - name: Test a covered terminal stays away
+        run: node --test scripts/away-survives-reattach.test.mjs
+
       # Ctrl+V pastes on Windows and Linux, never a lone ^V (the page's key
       # handler lifted from app.js): plain Node.
       - name: Test Ctrl+V pastes
