@@ -284,7 +284,7 @@ func RekeySessions() RekeyResult {
 	// the caller's limit. Reported in the records' order.
 	kind := make([]int, len(recs)) // 0 skipped, 1 restarted, 2 current, 3 unreached, 4 ended
 	why := make([]string, len(recs))
-	deadline := time.Now().Add(rekeyConfirmWithin)
+	deadline := time.Now().Add(rekeyConfirmWithin.Load())
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, rekeyAtOnce)
 	for i, r := range recs {
@@ -341,7 +341,7 @@ func RekeySessions() RekeyResult {
 					kind[i] = 3 // could not confirm it re-keyed within the budget
 					return
 				}
-				time.Sleep(rekeyRetryEvery)
+				time.Sleep(rekeyRetryEvery.Load())
 			}
 		}(i, r)
 	}
@@ -370,12 +370,22 @@ const rekeyAtOnce = session.AskAtOnce
 // not answer or confirm at once — one mid a hot restart, its control socket
 // briefly down — before reporting it unreached. Comfortably covers the
 // re-exec settle plus the session's own re-key restart, and stays well inside
-// the caller's time limit. rekeyRetryEvery is the pause between tries. A var so
-// a test can shorten it.
-var (
-	rekeyConfirmWithin = 8 * time.Second
-	rekeyRetryEvery    = 300 * time.Millisecond
-)
+// the caller's time limit. rekeyRetryEvery is the pause between tries.
+// Atomic so a test can shorten them: a sign-out a self-revoke started in the
+// background (not waited for) can still be reading them when another test
+// sets its own, and a plain variable raced there.
+var rekeyConfirmWithin, rekeyRetryEvery atomicDuration
+
+func init() {
+	rekeyConfirmWithin.Store(8 * time.Second)
+	rekeyRetryEvery.Store(300 * time.Millisecond)
+}
+
+// atomicDuration is a time.Duration read and set from any goroutine.
+type atomicDuration struct{ n atomic.Int64 }
+
+func (d *atomicDuration) Load() time.Duration   { return time.Duration(d.n.Load()) }
+func (d *atomicDuration) Store(v time.Duration) { d.n.Store(int64(v)) }
 
 // tokenBucket is a leaky-bucket limiter: burst up to max, refilling perSec.
 type tokenBucket struct {

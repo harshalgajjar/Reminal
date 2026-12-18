@@ -186,9 +186,10 @@ func TestABurstOfRevokesRestartsOnce(t *testing.T) {
 // tries for one test, and puts them back when it ends.
 func shortRekeyTimings(t *testing.T, within, every time.Duration) {
 	t.Helper()
-	origWithin, origEvery := rekeyConfirmWithin, rekeyRetryEvery
-	rekeyConfirmWithin, rekeyRetryEvery = within, every
-	t.Cleanup(func() { rekeyConfirmWithin, rekeyRetryEvery = origWithin, origEvery })
+	origWithin, origEvery := rekeyConfirmWithin.Load(), rekeyRetryEvery.Load()
+	rekeyConfirmWithin.Store(within)
+	rekeyRetryEvery.Store(every)
+	t.Cleanup(func() { rekeyConfirmWithin.Store(origWithin); rekeyRetryEvery.Store(origEvery) })
 }
 
 // A sign-out started in the background and not waited for (a self-revoke's,
