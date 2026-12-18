@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"os"
 	"runtime"
 	"sort"
 	"strings"
@@ -231,12 +232,21 @@ func upgradeOutcome(st client.UpgradeStep) string {
 // runUpgradeLocal is the plain local upgrade, factored out so the fleet verbs
 // can run it as the last step without duplicating the daemon-reinstall rule.
 func runUpgradeLocal() (string, error) {
+	// Where the new binary will be: read before it replaces this one (Linux
+	// names a replaced executable "… (deleted)").
+	self, selfErr := os.Executable()
 	updated, err := updater.Upgrade(version)
 	if err != nil {
 		return "", err
 	}
 	if !updated {
 		return "already on the latest version", nil
+	}
+	// The integrations it brings up to date, run by the new binary
+	// (integrate_refresh.go): a machine with no daemon to restart has them
+	// too.
+	if selfErr == nil {
+		healAfterUpgrade(self)
 	}
 	// Re-INSTALL (not just restart) so the service DEFINITION is refreshed, and
 	// on darwin always — a bare→bundle migration has no daemon yet.

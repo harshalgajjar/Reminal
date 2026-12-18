@@ -15,7 +15,8 @@
 // integrate` installs it with no network and no npm, and what lands is exactly
 // what the installing reminal shipped. Note it is written at integrate time and
 // not at upgrade time: a later `reminal upgrade` leaves the installed copy where
-// it is, so re-running integrate is what picks up a newer one.
+// it is. reminal's start brings it up to date (Refresh) when it is a copy a
+// reminal wrote and nobody changed since; re-running integrate replaces any.
 package piext
 
 import (
@@ -123,7 +124,17 @@ func Install(home, exe string) error {
 		return err
 	}
 
-	pin, err := json.Marshal(map[string]string{"bin": exe})
+	// bin.json also keeps what each file held as written, so a later reminal
+	// can tell this copy, unchanged, from one the person edited (Refresh).
+	wrote := map[string]string{}
+	for _, rel := range shipped {
+		body, err := files.ReadFile("extension/" + rel)
+		if err != nil {
+			return err
+		}
+		wrote[rel] = fileSum(body)
+	}
+	pin, err := json.Marshal(installRecord{Bin: exe, Files: wrote})
 	if err != nil {
 		return err
 	}
