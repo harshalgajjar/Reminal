@@ -35,8 +35,9 @@ function handlerSrc() {
 }
 
 function handler(platform) {
-  const ctx = { navigator: { platform, userAgent: '' }, finds: 0 };
+  const ctx = { navigator: { platform, userAgent: '' }, finds: 0, armed: 0 };
   ctx.openFind = () => { ctx.finds++; };
+  ctx.ctrlVArm = () => { ctx.armed++; }; // its paste waited for (the tests below run the page's own)
   const fn = vm.runInNewContext('(' + handlerSrc() + ')', ctx);
   return { fn, ctx };
 }

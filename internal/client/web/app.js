@@ -11917,7 +11917,11 @@
       let toWindow = winKbdActive();
       try {
         const text = await navigator.clipboard.readText();
-        if (text) toWindow = typeToTarget(text);
+        // To the terminal through xterm's paste, as Ctrl+V's paste goes: its
+        // line breaks as Enter, and bracketed when the program asked for it.
+        // Sent raw, a \n reached the program as \n, and never bracketed.
+        if (text && winKbdActive()) toWindow = typeToTarget(text);
+        else if (text) { term.paste(text); toWindow = false; }
       } catch (e) {
         viewerNote('paste failed: ' + e);
       }
@@ -11950,10 +11954,38 @@
       // text to the terminal, as Cmd+V does on a Mac, where Ctrl+V stays ^V.
       if (ev.type === 'keydown' && ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.key.toLowerCase() === 'v' &&
           !/Mac|iP(hone|ad|od)/.test(navigator.platform || navigator.userAgent)) {
+        ctrlVArm(); // nothing to paste: the ^V it would have typed (ctrlVPasteSeen)
         return false;
       }
       return true;
     });
+    // Ctrl+V left to the browser's paste: when that paste brings no text (an
+    // empty clipboard, or one with no text in it), or no paste comes at all,
+    // the key is typed as the ^V it is, once, so a program's own Ctrl+V
+    // (vim's block select) still works. Text is pasted with no ^V; an image
+    // goes to the upload (the page's paste listener), with none either.
+    const CTRL_V_FALLBACK_MS = 500;
+    let ctrlVPaste = null; // { timer }: a Ctrl+V's paste not seen yet
+    function ctrlVLiteral() { term.input('\x16', true); }
+    function ctrlVArm() {
+      if (ctrlVPaste) clearTimeout(ctrlVPaste.timer);
+      ctrlVPaste = { timer: setTimeout(() => { ctrlVPaste = null; ctrlVLiteral(); }, CTRL_V_FALLBACK_MS) };
+    }
+    // The paste event, before the terminal or the upload has it (capture).
+    // Only a paste a Ctrl+V asked for is looked at.
+    function ctrlVPasteSeen(e) {
+      if (!ctrlVPaste) return;
+      clearTimeout(ctrlVPaste.timer);
+      ctrlVPaste = null;
+      const cd = e.clipboardData;
+      const text = cd ? cd.getData('text/plain') : '';
+      const image = !!cd && Array.from(cd.items || []).some((it) => it.kind === 'file' && /^image\//.test(it.type));
+      if (text || image) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      ctrlVLiteral();
+    }
+    document.addEventListener('paste', ctrlVPasteSeen, true);
 
     // ---- File upload: drag-drop + button picker ----
     // Slices each file into UPLOAD_CHUNK_BYTES pieces, encrypts each
