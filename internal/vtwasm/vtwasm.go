@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -41,15 +42,23 @@ var (
 // compile builds the module once for every Terminal. A call into an instance
 // is bounded in CPU time (callLimit, cpulimit.go): past it, the instance is
 // closed and the call gives an error, so a module that spins never holds its
-// caller.
+// caller. Compiling churns through some 15 MB of the Go heap that is garbage
+// once it is done: it is handed back to the OS then (freeOSMemory), not left
+// in use until the process's next collection, which an idle session may not
+// reach for minutes. On a goroutine of its own: the terminal being made does
+// not wait for it.
 func compile() (wazero.Runtime, wazero.CompiledModule, error) {
 	compileOnce.Do(func() {
 		ctx := context.Background()
 		wasmRuntime = wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfig().WithCloseOnContextDone(true))
 		compiled, compileErr = wasmRuntime.CompileModule(ctx, module)
+		go freeOSMemory()
 	})
 	return wasmRuntime, compiled, compileErr
 }
+
+// freeOSMemory is debug.FreeOSMemory.
+var freeOSMemory = debug.FreeOSMemory
 
 // callLimit bounds one call into the instance: a write of what a program
 // wrote, a resize, a read of one value. formatLimit bounds one into the
