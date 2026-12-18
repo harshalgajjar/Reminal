@@ -16,12 +16,20 @@ func TestConvStores(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	t.Setenv("PI_CODING_AGENT_DIR", "")
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("GEMINI_CLI_HOME", "")
 	const conv = "51580c55-63f5-43c1-bbea-4d0425f09835"
 	files := map[string]string{
 		"claude":  filepath.Join(home, ".claude", "projects", "-work", conv+".jsonl"),
 		"qwen":    filepath.Join(home, ".qwen", "projects", "-work", "chats", conv+".jsonl"),
 		"pi":      filepath.Join(home, ".pi", "agent", "sessions", "--work--", "2026-10-29T17-51-38-000Z_"+conv+".jsonl"),
 		"copilot": filepath.Join(home, ".copilot", "session-state", conv, "events.jsonl"),
+		// Codex keeps a conversation as the rollout named by its id; Gemini
+		// CLI, a chat file named by the first eight of its id: each found by
+		// its id, so each sleeps and is woken on it (the restore rig: they could
+		// not sleep at all).
+		"codex":  filepath.Join(home, ".codex", "sessions", "2026", "12", "18", "rollout-2026-12-18T04-00-00-"+conv+".jsonl"),
+		"gemini": filepath.Join(home, ".gemini", "tmp", "work", "chats", "session-2026-12-18T04-00-"+conv[:8]+".jsonl"),
 	}
 	for agent, p := range files {
 		if convSize(agent, conv) != 0 {
@@ -50,14 +58,6 @@ func TestConvStores(t *testing.T) {
 	}
 	if !sleepsExactly("opencode") {
 		t.Error("opencode, asked for its conversations, does not sleep")
-	}
-	if sleepsExactly("gemini") || convSize("gemini", conv) != 0 {
-		t.Error("gemini, which resumes only the latest, sleeps")
-	}
-	// Codex runs its hooks from an app-server shared by every Codex on the
-	// machine: which session a conversation is in can't be told.
-	if sleepsExactly("codex") {
-		t.Error("codex sleeps")
 	}
 }
 

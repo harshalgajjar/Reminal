@@ -29,7 +29,7 @@ func TestSleepVerdict(t *testing.T) {
 		{"kept awake on purpose", with(func(f *sleepFacts) { f.Pinned = true }), "you asked", nil},
 		{"a terminal tab is the session", with(func(f *sleepFacts) { f.Headless = false }), "open in a terminal", nil},
 		{"a save that failed", with(func(f *sleepFacts) { f.Saved = false }), "couldn't save", nil},
-		{"an agent resumed only by 'latest'", with(func(f *sleepFacts) { f.Fg = "gemini" }), "can't be resumed exactly", nil},
+		{"an agent whose conversation can't be looked up (amp)", with(func(f *sleepFacts) { f.Fg = "amp" }), "can't be resumed exactly", nil},
 		{"claude whose conversation is not known", with(func(f *sleepFacts) { f.Conv = "" }), "which conversation", nil},
 		{"a turn under way", with(func(f *sleepFacts) { f.Attn = "working" }), "", []string{"the agent's unfinished turn"}},
 		{"a question to the person", with(func(f *sleepFacts) { f.Attn = "input" }), "", []string{"the question it was waiting on you for"}},

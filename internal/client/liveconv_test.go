@@ -7,82 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strconv"
 	"testing"
 	"time"
 
 	"reminal/internal/session"
 )
-
-func writeClaudeSession(t *testing.T, dir string, pid int, body string, at time.Time) {
-	t.Helper()
-	p := filepath.Join(dir, "sessions", strconv.Itoa(pid)+".json")
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(p, at, at); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// Claude Code's own record of a process says which conversation it is in,
-// whether or not a hook has fired. It is believed only for that pid, and
-// only with an id that is safe to type.
-func TestClaudeLiveConv(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("CLAUDE_CONFIG_DIR", dir)
-	now := time.Now()
-	writeClaudeSession(t, dir, 4242, `{"pid":4242,"sessionId":"820b88ea-9c71-4351-91d6-5a0fbb3c6f90","cwd":"/w"}`, now)
-	writeClaudeSession(t, dir, 4243, `{"pid":9999,"sessionId":"820b88ea-9c71-4351-91d6-5a0fbb3c6f90"}`, now)
-	writeClaudeSession(t, dir, 4244, `{"pid":4244,"sessionId":"x; rm -rf ~"}`, now)
-	writeClaudeSession(t, dir, 4245, `not json`, now)
-	for pid, want := range map[int]string{4242: "820b88ea-9c71-4351-91d6-5a0fbb3c6f90", 4243: "", 4244: "", 4245: "", 4246: "", 0: ""} {
-		if got, _ := claudeLiveConv(pid); got != want {
-			t.Errorf("pid %d: got %q, want %q", pid, got, want)
-		}
-	}
-}
-
-// The newer of the hook's report and the agent's own record wins: the hook
-// may be days old (nothing sent since a restart), or newer than a record the
-// agent has not rewritten yet.
-func TestAgentConvNewerWins(t *testing.T) {
-	isolateHome(t)
-	dir := t.TempDir()
-	t.Setenv("CLAUDE_CONFIG_DIR", dir)
-	const id = "AGCONV01"
-	old, recent := time.Now().Add(-48*time.Hour), time.Now()
-
-	// No hook report at all: the agent's record alone.
-	writeClaudeSession(t, dir, 501, `{"pid":501,"sessionId":"live-conversation-1"}`, old)
-	if got := agentConv("claude", 501, id); got != "live-conversation-1" {
-		t.Fatalf("no hook: got %q", got)
-	}
-
-	// A hook report older than the agent's record: the record.
-	if err := session.WriteConv(id, "hook-conversation-1"); err != nil {
-		t.Fatal(err)
-	}
-	p := convFile(t, id)
-	_ = os.Chtimes(p, old.Add(-time.Hour), old.Add(-time.Hour))
-	if got := agentConv("claude", 501, id); got != "live-conversation-1" {
-		t.Fatalf("stale hook: got %q", got)
-	}
-
-	// A hook report newer than the record: the hook.
-	_ = os.Chtimes(p, recent, recent)
-	if got := agentConv("claude", 501, id); got != "hook-conversation-1" {
-		t.Fatalf("fresh hook: got %q", got)
-	}
-
-	// An agent with no record of its own: the hook, as before.
-	if got := agentConv("codex", 501, id); got != "hook-conversation-1" {
-		t.Fatalf("codex: got %q", got)
-	}
-}
 
 func convFile(t *testing.T, id string) string {
 	t.Helper()

@@ -82,9 +82,17 @@ func (a *Agent) saveRestore() {
 		Name: name, Cwd: cwd, Headless: a.headless, SavedAt: time.Now(),
 	}
 	prog, args, pid, atPrompt := restoreForeground(a.term)
+	ownTurn := false // its NoTurn said by ownConvNow
 	if _, ok := resumers[prog]; ok {
 		r.Fg, r.FgArgs = prog, args
-		r.Conv = agentConv(prog, pid, a.sessionID)
+		sent := a.sentSince(pid, prog, args)
+		r.Conv = agentConv(prog, pid, a.sessionID, sent)
+		// An agent read from its store: its conversation, and whether it
+		// was never sent anything, from what was typed here and how it was
+		// started (ownConv), not from marks another agent may have left.
+		if conv, noTurn, ok := a.ownConvNow(prog, args, pid, sent); ok {
+			r.Conv, r.NoTurn, ownTurn = conv, noTurn, true
+		}
 		// Resumed where the agent itself runs: an agent keys its
 		// conversations by folder, and the session's own cwd is a guess —
 		// on Windows, from its youngest helper process (cursor-agent's
@@ -108,7 +116,9 @@ func (a *Agent) saveRestore() {
 	typed := typedToQuit(a.lastInput, a.agentLastSeen, a.agentGoneAt, a.startedAt)
 	a.metaMu.Unlock()
 	if r.Fg != "" {
-		r.NoTurn = !a.turnSeenIn(r)
+		if !ownTurn {
+			r.NoTurn = !a.turnSeenIn(r)
+		}
 	}
 	if r.Fg == "" && holdPreviousAgent(a.restoring, a.restoreAgentSeen, atPrompt, typed, time.Since(a.startedAt), sinceAgent) {
 		if prev, err := session.PeekRestore(a.sessionID); err == nil {
@@ -275,7 +285,7 @@ var conversationWords = map[string][]string{
 	"qwen":         {"--resume", "-r", "--continue", "-c"},
 	"opencode":     {"--continue", "-c", "--session", "-s"},
 	"pi":           {"--continue", "-c", "--resume", "-r", "--session"},
-	"agy":          {"--continue"},
+	"agy":          {"--continue", "-c", "--conversation", "-r"},
 	"amp":          {"continue"},
 	"copilot":      {"--resume", "-r", "--continue", "--session-id", "--connect"},
 	"kilo":         {"--continue", "-c", "--session", "-s"},
@@ -519,13 +529,17 @@ var resumers = map[string]resumer{
 		byID:   func(b string, f []string, c string) []string { return append(append([]string{b, "resume"}, f...), c) },
 		latest: func(b string, f []string) []string { return append(append([]string{b, "resume"}, f...), "--last") },
 		pick:   func(b string, f []string) []string { return append([]string{b, "resume"}, f...) },
+		store:  convStore{file: codexConvFile},
 	},
 	"cursor-agent": cursorResumer,
 	"grok":         cursorResumer,
 	"agent-host":   cursorResumer,
 	"gemini": {
+		// Gemini CLI 0.74: --resume takes "latest", an index, or a session id.
+		byID:   func(b string, f []string, c string) []string { return plainFlags(b, f, "--resume", c) },
 		latest: func(b string, f []string) []string { return plainFlags(b, f, "--resume", "latest") },
 		how:    "gemini --list-sessions, then gemini --resume <number>",
+		store:  convStore{file: geminiConvFile},
 	},
 	"qwen": {
 		byID:   func(b string, f []string, c string) []string { return plainFlags(b, f, "--resume", c) },
@@ -545,12 +559,19 @@ var resumers = map[string]resumer{
 		pick:   func(b string, f []string) []string { return plainFlags(b, f, "--resume") },
 		store:  convStore{file: piConvFile},
 	},
+	// Antigravity CLI: --conversation <id> (or -r <id>) resumes that one,
+	// --continue the folder's latest (antigravity.google/docs/cli/reference).
 	"agy": {
+		byID:   func(b string, f []string, c string) []string { return plainFlags(b, f, "--conversation", c) },
 		latest: func(b string, f []string) []string { return plainFlags(b, f, "--continue") },
-		how:    "start agy and pick the conversation from its session list",
+		how:    "agy conversations list, then agy --conversation <id>",
 	},
+	// Amp 0.0.1797552066: threads continue takes a thread id; --last is the
+	// latest here (a bare continue opens its picker).
 	"amp": {
-		latest: func(b string, _ []string) []string { return []string{b, "threads", "continue"} },
+		byID:   func(b string, _ []string, c string) []string { return []string{b, "threads", "continue", c} },
+		latest: func(b string, _ []string) []string { return []string{b, "threads", "continue", "--last"} },
+		pick:   func(b string, _ []string) []string { return []string{b, "threads", "continue"} },
 		how:    "amp threads list, then amp threads continue <id>",
 	},
 	// Copilot CLI 1.0.106: --resume takes its id joined, as its own help
@@ -608,6 +629,10 @@ var agentRules = map[string]argRules{
 		drop:       []string{"--resume", "-r", "--continue", "-c", "--session-id", "--fork-session", "-i", "--prompt-interactive"}},
 	"opencode": {oneShotSub: []string{"run", "serve", "web", "acp", "mcp", "models", "session", "export", "import", "github", "stats", "auth", "upgrade", "agent", "plugin", "uninstall", "debug"},
 		drop: []string{"--continue", "-c", "--session", "-s", "--fork", "--prompt"}},
+	// Antigravity CLI: -p is its print mode; "conversations" lists them.
+	"agy": {oneShot: []string{"-p", "--print"},
+		oneShotSub: []string{"conversations"},
+		drop:       []string{"--continue", "-c", "--conversation", "-r"}},
 	// pi 1.x refuses --session-id and --fork in the restore path, so they are
 	// dropped with the other session selectors rather than carried into
 	// --continue.

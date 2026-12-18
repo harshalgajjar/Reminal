@@ -36,20 +36,34 @@ func claudeConvFile(conv string) string {
 	return underDir(claudeConfigDir(), "projects", "*", conv+".jsonl")
 }
 
+// codexConvFile: <CODEX_HOME, else ~/.codex>/sessions/YYYY/MM/DD/rollout-<time>-<conv>.jsonl
+// (the rollout its own resume reads).
+func codexConvFile(conv string) string {
+	return underDir(codexConfigDir(), "sessions", "*", "*", "*", "rollout-*-"+conv+".jsonl")
+}
+
+// geminiConvFile: <gemini dir>/tmp/<project>/chats/session-<time>-<the first eight of conv>.jsonl.
+func geminiConvFile(conv string) string {
+	if len(conv) < 8 {
+		return ""
+	}
+	return underDir(geminiDir(), "tmp", "*", "chats", "session-*-"+conv[:8]+".jsonl")
+}
+
 // piConvFile: <PI_CODING_AGENT_DIR, else ~/.pi/agent>/sessions/<project>/<when>_<conv>.jsonl
 func piConvFile(conv string) string {
 	return underDir(piAgentDir(), "sessions", "*", "*_"+conv+".jsonl")
 }
 
-// qwenConvFile: ~/.qwen/projects/<project>/chats/<conv>.jsonl
+// qwenConvFile: <its folder>/projects/<project>/chats/<conv>.jsonl
 func qwenConvFile(conv string) string {
-	return homeUnder(".qwen", "projects", "*", "chats", conv+".jsonl")
+	return underDir(qwenDir(), "projects", "*", "chats", conv+".jsonl")
 }
 
-// copilotConvFile: ~/.copilot/session-state/<conv>/events.jsonl (Copilot CLI
-// 1.0.106: its hooks' transcriptPath)
+// copilotConvFile: <COPILOT_HOME, else ~/.copilot>/session-state/<conv>/events.jsonl
+// (Copilot CLI 1.0.106: its hooks' transcriptPath)
 func copilotConvFile(conv string) string {
-	return homeUnder(".copilot", "session-state", conv, "events.jsonl")
+	return underDir(copilotConfigDir(), "session-state", conv, "events.jsonl")
 }
 
 // convSize is the size of agent's file for conversation conv, the largest
@@ -123,21 +137,28 @@ func globRoot(pattern string) string {
 // convAskWait is how long an agent is given to list its conversations.
 const convAskWait = 15 * time.Second
 
+// agentAsk runs agent (found as the person's login shell finds it) with
+// args in folder dir, given convAskWait, and is what it printed. A test's
+// own stands in for it.
+var agentAsk = func(agent, dir string, args ...string) ([]byte, error) {
+	bin, err := agentLookPath(agent)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), convAskWait)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Dir = dir
+	return cmd.Output()
+}
+
 // sessionListHas asks agent, in cwd (it lists a project's sessions), for
 // its sessions, as JSON, and looks for conv among them.
 // OpenCode, and Kilo Code CLI after it, list them so: `<agent> session list
 // --format json`, an id each.
 func sessionListHas(agent string) func(conv, cwd string) (there, known bool) {
 	return func(conv, cwd string) (there, known bool) {
-		bin, err := agentLookPath(agent)
-		if err != nil {
-			return false, false
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), convAskWait)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, bin, "session", "list", "--format", "json")
-		cmd.Dir = cwd
-		out, err := cmd.Output()
+		out, err := agentAsk(agent, cwd, "session", "list", "--format", "json")
 		if err != nil {
 			return false, false
 		}
