@@ -52,7 +52,7 @@ var harnessLoginNotice = regexp.MustCompile(`(loginexpired|loginreacheditstimeli
 // loginRow is one way a CLI says it cannot run for want of a login, as its
 // row reads with all whitespace removed, in lower case.
 type loginRow struct {
-	re *regexp.Regexp
+	re *lazyRegexp
 	// whole: the CLI's own row, from its first letter or digit to its end,
 	// read with the rows it wraps onto (loginRows). A row that starts with
 	// its words and goes on in words of its own is a sentence, not it ("Sign
@@ -72,7 +72,7 @@ type loginRow struct {
 	// within the next few: a menu's first item, with the next ("1. Sign in
 	// with ChatGPT", then "2. Sign in with Device Code") — one numbered item
 	// alone is an agent's list.
-	then *regexp.Regexp
+	then *lazyRegexp
 	// para: a notice of several sentences, longer than a few rows: read as
 	// the whole paragraph it starts (loginParagraphs), from a row that
 	// starts with these words.
@@ -92,7 +92,7 @@ const kiroLogin = "[\"“`]kiro-clilogin[\"”`]"
 func loginRows(res ...string) []loginRow {
 	out := make([]loginRow, len(res))
 	for i, r := range res {
-		out[i] = loginRow{re: regexp.MustCompile("^(?:" + r + ")" + loginRowEnd), whole: true}
+		out[i] = loginRow{re: lazyRE("^(?:" + r + ")" + loginRowEnd), whole: true}
 	}
 	return out
 }
@@ -140,13 +140,13 @@ func loginParagraphs(marks, start string, res ...string) []loginRow {
 // the few below it.
 func loginThen(re, then string) []loginRow {
 	out := loginRows(re)
-	out[0].then = regexp.MustCompile("^(?:" + then + ")" + loginRowEnd)
+	out[0].then = lazyRE("^(?:" + then + ")" + loginRowEnd)
 	return out
 }
 
 // loginOpen is a pattern matched on the row as it is, its own anchors its own.
 func loginOpen(re string) []loginRow {
-	return []loginRow{{re: regexp.MustCompile(re)}}
+	return []loginRow{{re: lazyRE(re)}}
 }
 
 func loginAll(rs ...[]loginRow) []loginRow {
@@ -855,7 +855,7 @@ func harnessLoginRowIn(l loginLines, i int, rs []loginRow) bool {
 // from its first word) is re, whole: the rows under it joined on until one
 // that is blank, has no words (a rule, an empty prompt) or is the screen's
 // end, and nothing left over.
-func (l loginLines) paragraphIs(i int, core string, re *regexp.Regexp) bool {
+func (l loginLines) paragraphIs(i int, core string, re *lazyRegexp) bool {
 	para := core
 	for j := i + 1; j < len(l.rows) && len(para) <= loginParagraphMax; j++ {
 		next := strings.Trim(l.rows[j], harnessFrameGlyphs)
@@ -869,7 +869,7 @@ func (l loginLines) paragraphIs(i int, core string, re *regexp.Regexp) bool {
 
 // followedBy reports whether one of the few rows with anything on them
 // below row i is then, whole.
-func (l loginLines) followedBy(i int, then *regexp.Regexp) bool {
+func (l loginLines) followedBy(i int, then *lazyRegexp) bool {
 	for j, seen := i+1, 0; j < len(l.rows) && seen < 4; j++ {
 		if l.rows[j] == "" {
 			continue
