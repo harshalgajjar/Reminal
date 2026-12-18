@@ -436,7 +436,11 @@ await b.emit("agent_end", { type: "agent_end" });
 await b.emit("agent_settled", { type: "agent_settled" });
 fs.rmSync(statePath, { force: true });
 await b.emit("project_trust", { type: "project_trust" });
-assert.equal(await reported(), "input", "project_trust should report input");
+// Where it settles, not the first write after the rm: turn_start's "working"
+// is still in flight (reported just above; "input" queues behind it), so the
+// file reads "working" and then "input", every run. Reading the first write
+// passed only when a poll happened to miss the "working" in between.
+assert.equal(await settlesOn("input"), "input", "project_trust should report input");
 await new Promise((r) => setTimeout(r, AGENT_END_GRACE_SLACK_MS));
 assert.equal(
 	JSON.parse(fs.readFileSync(statePath, "utf8")).state,
