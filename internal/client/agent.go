@@ -1457,6 +1457,17 @@ func (a *Agent) syncSizeToPTY() {
 // takeResize takes one viewer's resize report, on stream.
 func (a *Agent) takeResize(stream uint32, rs protocol.Message) {
 	if rs.Cols == 0 || rs.Rows == 0 {
+		// No size: a tab whose terminal has nothing to measure (a view in
+		// its place) says only whether it is in sight. Its tab is here all
+		// the same. Never sizes the terminal.
+		if rs.Viewer == "" {
+			return
+		}
+		a.peerViewerSeen(rs.Viewer)
+		a.noteStreamViewer(stream, rs.Viewer)
+		if a.sight.note(rs.Viewer, rs.Away) {
+			a.updateActiveViewers(int(a.curViewers.Load()))
+		}
 		return
 	}
 	// Each viewer reports its viewport (tagged with a per-tab id).
