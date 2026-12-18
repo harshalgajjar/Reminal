@@ -3,7 +3,46 @@
 
 package client
 
-import "testing"
+import (
+	"testing"
+
+	"reminal/internal/protocol"
+)
+
+// A tab whose terminal is covered by a view that takes its place has no size
+// to report (nothing to measure). It still says it is away, on a report with
+// no size: the agent counts it away, also after a leave forgot every report
+// (the agent asks again, and this is the answer) and on a new stream of its
+// own (a re-attach). Taken as looking instead, it held a moved tab's old copy
+// "viewing" for good. Such a report never sizes the terminal.
+func TestASizelessReportStillSaysItsSight(t *testing.T) {
+	a := &Agent{}
+	a.paused.Store(true) // no active record written here
+	a.takeResize(7, protocol.Message{Viewer: "tab-a", Away: true})
+	if got := a.sight.awayOf(1); got != 1 {
+		t.Fatalf("a covered tab with no size to report: away %d, want 1 (taken as looking)", got)
+	}
+	a.sight.clear() // another viewer left: every report forgotten, every viewer asked again
+	a.takeResize(7, protocol.Message{Viewer: "tab-a", Away: true})
+	if got := a.sight.awayOf(1); got != 1 {
+		t.Fatalf("after a leave, its answer: away %d, want 1", got)
+	}
+	a.sight.clear() // its own socket made again (a re-attach): a new stream
+	a.takeResize(9, protocol.Message{Viewer: "tab-a", Away: true})
+	if got := a.sight.awayOf(1); got != 1 {
+		t.Fatalf("after its re-attach: away %d, want 1", got)
+	}
+	a.takeResize(9, protocol.Message{Viewer: "tab-a", Away: false})
+	if got := a.sight.awayOf(1); got != 0 {
+		t.Fatalf("uncovered (still nothing to measure): away %d, want 0", got)
+	}
+	a.sizeBook.mu.Lock()
+	n := len(a.sizeBook.wraps)
+	a.sizeBook.mu.Unlock()
+	if n != 0 {
+		t.Errorf("a report with no size sized the terminal: %d wraps", n)
+	}
+}
 
 // Viewers say their terminal is out of sight per tab; the record carries how
 // many of the attached are away, never more than are attached, and forgets it
