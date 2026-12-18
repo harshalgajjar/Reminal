@@ -18,6 +18,8 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"math"
+	"strings"
 	"sync"
 	"time"
 
@@ -95,6 +97,11 @@ const (
 	extraStyle     = 1 << 7 // GHOSTTY_FORMATTER_EXTRA_STYLE
 	extraHyperlink = 1 << 8 // GHOSTTY_FORMATTER_EXTRA_HYPERLINK
 
+	// extrasShown is what a format for a viewer carries past the cells:
+	// the pen and link the terminal is in, at its end. No palette, modes or
+	// cursor, which belong to the terminal the text is painted into.
+	extrasShown = extraStyle | extraHyperlink
+
 	tagActive  = 0 // GHOSTTY_POINT_TAG_ACTIVE
 	tagScreen  = 2 // GHOSTTY_POINT_TAG_SCREEN
 	tagHistory = 3 // GHOSTTY_POINT_TAG_HISTORY
@@ -138,6 +145,10 @@ type Terminal struct {
 	mark uint32
 	// fmts are the formatters made, by kind (formatter).
 	fmts map[fmtKind]uint64
+	// maxLines and maxBytes bound its scrollback, as it was made with them
+	// (and SetMaxLines): what Renew makes the new instance with.
+	maxLines int
+	maxBytes uint64
 }
 
 // scratch's layout: the value an option or a read is passed in, the pointer
@@ -166,6 +177,11 @@ func (v *Terminal) Err() error {
 
 // New is a terminal of cols by rows keeping at most maxLines of scrollback.
 func New(cols, rows, maxLines int) (*Terminal, error) {
+	return newTerminal(cols, rows, maxLines, min(sizeMax, ScrollbackBytes, memoryMax/2))
+}
+
+// newTerminal is New, its scrollback bounded to maxBytes.
+func newTerminal(cols, rows, maxLines int, maxBytes uint64) (*Terminal, error) {
 	rt, cm, err := compile()
 	if err != nil {
 		return nil, fmt.Errorf("vtwasm: compiling: %w", err)
@@ -176,7 +192,7 @@ func New(cols, rows, maxLines int) (*Terminal, error) {
 	if err != nil {
 		return nil, fmt.Errorf("vtwasm: instantiating: %w", err)
 	}
-	v := &Terminal{ctx: ctx, mod: mod, fns: map[string]api.Function{}, fmts: map[fmtKind]uint64{}}
+	v := &Terminal{ctx: ctx, mod: mod, fns: map[string]api.Function{}, fmts: map[fmtKind]uint64{}, maxLines: maxLines, maxBytes: maxBytes}
 	if v.scratch, err = v.alloc(scratchSize); err != nil {
 		mod.Close(ctx)
 		return nil, fmt.Errorf("vtwasm: no memory for the terminal: %w", err)
@@ -196,7 +212,7 @@ func New(cols, rows, maxLines int) (*Terminal, error) {
 	// never past half the instance's memory, mem.go): past that it prunes
 	// its oldest pages itself, so the session's memory stays near the budget
 	// whatever its width, and formatting the rest always has room.
-	err = errors.Join(v.setSize(optScrollbackMaxBytes, min(sizeMax, ScrollbackBytes, memoryMax/2)), v.setSize(optScrollbackMaxLines, uint64(maxLines)))
+	err = errors.Join(v.setSize(optScrollbackMaxBytes, maxBytes), v.setSize(optScrollbackMaxLines, uint64(maxLines)))
 	if err == nil {
 		err = v.err
 	}
@@ -309,7 +325,8 @@ func (v *Terminal) SetMaxLines(n int) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.changed()
-	_ = v.setSize(optScrollbackMaxLines, uint64(max(n, 0)))
+	v.maxLines = max(n, 0)
+	_ = v.setSize(optScrollbackMaxLines, uint64(v.maxLines))
 }
 
 // Reset is a full reset (RIS): screen, scrollback and modes, its size kept.
@@ -356,17 +373,7 @@ func (v *Terminal) ScrollbackRows() int {
 // rows a long line wrapped onto joined again, with its colours and styles
 // as VT sequences. A terminal of any width wraps them anew.
 func (v *Terminal) History() (string, error) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if v.err != nil {
-		return "", v.err
-	}
-	n := int(v.get32(dataScrollbackRows))
-	if n == 0 {
-		return "", nil
-	}
-	cols, _ := v.size()
-	return v.format(emitVT, true, &area{tagHistory, 0, 0, cols - 1, n - 1})
+	return v.rows(tagHistory, dataScrollbackRows, 0, math.MaxInt)
 }
 
 // HistoryRows is History for its rows y0 to y1 (0 the oldest, inclusive):
@@ -396,7 +403,121 @@ func (v *Terminal) rows(tag uint32, data, y0, y1 int) (string, error) {
 		return "", nil
 	}
 	cols, _ := v.size()
-	return v.format(emitVT, true, &area{tag, 0, y0, cols - 1, y1})
+	s, err := v.formatRows(tag, cols, y0, y1)
+	if err != nil {
+		return "", err
+	}
+	return linksPerLine(stepsToSpaces(s)), nil
+}
+
+// rowsAtOnce is about how many rows are formatted in one call (formatRows).
+// A variable for the tests.
+var rowsAtOnce = 1000
+
+// formatRows is rows y0 to y1 of tag's, formatted (VT, long lines unwrapped)
+// as one format of them all gives them, but some rowsAtOnce rows at a time:
+// the formatter builds its output in the instance's memory, a full coloured
+// scrollback's some 30 MiB at its peak, and a wasm instance never gives
+// memory back, so one read of the whole history grew the session's memory
+// for good. A part is at most a few hundred KB.
+//
+// A part ends where a line does, and the next starts on a row whose first
+// cell has something written in it (partStart): the formatter leaves off a
+// selection's leading empty cells, which the whole gives (stepped over), so
+// a part starting on one was not what the whole gives there. Only the last
+// part carries what the whole ends with past its cells (extrasShown: the
+// pen and link the terminal is in); and each part starts on the pen and link
+// of the cell before it, as the whole does, since the formatter writes both
+// again for every cell that changes them. Caller holds mu.
+func (v *Terminal) formatRows(tag uint32, cols, y0, y1 int) (string, error) {
+	var b strings.Builder
+	for from := y0; from <= y1; {
+		next, err := v.partStart(tag, cols, from+min(rowsAtOnce, y1-from+1), y1)
+		if err != nil {
+			return "", err
+		}
+		extras := uint32(0)
+		if next > y1 {
+			extras = extrasShown
+		}
+		s, err := v.formatRaw(emitVT, true, &area{tag, 0, from, cols - 1, next - 1}, extras)
+		if err != nil {
+			return "", err
+		}
+		if from > y0 {
+			b.WriteString(lineBreak)
+		}
+		b.WriteString(s)
+		from = next
+	}
+	return b.String(), nil
+}
+
+// lineBreak is what the formatter writes between two lines.
+const lineBreak = "\r\n"
+
+// partStart is the first row from y on, and at most y1, that a part of
+// formatRows may start on: one that starts a line of its own (not one a
+// long line wrapped onto) with something written in its first cell. y1+1
+// when there is none. A row is asked of by formatting it with the two rows
+// before it, and the row before it alone with the one before that: one more
+// line break says it starts a line (the formatter's way with the first row
+// of a selection, its leading empty cells left off, the same in both), and
+// what follows that break, past the pen and link set for it, is its first
+// cell: text, or a step over empty cells (CSI n C, or CSI n X for a
+// background alone).
+func (v *Terminal) partStart(tag uint32, cols, y, y1 int) (int, error) {
+	for ; y <= y1; y++ {
+		from := max(y-2, 0)
+		with, err := v.formatRaw(emitVT, true, &area{tag, 0, from, cols - 1, y}, 0)
+		if err != nil {
+			return 0, err
+		}
+		without, err := v.formatRaw(emitVT, true, &area{tag, 0, from, cols - 1, y - 1}, 0)
+		if err != nil {
+			return 0, err
+		}
+		if strings.Count(with, lineBreak) == strings.Count(without, lineBreak)+1 {
+			if writtenFirst(with[strings.LastIndex(with, lineBreak)+len(lineBreak):]) {
+				return y, nil
+			}
+		}
+	}
+	return y1 + 1, nil
+}
+
+// writtenFirst says a row as the formatter gives it starts with text: past
+// its SGR and OSC sequences, a printable character other than a space (which
+// the formatter may step over as it does an empty cell), not a step over
+// empty cells, nor the end of the row.
+func writtenFirst(row string) bool {
+	for i := 0; i < len(row); {
+		n := penOrLink(row, i)
+		if n == 0 {
+			return row[i] > 0x20 && row[i] != 0x7f
+		}
+		i += n
+	}
+	return false
+}
+
+// penOrLink is the length of the SGR (CSI ... m) or OSC sequence at s[i],
+// 0 when there is none there.
+func penOrLink(s string, i int) int {
+	switch {
+	case strings.HasPrefix(s[i:], "\x1b]"):
+		j, _ := oscEnd(s, i+2)
+		return j - i
+	case strings.HasPrefix(s[i:], "\x1b["):
+		j := i + 2
+		for j < len(s) && (s[j] < 0x40 || s[j] > 0x7e) {
+			j++
+		}
+		if j < len(s) && s[j] == 'm' {
+			return j + 1 - i
+		}
+	}
+	return 0
 }
 
 // Mark keeps the screen's top left cell, and follows it through what the
@@ -485,12 +606,21 @@ type area struct {
 // format formats the terminal, or only a, as emit, unwrapping long lines or
 // not.
 func (v *Terminal) format(emit uint32, unwrap bool, a *area) (string, error) {
+	s, err := v.formatRaw(emit, unwrap, a, extrasShown)
+	if err == nil && emit == emitVT {
+		s = linksPerLine(stepsToSpaces(s))
+	}
+	return s, err
+}
+
+// formatRaw is format as the formatter gives it, VT with extras.
+func (v *Terminal) formatRaw(emit uint32, unwrap bool, a *area, extras uint32) (string, error) {
 	if v.err != nil {
 		return "", v.err
 	}
 	v.limit = formatLimit
 	defer func() { v.limit = 0 }()
-	f, err := v.formatter(fmtKind{emit, unwrap})
+	f, err := v.formatter(fmtKind{emit, unwrap, extras})
 	if err != nil {
 		return "", err
 	}
@@ -521,9 +651,6 @@ func (v *Terminal) format(emit uint32, unwrap bool, a *area) (string, error) {
 	}
 	s := string(b)
 	v.call("ghostty_free", 0, uint64(ptr), uint64(n))
-	if emit == emitVT {
-		s = linksPerLine(stepsToSpaces(s))
-	}
 	return s, nil
 }
 
@@ -531,6 +658,9 @@ func (v *Terminal) format(emit uint32, unwrap bool, a *area) (string, error) {
 type fmtKind struct {
 	emit   uint32
 	unwrap bool
+	// extras is what VT carries past the cells' own text, styles and
+	// links (extra*).
+	extras uint32
 }
 
 // formatter is the formatter of kind k, made the first time (fmts): its
@@ -560,11 +690,10 @@ func (v *Terminal) formatter(k fmtKind) (uint64, error) {
 	}
 	opts := [][2]uint32{{fmtOptEmit, k.emit}, {fmtOptUnwrap, b2u(k.unwrap)}}
 	if k.emit == emitVT {
-		// Styles and links only: no palette, modes or cursor, which belong
-		// to the terminal the text is painted into. Blank rows at the end
-		// are kept: a viewer painting what scrolled off and then the screen
-		// below it puts the screen where it was only with them.
-		opts = append(opts, [2]uint32{fmtOptExtras, extraStyle | extraHyperlink}, [2]uint32{fmtOptTrim, 0})
+		// Blank rows at the end are kept: a viewer painting what scrolled
+		// off and then the screen below it puts the screen where it was
+		// only with them.
+		opts = append(opts, [2]uint32{fmtOptExtras, k.extras}, [2]uint32{fmtOptTrim, 0})
 	}
 	for _, o := range opts {
 		if err := set(uint64(o[0]), o[1]); err != nil {
