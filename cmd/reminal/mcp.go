@@ -917,7 +917,7 @@ func serveMCP(in *os.File, w io.Writer) error {
 	// Tell the client when the tools it would be listed now are not the ones
 	// it has (mcp_toolschanged.go). Stops with this function, which returns
 	// when the client closes stdin.
-	watch := &toolsWatch{send: send, key: func() string { return toolsKey(mcpToolList()) }}
+	watch := &toolsWatch{send: send, key: mcpWatchKey()}
 	ticks, stopTicks := mcpToolsTicks()
 	defer stopTicks()
 	watchDone := mcpToolsWatchDone

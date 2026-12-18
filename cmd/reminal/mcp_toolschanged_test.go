@@ -241,3 +241,52 @@ func TestToolsKeyFollowsTheBrowserTools(t *testing.T) {
 		t.Fatal("the key does not name the tools listed")
 	}
 }
+
+// The watch builds the list only when what it is built from changed since
+// its last look: a look with nothing changed builds nothing, a browser set
+// up or taken away builds it again, and every look names the very list
+// tools/list would hand over.
+func TestToolsWatchBuildsTheListOnlyWhenItsInputsChange(t *testing.T) {
+	oldHere, oldBuild := toolsHere, mcpToolListBuild
+	t.Cleanup(func() { toolsHere, mcpToolListBuild = oldHere, oldBuild })
+	var mu sync.Mutex
+	here, builds := false, 0
+	toolsHere = func() bool { mu.Lock(); defer mu.Unlock(); return here }
+	mcpToolListBuild = func() []map[string]any {
+		mu.Lock()
+		builds++
+		mu.Unlock()
+		return mcpToolList()
+	}
+	set := func(v bool) { mu.Lock(); here = v; mu.Unlock() }
+	built := func() int { mu.Lock(); defer mu.Unlock(); return builds }
+
+	key := mcpWatchKey()
+	look := func(when string) {
+		t.Helper()
+		if got, want := key(), toolsKey(mcpToolList()); got != want {
+			t.Fatalf("%s: the watch names %q, tools/list would give %q", when, got, want)
+		}
+	}
+	look("first look")
+	if built() != 1 {
+		t.Fatalf("first look: %d builds, want 1", built())
+	}
+	for i := 0; i < 5; i++ {
+		look("nothing changed")
+	}
+	if built() != 1 {
+		t.Fatalf("five looks with nothing changed built the list %d more times", built()-1)
+	}
+	set(true)
+	look("browser set up")
+	look("browser set up, again")
+	if built() != 2 {
+		t.Fatalf("browser set up: %d builds, want 2", built())
+	}
+	set(false)
+	look("browser taken away")
+	if built() != 3 {
+		t.Fatalf("browser taken away: %d builds, want 3", built())
+	}
+}
