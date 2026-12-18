@@ -837,19 +837,35 @@ func (a *Agent) peersInGrace() int {
 // peerViewerSeen ends the grace of the peers whose viewer (its per-tab tag)
 // is seen on the relay again: in a sealed message that carries the tag
 // (its size, its WebRTC hello). Another viewer's coming ends no one else's.
+//
+// A grace ended this way leaves the viewer count, worked out again now: it
+// counted that peer, and the count was otherwise worked out again only when a
+// grace ran out (endGrace), which one ended here never does. Left as it was,
+// it stayed one too many for good, and a covered tab's session read as being
+// looked at.
 func (a *Agent) peerViewerSeen(viewer string) {
 	if viewer == "" {
 		return
 	}
+	ended := false
 	a.rtcMu.Lock()
-	defer a.rtcMu.Unlock()
 	for _, p := range a.rtcPeers {
 		if p.viewer != viewer {
 			continue
 		}
 		p.mu.Lock()
-		p.graceUntil = time.Time{}
+		if !p.graceUntil.IsZero() {
+			p.graceUntil = time.Time{}
+			ended = true
+		}
 		p.mu.Unlock()
+	}
+	a.rtcMu.Unlock()
+	if ended {
+		a.viewerSizeMu.Lock()
+		n := a.viewerCount
+		a.viewerSizeMu.Unlock()
+		a.updateActiveViewers(n + a.peersInGrace())
 	}
 }
 
