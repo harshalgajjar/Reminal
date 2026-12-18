@@ -55,18 +55,20 @@ type inputLine struct {
 	sent []typedLine
 }
 
-// typedLine is a line sent on a session's input line: when, and the hash
-// of its words (wordsSum); cmd, a command to the agent itself (/clear),
-// which is in no conversation.
+// typedLine is a line sent on a session's input line: when, the hash of
+// its words (wordsSum) and how many words it has (words: lines sent in one
+// burst may be kept by the agent as one message, burstHolds); cmd, a
+// command to the agent itself (/clear), which is in no conversation.
 type typedLine struct {
-	at  time.Time
-	sum [32]byte
-	cmd bool
+	at    time.Time
+	sum   [32]byte
+	words int
+	cmd   bool
 }
 
 // newTypedLine is text, sent at at.
 func newTypedLine(at time.Time, text string) typedLine {
-	return typedLine{at: at, sum: wordsSum(text), cmd: strings.HasPrefix(strings.TrimSpace(text), "/")}
+	return typedLine{at: at, sum: wordsSum(text), words: len(strings.Fields(text)), cmd: strings.HasPrefix(strings.TrimSpace(text), "/")}
 }
 
 // wordsSum is the hash of text's words, their spacing made one space: how

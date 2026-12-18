@@ -4,6 +4,8 @@
 package client
 
 import (
+	"crypto/sha256"
+	"strings"
 	"time"
 )
 
@@ -44,6 +46,13 @@ const (
 	saidBefore = 10 * time.Second
 )
 
+// burstGap is how far apart lines sent in one burst are, at most: text of
+// several lines typed in at once with a Return between them (by a program,
+// or pasted where the terminal has no bracketed paste). Each is a sent line
+// here, but an agent that reads the burst as one paste keeps it as one
+// message (burstHolds).
+const burstGap = 2 * time.Second
+
 // convByPrompts is the conversation of convs the lines sent here say this
 // session is in, and when that was last said: the one that holds the newest
 // line sent (as the person sent it, within saidWithin of being sent); of
@@ -64,7 +73,7 @@ func convByPrompts(convs []storedConv, sent []typedLine) (string, time.Time) {
 		var hits []storedConv
 		var at time.Time
 		for _, c := range from {
-			if t, ok := holds(c, s); ok {
+			if t, ok := holds(c, sent, i); ok {
 				hits = append(hits, c)
 				at = t
 			}
@@ -79,15 +88,17 @@ func convByPrompts(convs []storedConv, sent []typedLine) (string, time.Time) {
 	return "", time.Time{}
 }
 
-// holds says conversation c has the person saying s (the same words), and
-// when. A store that keeps no times (m.At zero) is matched on the words
-// alone, said when they were sent.
-func holds(c storedConv, s typedLine) (time.Time, bool) {
+// holds says conversation c has the person saying sent[i] (the same
+// words, or a message of a burst it was sent in: burstHolds), and when. A
+// store that keeps no times (m.At zero) is matched on the words alone, said
+// when they were sent.
+func holds(c storedConv, sent []typedLine, i int) (time.Time, bool) {
+	s := sent[i]
 	for _, m := range c.Said {
 		if !m.At.IsZero() && (m.At.Before(s.at.Add(-saidBefore)) || m.At.After(s.at.Add(saidWithin))) {
 			continue
 		}
-		if wordsSum(m.Text) != s.sum {
+		if wordsSum(m.Text) != s.sum && !burstHolds(m.Text, sent, i) {
 			continue
 		}
 		if m.At.IsZero() {
@@ -96,4 +107,40 @@ func holds(c storedConv, s typedLine) (time.Time, bool) {
 		return m.At, true
 	}
 	return time.Time{}, false
+}
+
+// burstHolds says message text is lines of sent, sent[i] among them, sent
+// one after another each within burstGap of the last, in order: its words,
+// cut by each line's count, are each line's words. Only a whole run is one
+// message; a part of it, or the lines in another order, is not.
+func burstHolds(text string, sent []typedLine, i int) bool {
+	ws := strings.Fields(text)
+	for j := i; j >= 0; j-- {
+		if j < i && sent[j+1].at.Sub(sent[j].at) > burstGap {
+			break
+		}
+		if burstFrom(ws, sent, j, i) {
+			return true
+		}
+	}
+	return false
+}
+
+// burstFrom says ws is sent[j], sent[j+1], … in order, to a line at or
+// after sent[i], each within burstGap of the one before.
+func burstFrom(ws []string, sent []typedLine, j, i int) bool {
+	at := 0
+	for k := j; k < len(sent); k++ {
+		if k > j && sent[k].at.Sub(sent[k-1].at) > burstGap {
+			return false
+		}
+		n := sent[k].words
+		if n == 0 || at+n > len(ws) || sha256.Sum256([]byte(strings.Join(ws[at:at+n], " "))) != sent[k].sum {
+			return false
+		}
+		if at += n; at == len(ws) {
+			return k > j && k >= i // more than one line, sent[i] among them
+		}
+	}
+	return false
 }
