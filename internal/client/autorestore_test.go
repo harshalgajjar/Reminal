@@ -4,7 +4,10 @@
 package client
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +15,75 @@ import (
 
 	"reminal/internal/session"
 )
+
+// A daemon that cannot watch processes for their exit (pidfd_open refused:
+// a Linux kernel before 5.3, an emulation, a seccomp filter) watched nothing
+// and said nothing: a crashed agent session silently never came back. It
+// says so in its log, once per daemon start (not once per session), with the
+// reason, and what it means.
+func TestAutoRestoreSaysOnceWhenItCannotWatchProcesses(t *testing.T) {
+	var buf bytes.Buffer
+	var mu sync.Mutex
+	prevOut, prevFlags := log.Writer(), log.Flags()
+	log.SetOutput(writerFunc(func(p []byte) (int, error) { mu.Lock(); defer mu.Unlock(); return buf.Write(p) }))
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(prevOut); log.SetFlags(prevFlags) })
+	said := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		var out []string
+		for _, l := range strings.Split(buf.String(), "\n") {
+			if strings.Contains(l, "function not implemented") {
+				out = append(out, l)
+			}
+		}
+		return out
+	}
+
+	g := newARRig(t, nil)
+	g.waitErr = errors.New("function not implemented")
+	for _, id := range []string{"AGENT101", "AGENT102", "AGENT103"} {
+		g.start(id, "claude")
+	}
+	lines := said()
+	if len(lines) != 1 {
+		t.Fatalf("lines saying it cannot watch: %q, want exactly one for the daemon", lines)
+	}
+	l := lines[0]
+	for _, want := range []string{"function not implemented", "not be brought back automatically"} {
+		if !strings.Contains(l, want) {
+			t.Errorf("%q does not say %q", l, want)
+		}
+	}
+	// A daemon started again says it again, once.
+	g2 := newARRig(t, nil)
+	g2.waitErr = errors.New("function not implemented")
+	g2.start("AGENT201", "claude")
+	g2.start("AGENT202", "claude")
+	if n := len(said()); n != 2 {
+		t.Errorf("after a second daemon start: %d lines, want 2 (one each)", n)
+	}
+}
+
+// control: a daemon that can watch says nothing of the kind.
+func TestAutoRestoreSaysNothingWhenItCanWatch(t *testing.T) {
+	var buf bytes.Buffer
+	var mu sync.Mutex
+	prevOut := log.Writer()
+	log.SetOutput(writerFunc(func(p []byte) (int, error) { mu.Lock(); defer mu.Unlock(); return buf.Write(p) }))
+	t.Cleanup(func() { log.SetOutput(prevOut) })
+	g := newARRig(t, nil)
+	g.start("AGENT301", "claude")
+	mu.Lock()
+	defer mu.Unlock()
+	if strings.Contains(buf.String(), "brought back automatically") {
+		t.Errorf("said it cannot watch when it can: %q", buf.String())
+	}
+}
+
+type writerFunc func(p []byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
 // How a session whose record was kept ended, from what it said since it was
 // watched: brought back only for a crash, an error, a signal, or no word.
@@ -57,6 +129,7 @@ type arRig struct {
 	restores []string // "<id> <note>"
 	notices  []string
 	nextPID  int
+	waitErr  error // set: no process can be watched (pidfd_open failing, as on Linux before 5.3)
 	ar       *autoRestorer
 }
 
@@ -81,6 +154,9 @@ func newARRig(t *testing.T, state map[string]session.AutoRestore) *arRig {
 		waitExit: func(pid int) (<-chan struct{}, error) {
 			g.mu.Lock()
 			defer g.mu.Unlock()
+			if g.waitErr != nil {
+				return nil, g.waitErr
+			}
 			c := make(chan struct{})
 			g.exits[pid] = c
 			return c, nil
