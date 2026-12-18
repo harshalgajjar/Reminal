@@ -56,6 +56,9 @@ func RunDaemon(version string) error {
 	writeDaemonPID()
 	defer clearDaemonPID()
 	go sweepStaleSockets()
+	// Off unless REMINAL_HEAP_PROFILE asks (heapprofile.go): measuring the
+	// daemon's memory.
+	go serveHeapProfiles(stop)
 	go watchBinaryAndExit(stop)
 	if runtime.GOOS == "darwin" {
 		// The daemon is the single granted process that does all window/desktop
