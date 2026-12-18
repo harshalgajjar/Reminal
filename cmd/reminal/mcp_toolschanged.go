@@ -81,10 +81,38 @@ func toolsKey(tools []map[string]any) string {
 // count the builds.
 var mcpToolListBuild = mcpToolList
 
+// toolsInputs names everything the tool list is built from that can change
+// while the server runs: whether the browser tools are listed. Two looks with
+// the same inputs give the same list, so only a change here needs the list
+// built again. Anything new the list comes to depend on goes in here too.
+func toolsInputs() string {
+	if toolsHere() {
+		return "browser"
+	}
+	return ""
+}
+
 // mcpWatchKey is how one server's watch names the list a client would get
-// now.
+// now. Building the list (every tool and its words) on every look, every few
+// seconds for the life of the agent, was most of what an idle server
+// allocated; it is built only when its inputs changed since the last look,
+// and the last key is given otherwise. The inputs are read before the list
+// is built, so a change landing in between is seen as a change next look.
 func mcpWatchKey() func() string {
-	return func() string { return toolsKey(mcpToolListBuild()) }
+	var (
+		mu         sync.Mutex
+		have       bool
+		inputs, at string
+	)
+	return func() string {
+		now := toolsInputs()
+		mu.Lock()
+		defer mu.Unlock()
+		if !have || now != inputs {
+			have, inputs, at = true, now, toolsKey(mcpToolListBuild())
+		}
+		return at
+	}
 }
 
 // toolsWatch remembers which list the client was last given, or last told
