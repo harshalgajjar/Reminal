@@ -64,6 +64,11 @@ jobs:
       - name: Test keys typed once across a slow reconnect
         run: node --test scripts/slow-link-keys-once.test.mjs
 
+      # Ctrl+V pastes on Windows and Linux, never a lone ^V (the page's key
+      # handler lifted from app.js): plain Node.
+      - name: Test Ctrl+V pastes
+        run: node --test scripts/ctrl-v-pastes.test.mjs
+
       # Keys sent after a fallback are confirmed though the new stream's ack
       # request was lost (functions lifted from app.js): plain Node.
       - name: Test keys confirmed after a fallback

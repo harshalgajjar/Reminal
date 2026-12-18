@@ -11944,6 +11944,14 @@
         openFind();
         return false;
       }
+      // Ctrl+V is the paste on Windows and Linux. Taken by xterm, it types a
+      // lone ^V and cancels the keydown, so the browser never pastes: left to
+      // the browser (not taken, not prevented), its paste event carries the
+      // text to the terminal, as Cmd+V does on a Mac, where Ctrl+V stays ^V.
+      if (ev.type === 'keydown' && ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.key.toLowerCase() === 'v' &&
+          !/Mac|iP(hone|ad|od)/.test(navigator.platform || navigator.userAgent)) {
+        return false;
+      }
       return true;
     });
 
