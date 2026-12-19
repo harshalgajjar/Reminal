@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // noticePatterns are every CLI notice pattern compiled lazily, each once.
@@ -65,11 +66,17 @@ func TestEveryNoticePatternCompiles(t *testing.T) {
 	t.Logf("%d patterns, %d of them compiled only for a text starting with what a match starts with", len(ps), guarded)
 }
 
+// lazyNoticeCheckBudget is what TestLazyNoticePatternsMatchAsCompiled may
+// take, under the race detector too: the release runs it in a test shard
+// with a time limit of its own, on slower machines than a laptop.
+const lazyNoticeCheckBudget = 60 * time.Second
+
 // A pattern's prefixes never turn away a text it matches: over every row of
 // every screen the tests read (flattened, as the notices are read, and with
 // the rows under it joined on), the lazy pattern says what the compiled one
 // says.
 func TestLazyNoticePatternsMatchAsCompiled(t *testing.T) {
+	start := time.Now()
 	var texts []string
 	err := filepath.WalkDir("testdata", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
@@ -122,6 +129,9 @@ func TestLazyNoticePatternsMatchAsCompiled(t *testing.T) {
 		t.Fatalf("only %d matches over %d texts: the screens read are not the CLIs'", matched, len(texts))
 	}
 	t.Logf("%d texts, %d matches, all alike", len(texts), matched)
+	if took := time.Since(start); took > lazyNoticeCheckBudget {
+		t.Errorf("took %v, over its budget of %v: the release test shard times out", took, lazyNoticeCheckBudget)
+	}
 }
 
 func TestMatchPrefixes(t *testing.T) {
