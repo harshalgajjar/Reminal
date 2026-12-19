@@ -413,9 +413,61 @@ func (v *Terminal) Rows(y0, y1 int) (string, error) {
 }
 
 // rows formats rows y0 to y1 of tag's rows, of which there are data's count.
+// More than a part of them are read from a copy of the terminal (rowsCopied),
+// the terminal let go meanwhile.
 func (v *Terminal) rows(tag uint32, data, y0, y1 int) (string, error) {
+	if s, ok, err := v.rowsCopied(tag, data, y0, y1); ok {
+		return s, err
+	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	return v.rowsHeld(tag, data, y0, y1)
+}
+
+// rowsCopied is rows read from a copy of the terminal (snapshot), made
+// while it is held, a few milliseconds, then read with it let go: a full
+// scrollback is seconds of formatting (indented output most, every row of
+// it asked of for where a part may start), its output and every other call
+// waiting all along. The copy is the terminal as it was, read the same, and
+// what reading it grows is freed with it. ok is false when the rows are a
+// part at most, or no copy could be made: then they are read held.
+func (v *Terminal) rowsCopied(tag uint32, data, y0, y1 int) (s string, ok bool, err error) {
+	v.mu.Lock()
+	big := false
+	var size uint32
+	if v.err == nil {
+		n := int(v.get32(data))
+		big = min(y1, n-1)-max(y0, 0)+1 > rowsAtOnce
+		size = v.mod.Memory().Size()
+	}
+	v.mu.Unlock()
+	if !big {
+		return "", false, nil
+	}
+	ctx, mod, err := instantiate()
+	if err != nil {
+		return "", false, nil
+	}
+	ready(mod.Memory(), size)
+	v.mu.Lock()
+	var c *Terminal
+	if err = v.err; err == nil {
+		c, err = v.snapshot(ctx, mod)
+	}
+	v.mu.Unlock()
+	if err != nil {
+		mod.Close(ctx)
+		return "", false, nil
+	}
+	defer c.Close()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s, err = c.rowsHeld(tag, data, y0, y1)
+	return s, true, err
+}
+
+// rowsHeld is rows, read as they are. Caller holds mu.
+func (v *Terminal) rowsHeld(tag uint32, data, y0, y1 int) (string, error) {
 	if v.err != nil {
 		return "", v.err
 	}
