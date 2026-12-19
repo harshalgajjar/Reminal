@@ -201,6 +201,12 @@ func (a *Agent) sleepNow(anyway bool) error {
 		// After the save: only the agent it wakes with is not a job (a record
 		// can hold an agent that was quit, with something else now in front).
 		f.Jobs = otherJobs(a.term, f.Fg)
+		// Never sent anything (its record says so): it has had no turn, so
+		// nothing it runs was asked of it (its MCP servers are its own),
+		// whether or not it ever came to rest.
+		if f.Saved && f.NoTurn {
+			own = ownTurn{known: true}
+		}
 		var seen bool
 		f.Strays, seen = leftRunning(a.term, f.Fg, base, own)
 		if prog, _, _, _ := restoreForeground(a.term); f.Fg != "" && prog == f.Fg {
@@ -265,7 +271,21 @@ func SleepSession(id string, anyway bool) error {
 	if anyway {
 		cmd = "sleep anyway"
 	}
-	if _, err := sendControlToDeadline(a.PID, cmd, 20*time.Second); err != nil {
+	if _, err := sleepControl(a.PID, cmd, 20*time.Second); err != nil {
+		// Its answer came too late for the call, not a refusal: a session
+		// slow to decide (a heavy agent in front on a loaded machine) goes
+		// on to sleep as asked. Its outcome is what it did: asleep with its
+		// mark is done; still running unmarked has not answered.
+		var te interface{ Timeout() bool }
+		if errors.As(err, &te) && te.Timeout() {
+			if !sleepAnswered(a.ID, a.PID) {
+				return fmt.Errorf("%s has not answered its sleep in time: it is still awake, and may still go to sleep if it answers later", a.ID)
+			}
+			if !session.IsAsleep(a.ID) {
+				return fmt.Errorf("%s ended without going to sleep", a.ID)
+			}
+			goto ending
+		}
 		msg := strings.TrimPrefix(err.Error(), "agent: ")
 		if js, ok := strings.CutPrefix(msg, "lose:"); ok {
 			var losses []string
@@ -275,6 +295,7 @@ func SleepSession(id string, anyway bool) error {
 		}
 		return errors.New(msg)
 	}
+ending:
 	// It said yes, has saved its record and marked itself asleep, and is
 	// ending itself. If its way out hangs (a session with a terminal attached
 	// can be held up closing its terminal), it is ended from outside: first
@@ -305,6 +326,25 @@ func SleepSession(id string, anyway bool) error {
 // sleepExitWait is how long a session saying it will sleep is given to end
 // itself before it is ended from outside.
 const sleepExitWait = 5 * time.Second
+
+// sleepControl is the call that asks a session to sleep (a test's own).
+var sleepControl = sendControlToDeadline
+
+// sleepAnswerWait is how long a sleep whose call timed out waits for the
+// session's own word: its asleep mark, or its end.
+var sleepAnswerWait = 60 * time.Second
+
+// sleepAnswered waits up to sleepAnswerWait for session id (process pid) to
+// have marked itself asleep or ended, and says whether it did.
+func sleepAnswered(id string, pid int) bool {
+	for deadline := time.Now().Add(sleepAnswerWait); time.Now().Before(deadline); {
+		if session.IsAsleep(id) || exited(pid) {
+			return true
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return session.IsAsleep(id) || exited(pid)
+}
 
 // sleepAct does what an owner asked of session id from another device
 // (dir_sleep): "sleep", "sleep_anyway", "wake", "keep_awake",
