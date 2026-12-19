@@ -3668,6 +3668,18 @@
       };
       term.buffer.onBufferChange(apply);
       if (term.onWriteParsed) term.onWriteParsed(apply); else setInterval(apply, 250);
+      // A program that turns its mouse reporting off (?9/1000/1002/1003 l), or
+      // a terminal reset, while the guard holds its protocol: nothing is kept
+      // to give back. Otherwise the next full-screen program, one that never
+      // asked for the mouse, would be given it, and a swipe or click there
+      // typed as mouse reports. xterm handles the sequence as ever (false).
+      try {
+        term.parser.registerCsiHandler({ prefix: '?', final: 'l' }, (params) => {
+          if (params.some((p) => p === 9 || p === 1000 || p === 1002 || p === 1003)) suppressed = null;
+          return false;
+        });
+        term.parser.registerEscHandler({ final: 'c' }, () => { suppressed = null; return false; });
+      } catch (_) {}
     })();
 
     // Wheel routing, same rule as touch and the pointer guard above: an app
