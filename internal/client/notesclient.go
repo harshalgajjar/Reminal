@@ -59,6 +59,10 @@ func notesRoundTripWithin(req notesReq, d time.Duration) (notesResp, error) {
 	sc := bufio.NewScanner(conn)
 	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
 	if !sc.Scan() {
+		if err := sc.Err(); err != nil {
+			// Sent: a service slow to answer still does it (NoAnswerError).
+			return notesResp{}, NoAnswerFrom(err, "the notes service", d)
+		}
 		return notesResp{}, errors.New("no reply from notes service")
 	}
 	var resp notesResp
