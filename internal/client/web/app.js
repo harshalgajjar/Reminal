@@ -10929,9 +10929,10 @@
     // session is live, unnumbered: the machine types it as it comes, and it is
     // never kept to send again, held, counted as typed or said undelivered.
     // Not live: dropped. An answer given later, to a question asked of a
-    // screen since gone, would be a wrong one.
+    // screen since gone, would be a wrong one. Dropped too in a view-only
+    // mode (viewOnly), where the page has one: asked only if it is defined.
     function sendTermReply(data) {
-      if (viewOnly() || !inputLive()) return;
+      if ((typeof viewOnly === 'function' && viewOnly()) || !inputLive()) return;
       const bytes = new TextEncoder().encode(data);
       let binary = '';
       bytes.forEach(b => binary += String.fromCharCode(b));

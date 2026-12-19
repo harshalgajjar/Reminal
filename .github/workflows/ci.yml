@@ -49,6 +49,12 @@ jobs:
       - name: Test that the terminal's own answers are not typing
         run: node --test scripts/term-replies-not-typed.test.mjs
 
+      # The page's scripts run whole, with only the browser stood in: the
+      # terminal's own answers reach the session, and every function the page
+      # calls is one it defines: plain Node.
+      - name: Test that the page calls only what it defines
+        run: node --test scripts/page-calls-its-own.test.mjs
+
       # A snapshot the viewer paints never leaves a hyperlink open for the
       # program's output after it (snapshotPaint, lifted from app.js).
       - name: Test that a snapshot ends the links it left open
