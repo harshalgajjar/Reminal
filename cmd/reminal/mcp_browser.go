@@ -15,8 +15,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"reminal/internal/client"
 	"reminal/internal/session"
@@ -43,15 +46,150 @@ var browserPageTools = map[string]bool{"browser_read_page": true, "browser_get_p
 	"browser_find": true, "browser_console_messages": true, "browser_network_requests": true, "browser_evaluate": true, "browser_downloads": true, "browser_cookies": true, "browser_storage": true}
 
 // markPageWords puts pageNote at the head of a result's first text.
-func markPageWords(blocks []any) []any {
+func markPageWords(blocks []any) []any { return leadText(blocks, pageNote) }
+
+// leadText puts line at the head of a result's first text block, or as a
+// text block of its own before the rest when it has none (an image only).
+func leadText(blocks []any, line string) []any {
 	for i, b := range blocks {
 		if m, ok := b.(map[string]any); ok && m["type"] == "text" {
 			s, _ := m["text"].(string)
-			blocks[i] = map[string]any{"type": "text", "text": pageNote + "\n" + s}
+			blocks[i] = map[string]any{"type": "text", "text": line + "\n" + s}
 			return blocks
 		}
 	}
-	return append([]any{map[string]any{"type": "text", "text": pageNote}}, blocks...)
+	return append([]any{map[string]any{"type": "text", "text": line}}, blocks...)
+}
+
+// browserHeadArgs: per tool, the arguments its result's head names, in
+// this order (tabId, when given, after them). Only what says which call this
+// was: never what is typed or set (browser_type's text, a field's value, a
+// cookie's or a stored value, a prompt's text), which may be a password.
+var browserHeadArgs = map[string][]string{
+	"browser_tabs_create":      {"url"},
+	"browser_navigate":         {"url"},
+	"browser_screenshot":       {"ref", "fullPage"},
+	"browser_read_page":        {"filter"},
+	"browser_click":            {"ref", "x", "y"},
+	"browser_type":             {"ref"},
+	"browser_key":              {"key"},
+	"browser_scroll":           {"direction", "amount", "ref"},
+	"browser_hover":            {"ref", "x", "y"},
+	"browser_drag":             {"startRef", "startX", "startY", "endRef", "endX", "endY"},
+	"browser_select_option":    {"ref", "values"},
+	"browser_fill_form":        {"fields"},
+	"browser_wait_for":         {"text", "textGone", "ref", "time"},
+	"browser_find":             {"query"},
+	"browser_resize":           {"width", "height"},
+	"browser_handle_dialog":    {"accept"},
+	"browser_console_messages": {"level", "pattern"},
+	"browser_network_requests": {"requestId", "pattern", "failed"},
+	"browser_evaluate":         {"expression"},
+	"browser_file_upload":      {"ref", "paths"},
+	"browser_downloads":        {"wait"},
+	"browser_cookies":          {"action", "name"},
+	"browser_storage":          {"kind", "action", "key"},
+	"browser_emulate":          {"colorScheme", "media", "offline"},
+	"browser_batch":            {"actions"},
+	"browser_pdf_save":         {"path"},
+}
+
+// browserHeadMax: how much of one argument a head says.
+const browserHeadMax = 80
+
+// browserResultHead is the line a browser result starts with: the tool and
+// what it was asked ("browser_wait_for time=2:", "browser_click
+// ref=ref_12:"), so two answers to different calls never read the same. A
+// local model is shown every tool result as a user turn, and took a run of
+// the same "Waited 2 s." for the person saying it again and again. A page
+// read names the page it read (its address as its answer leads with it).
+func browserResultHead(tool string, args map[string]any, blocks []any) string {
+	var b strings.Builder
+	b.WriteString(tool)
+	say := func(name, v string) {
+		if v = strings.TrimSpace(v); v == "" {
+			return
+		}
+		if r := []rune(v); len(r) > browserHeadMax {
+			v = string(r[:browserHeadMax]) + "..."
+		}
+		if strings.IndexFunc(v, func(r rune) bool { return r == '"' || unicode.IsSpace(r) || !unicode.IsPrint(r) }) >= 0 {
+			v = strconv.Quote(v)
+		}
+		b.WriteString(" " + name + "=" + v)
+	}
+	if tool == "browser_read_page" || tool == "browser_get_page_text" {
+		say("page", headAddr(pageReadAddr(blocks)))
+	}
+	for _, k := range append(browserHeadArgs[tool], "tabId") {
+		switch v := args[k].(type) {
+		case string:
+			if k == "url" {
+				v = headAddr(v)
+			}
+			say(k, v)
+		case float64:
+			say(k, strconv.FormatFloat(v, 'f', -1, 64))
+		case bool:
+			say(k, strconv.FormatBool(v))
+		case []any:
+			// A list by what names each item: a field by its ref, a batch's
+			// step by its tool, a file by its name.
+			var names []string
+			for _, it := range v {
+				switch it := it.(type) {
+				case string:
+					if k == "paths" {
+						it = filepath.Base(it)
+					}
+					names = append(names, it)
+				case map[string]any:
+					n, _ := it["ref"].(string)
+					if k == "actions" {
+						n, _ = it["tool"].(string)
+					}
+					names = append(names, n)
+				}
+			}
+			say(k, strings.Join(names, ","))
+		}
+	}
+	return b.String() + ":"
+}
+
+// pageReadAddr: the address a page read leads with ("<title> (<url>)" on
+// its first line; a URL has no spaces, so the last " (" opens it).
+func pageReadAddr(blocks []any) string {
+	for _, bl := range blocks {
+		if m, ok := bl.(map[string]any); ok && m["type"] == "text" {
+			s, _ := m["text"].(string)
+			line, _, _ := strings.Cut(s, "\n")
+			if i := strings.LastIndex(line, " ("); i >= 0 && strings.HasSuffix(line, ")") {
+				return line[i+2 : len(line)-1]
+			}
+			return ""
+		}
+	}
+	return ""
+}
+
+// headAddr: an address as a head says it: no user or password, no query or
+// fragment (a reset link's code, a signed URL's token).
+func headAddr(s string) string {
+	if i := strings.IndexAny(s, "?#"); i >= 0 {
+		s = s[:i]
+	}
+	if scheme, rest, ok := strings.Cut(s, "://"); ok {
+		host := rest
+		if i := strings.IndexByte(rest, '/'); i >= 0 {
+			host = rest[:i]
+		}
+		if at := strings.LastIndexByte(host, '@'); at >= 0 {
+			rest = rest[at+1:]
+		}
+		s = scheme + "://" + rest
+	}
+	return s
 }
 
 // hasWords: some text block of a result says something.
@@ -341,7 +479,8 @@ func sessionBrowserAsk(verb string, args map[string]any) (client.BrowserResp, er
 // mcpBrowserVia runs one browser tool by ask, whichever way it reaches a
 // browser: the call checked first, the answer read into content blocks as
 // every caller gets them (an image, text, a batch's parts, a saved PDF),
-// and a page's words marked as information, not instructions.
+// a page's words marked as information, not instructions, and the whole
+// led by what it answers (browserResultHead).
 func mcpBrowserVia(tool string, args map[string]any, ask browserAsk) ([]any, error) {
 	if args == nil {
 		args = map[string]any{}
@@ -355,13 +494,17 @@ func mcpBrowserVia(tool string, args map[string]any, ask browserAsk) ([]any, err
 		return nil, err
 	}
 	blocks, err := browserBlocks(resp, args)
-	if err == nil && (tool == "browser_read_page" || tool == "browser_get_page_text") && !hasWords(blocks) {
+	if err != nil {
+		return nil, err
+	}
+	if (tool == "browser_read_page" || tool == "browser_get_page_text") && !hasWords(blocks) {
 		// A page read is never empty (it leads with the page's title and
 		// address): the extension's code did not run in the page. Said, not
 		// handed on as a blank page.
 		return nil, errors.New("the browser's extension gave nothing back for this page: its page code did not load there. reminal's extension reloads itself when its files are newer than what is running; try again, and if this goes on, ask the person to reload it on the browser's extensions page")
 	}
-	if err == nil && tool == "browser_batch" {
+	head := browserResultHead(tool, args, blocks)
+	if tool == "browser_batch" {
 		// Every step's answer may be a page's words.
 		for i, b := range blocks {
 			if m, ok := b.(map[string]any); ok && m["type"] == "text" {
@@ -369,10 +512,11 @@ func mcpBrowserVia(tool string, args map[string]any, ask browserAsk) ([]any, err
 				blocks[i] = map[string]any{"type": "text", "text": pageNote + "\n" + s}
 			}
 		}
-	} else if err == nil && browserPageTools[tool] {
+	} else if browserPageTools[tool] {
 		blocks = markPageWords(blocks)
 	}
-	return blocks, err
+	// The head goes first, the page's words' note on the line after it.
+	return leadText(blocks, head), nil
 }
 
 // browserBlocks reads the extension's answer: a screenshot as an image
