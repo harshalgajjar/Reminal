@@ -219,7 +219,9 @@ func activeDir() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, ".reminal"), nil
+	dir := filepath.Join(home, ".reminal")
+	RefuseRealSessions(dir)
+	return dir, nil
 }
 
 // activePath returns the per-session active record path. Used by

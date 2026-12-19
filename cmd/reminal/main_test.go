@@ -8,8 +8,21 @@ import (
 	"testing"
 	"time"
 
+	"reminal/internal/client"
 	"reminal/internal/session"
 )
+
+// TestMain isolates every test here from the sessions of the machine it runs
+// on: run in a person's or an agent's terminal, a test of "outside a
+// session" found that real session by the process tree and posted a real
+// secret request to it. A scratch home and control-socket folder, and
+// reaching the real ones panics (client.IsolateForTests).
+func TestMain(m *testing.M) {
+	_, done := client.IsolateForTests()
+	code := m.Run()
+	done()
+	os.Exit(code)
+}
 
 // isolateHome points the test's home at a temp folder: HOME, and
 // USERPROFILE, which is what os.UserHomeDir reads on Windows.
