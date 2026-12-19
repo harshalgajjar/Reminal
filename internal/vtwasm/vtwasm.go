@@ -158,6 +158,9 @@ type Terminal struct {
 	// (and SetMaxLines): what Renew makes the new instance with.
 	maxLines int
 	maxBytes uint64
+	// changes counts what changed it (changed, Mark): a copy of it made
+	// while it is let go (Renew) is taken only if none did meanwhile.
+	changes uint64
 }
 
 // scratch's layout: the value an option or a read is passed in, the pointer
@@ -191,15 +194,9 @@ func New(cols, rows, maxLines int) (*Terminal, error) {
 
 // newTerminal is New, its scrollback bounded to maxBytes.
 func newTerminal(cols, rows, maxLines int, maxBytes uint64) (*Terminal, error) {
-	rt, cm, err := compile()
+	ctx, mod, err := instantiate()
 	if err != nil {
-		return nil, fmt.Errorf("vtwasm: compiling: %w", err)
-	}
-	// Its memory is reserved whole and committed as it grows (mem.go).
-	ctx := experimental.WithMemoryAllocator(context.Background(), experimental.MemoryAllocatorFunc(allocate))
-	mod, err := rt.InstantiateModule(ctx, cm, wazero.NewModuleConfig().WithName(""))
-	if err != nil {
-		return nil, fmt.Errorf("vtwasm: instantiating: %w", err)
+		return nil, err
 	}
 	v := &Terminal{ctx: ctx, mod: mod, fns: map[string]api.Function{}, fmts: map[fmtKind]uint64{}, maxLines: maxLines, maxBytes: maxBytes}
 	if v.scratch, err = v.alloc(scratchSize); err != nil {
@@ -231,6 +228,21 @@ func newTerminal(cols, rows, maxLines int, maxBytes uint64) (*Terminal, error) {
 		return nil, fmt.Errorf("vtwasm: setting up: %w", err)
 	}
 	return v, nil
+}
+
+// instantiate is a new instance of the module, nothing made in it yet.
+func instantiate() (context.Context, api.Module, error) {
+	rt, cm, err := compile()
+	if err != nil {
+		return nil, nil, fmt.Errorf("vtwasm: compiling: %w", err)
+	}
+	// Its memory is reserved whole and committed as it grows (mem.go).
+	ctx := experimental.WithMemoryAllocator(context.Background(), experimental.MemoryAllocatorFunc(allocate))
+	mod, err := rt.InstantiateModule(ctx, cm, wazero.NewModuleConfig().WithName(""))
+	if err != nil {
+		return nil, nil, fmt.Errorf("vtwasm: instantiating: %w", err)
+	}
+	return ctx, mod, nil
 }
 
 // Close frees the terminal and its instance.
@@ -302,7 +314,8 @@ func (v *Terminal) inBuf(n int) (uint32, error) {
 }
 
 // changed forgets the data read (data): the terminal is about to change.
-func (v *Terminal) changed() { v.have = 0 }
+// And counts the change (changes).
+func (v *Terminal) changed() { v.have, v.changes = 0, v.changes+1 }
 
 // Resize makes it cols by rows, re-wrapping its scrollback to the width.
 func (v *Terminal) Resize(cols, rows int) error {
@@ -542,6 +555,7 @@ func (v *Terminal) Mark() error {
 	if err != nil {
 		return err
 	}
+	v.changes++ // a copy made before has the mark elsewhere, or none
 	if v.mark == 0 {
 		out := v.scratch + scratchOut
 		if rc := v.call("ghostty_terminal_grid_ref_track", v.t, uint64(pt), uint64(out)); rc != 0 || v.err != nil {

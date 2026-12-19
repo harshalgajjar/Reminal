@@ -116,3 +116,23 @@ func TestRenewingTheScreenHoldsItOnlyBriefly(t *testing.T) {
 		t.Errorf("the screen waited %v on the renew, want at most 100ms", wait)
 	}
 }
+
+// Output written while the screen is made again is all shown, whether it
+// came before the terminal was copied, while it was made again (and so not
+// taken), or after.
+func TestOutputWhileTheScreenIsRenewedIsKept(t *testing.T) {
+	s, ctl := grownScreen(t, ""), grownScreen(t, "")
+	renewed := make(chan bool)
+	go func() { renewed <- s.Renew() }()
+	for i := 0; i < 40; i++ {
+		p := []byte(fmt.Sprintf("meanwhile %d\r\n", i))
+		s.Write(p)
+		ctl.Write(p)
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Logf("made again: %v", <-renewed)
+	if s.Render() != ctl.Render() || strings.Join(s.History(), "\n") != strings.Join(ctl.History(), "\n") ||
+		s.CursorPosition() != ctl.CursorPosition() {
+		t.Fatal("output written while it was made again is not shown")
+	}
+}
