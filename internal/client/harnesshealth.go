@@ -255,6 +255,10 @@ var harnessLoginScreens = map[string][]loginRow{
 		// after it. (From Kiro's own strings; no screen recorded.)
 		loginParagraphs("", "signinto", `signintokiro,thentryagain\.?`+kiroRequestEnd),
 		loginParagraphs("", "thesign-inservice", `thesign-inserviceisunavailablerightnow\.yourloginwaskept,sotryagaininafewminutes\.?`+kiroRequestEnd),
+		// Kiro CLI 3.12.1 with no login, asked for one answer (`kiro-cli
+		// chat --no-interactive`): its line as it exits, with the shell's
+		// prompt under it (recorded, kiro-noninteractive.txt).
+		loginRows(`notloggedin\.setthekiro_api_keyenvironmentvariableorrun`+kiroLogin+`first`),
 	),
 	// Gemini CLI: no way to sign in chosen yet; its Google sign-in waiting
 	// for the code; its API key dialog; no key at all; and a key it cannot
@@ -291,6 +295,10 @@ var harnessLoginScreens = map[string][]loginRow{
 	), loginBottom(
 		`yoursessionhasexpired\.youneedtologinagain`,
 	),
+		// Amp 0.0.1797609642 signing in (`amp login`, recorded, amp-device.txt):
+		// the code to confirm in the browser, with its wait under it; either
+		// alone is not it.
+		loginThen(`andconfirmthatthecodeshownmatches:[a-z0-9-]{4,32}`, `waitingforconfirmationinthebrowser`),
 		// Signed in as another account than the one it was asked to use: it
 		// names both, and says to sign in with that one. Two sentences, so
 		// read as its whole paragraph and nothing after it; each name is short
@@ -395,6 +403,14 @@ var harnessLoginScreens = map[string][]loginRow{
 		// red line and exits: its auth error, wrapped at run time in "Error
 		// during droid execution: ", so the notice also stands without that
 		// wrapper. (Recorded signed out in Docker.)
+		// Droid 1.37.0 after "Sign in to a Factory Custom Deployment"
+		// (recorded, droid-custom-*.txt): the host it asks for, under that
+		// heading; its sign-in menu for that host, "> Login" under the
+		// host's address; and a host it could not reach, which goes back to
+		// the sign-in options.
+		loginThen(`signintoafactorycustomdeployment`, `deploymenthost\(forexample,[^)]{1,64}\)`),
+		loginThen(`deployment:https?://[^·]{1,128}`, `login`),
+		loginRows(`enteroresctoreturntosign-inoptions`),
 		loginRows(`(?:errorduringdroidexecution:)?authenticationfailed\.pleaseloginusing/loginorsetavalidfactory_api_keyenvironmentvariable`)),
 	// Qwen Code: its provider menu (0.24: "Connect a Provider", a dialog
 	// taller than the rows read, so by its last choice), the steps of
@@ -496,13 +512,16 @@ var harnessLoginScreens = map[string][]loginRow{
 		`ifyourbrowserdidn.?topen,clickthislinktologin:?`,
 		`pressqtoshowaqrcodetologinfromanotherdevice`,
 		`(?:error:)?authenticationrequired(?:tousecursoragent)?\.pleaserun.?(?:cursor-)?agentlogin.?(?:toauthenticate|first,orsetcursor_api_keyenvironmentvariable)`,
+		// 2026.12.15: "q" pressed there draws a QR code to sign in from
+		// another device, under this heading (cursor-qr.txt).
+		`scanthisqrcodetologinfromanotherdevice:`,
 		`authenticationfailed:yourcursorcredentialsorapikeyareinvalidorexpired\.ifyousetcursor_api_key,checkthatitiscorrect,orrun.?cursor-agentlogin.?tore-authenticate`,
 	), loginBottom(
 		`yourstoredauthenticationisinvalid\.pleaseloginagain`,
 		`yoursessioncouldnotberefreshed\.pleaseloginagain`,
 		// The same for a session that has ended.
 		`yoursessionhasended\.pleaseloginagain`,
-	), grokSignin), // run as cursor-agent, it may now show the Grok Build chooser
+	), cursorQRCode, grokSignin), // run as cursor-agent, it may now show the Grok Build chooser
 	// The Cursor CLI's Grok Build, run as grok or agent-host (its binary name):
 	// the same sign-in chooser when it has no login. cursor-grok-switch.
 	"grok":       grokSignin,
@@ -617,6 +636,13 @@ var harnessLoginScreens = map[string][]loginRow{
 		`yourearliersign-intoyourorganizationhasended\.tostartnewclaudecodesessions,run/loginfromaninteractiveterminaltoauthenticate\.?`,
 	), claudeNothingSent, claudeResumeSignIn, claudeGatewaySignIn, claudePasteAddressSignIn),
 }
+
+// cursorQRCode is the QR code Cursor CLI draws to sign in from another
+// device, read on its own: taller than a 24-row terminal, it pushes its
+// heading off the screen and the code is all that is left. Its last row is
+// the code's bottom edge, one unbroken run of "▀" as wide as the code. Read
+// on the bottom rows only, and only for Cursor CLI.
+var cursorQRCode = []loginRow{{re: lazyRE(`^▀{25,}$`), bottom: true}}
 
 // opencodeGitLabKeyMissing is the same from OpenCode's GitLab provider, which
 // words it apart: "GitLab API key is missing. Pass it as the 'apiKey'

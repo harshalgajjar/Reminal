@@ -4,6 +4,8 @@
 package client
 
 import (
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -1642,5 +1644,96 @@ func TestKirosNewerAgentLimitRows(t *testing.T) {
 		if hit, _ := harnessLimitIn(screen+"\n\n> ", "kiro", limitTestNow); hit {
 			t.Errorf("read as at its limit: %q", screen)
 		}
+	}
+}
+
+// Gemini CLI 0.74.1 at its usage limit, as recorded on a fake model that
+// answers with a 429 (Docker, 2026-12-18): a dialog drawn in a box ("Usage
+// limit reached for <model>.", "Access resets at <time>." when the service
+// says when, then "1. Keep trying" / "2. Stop"), and, stopped, the
+// service's error with Gemini's own "Please wait and try again later. …"
+// under it and an "ℹ This request failed. …" row under that. Each is at its
+// limit; the dialog's reset time is the one it shows.
+func TestGeminiQuotaScreens(t *testing.T) {
+	now := time.Date(2026, 12, 18, 22, 16, 0, 0, time.UTC)
+	for _, c := range []struct {
+		file   string
+		resets time.Time
+	}{
+		{"gemini-quota-dialog-80", time.Time{}},
+		{"gemini-quota-dialog-resets-80", time.Date(2026, 12, 19, 0, 15, 0, 0, time.UTC)},
+		{"gemini-quota-stopped-80", time.Time{}},
+		{"gemini-quota-resets-stopped-80", time.Time{}},
+	} {
+		raw, err := os.ReadFile(filepath.Join("testdata", "harness-screens", c.file+".txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tail := harnessTail(stripANSI(string(raw)), harnessRowsFor("gemini"))
+		hit, at := harnessLimitIn(tail, "gemini", now)
+		if !hit {
+			t.Errorf("%s: limit not seen", c.file)
+			continue
+		}
+		if !at.Equal(c.resets) {
+			t.Errorf("%s: resets %v, want %v", c.file, at, c.resets)
+		}
+	}
+}
+
+// The same words in a box that is not the dialog's own — a command's
+// output under its tool row, or a box whose first row says something else —
+// are not the limit.
+func TestGeminiQuotaWordsInOtherBoxes(t *testing.T) {
+	now := time.Date(2026, 12, 18, 22, 16, 0, 0, time.UTC)
+	for _, screen := range []string{
+		" > run the check\n╭──────────────────────────────────────────╮\n│ ✓  Shell cat notes.txt                   │\n│                                          │\n│ Usage limit reached for gemini-2.5-pro.  │\n│ Access resets at 3:05 PM PDT.            │\n╰──────────────────────────────────────────╯\n >   Type your message",
+		" > run the check\n╭──────────────────────────────────────────╮\n│ │ Usage limit reached for gemini-2.5-pro.│ │\n╰──────────────────────────────────────────╯\n >   Type your message",
+	} {
+		if hit, _ := harnessLimitIn(screen, "gemini", now); hit {
+			t.Errorf("read as at its limit: %q", screen)
+		}
+	}
+}
+
+// Gemini CLI 0.74.1's limit dialog answered "Stop": the turn that hit the
+// limit redraws its screen as it ends (the dialog gone, its error drawn), its
+// hook still at "working" from that turn's start. That is not the agent at
+// work again: the limit holds (recorded in Docker, 2026-12-18: it read as
+// done). A turn begun after it, at work, ends it.
+func TestGeminiQuotaDialogStoppedHoldsTheLimit(t *testing.T) {
+	read := func(name string) string {
+		raw, err := os.ReadFile(filepath.Join("testdata", "harness-screens", name+".txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return harnessTail(stripANSI(string(raw)), harnessRowsFor("gemini"))
+	}
+	now := time.Date(2026, 12, 18, 22, 16, 0, 0, time.UTC)
+	defer func() { harnessNow = time.Now }()
+	harnessNow = func() time.Time { return now }
+	turn := now.Add(-20 * time.Second)
+	dialog, stopped := read("gemini-quota-dialog-resets-80"), read("gemini-quota-resets-stopped-80")
+	a := &Agent{}
+	a.noteHarnessLimit(dialog, "gemini", false, turn, time.Time{}, "")
+	a.noteHarnessLimit(dialog, "gemini", false, turn, time.Time{}, "")
+	if l, _ := a.harnessLimitedNow(); !l {
+		t.Fatal("the dialog did not read as the limit")
+	}
+	now = now.Add(time.Second)
+	a.noteHarnessLimit(stopped, "gemini", true, turn, time.Time{}, "")
+	if l, _ := a.harnessLimitedNow(); !l {
+		t.Fatal("stopped: the same turn's redraw read as the agent at work again")
+	}
+	now = now.Add(2 * time.Second)
+	a.noteHarnessLimit(stopped, "gemini", false, turn, now, "")
+	if l, _ := a.harnessLimitedNow(); !l {
+		t.Fatal("stopped and ended: not limited")
+	}
+	next := now.Add(time.Minute)
+	now = next.Add(15 * time.Second)
+	a.noteHarnessLimit(stopped+"\n > hello\n", "gemini", true, next, time.Time{}, "")
+	if l, _ := a.harnessLimitedNow(); l {
+		t.Fatal("a new turn at work and still limited")
 	}
 }

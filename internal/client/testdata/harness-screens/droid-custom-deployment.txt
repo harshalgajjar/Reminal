@@ -1,0 +1,22 @@
+                             ╔═══════════════════╗
+                             ║     D R O I D     ║
+                             ╚═══════════════════╝
+
+                                    v1.37.0
+
+                   TIP: Use @ to mention files in your prompt
+
+               shift+tab to cycle modes · ctrl+N to cycle models
+                    ctrl+L for autonomy · tab for reasoning
+
+                      Skills (…)  MCPs (0)  Connectors (…)
+╭──────────────────────────────────────────────────────────────────────────────╮
+│                                                                              │
+│ Welcome to Factory CLI                                                       │
+│ Factory is an AI-powered software development assistant that helps you       │
+│ build, understand, and improve your code.                                    │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+Sign in to a Factory Custom Deployment
+Deployment host (for example, droid.example.com)

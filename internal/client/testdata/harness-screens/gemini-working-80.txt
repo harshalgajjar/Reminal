@@ -1,0 +1,23 @@
+ > runcmd now please
+
+
+╭──────────────────────────────────────────────────────────────────────────╮
+│ ✓  Shell touch /root/ran-1797631248959                                   │
+│                                                                          │
+│                                                                          │
+╰──────────────────────────────────────────────────────────────────────────╯
+
+✦ ran it.
+
+ > take your time with this
+
+
+
+ ⠙ Thinking... (esc to cancel, 20s)                             ? for shortcuts
+────────────────────────────────────────────────────────────────────────────────
+ Shift+Tab to accept edits                                         1 MCP server
+
+ >   Type your message or @path/to/file
+
+ workspace (/directory)                  sandbox                         /model
+ ~/p-gemini                              no sandbox                  fake-model

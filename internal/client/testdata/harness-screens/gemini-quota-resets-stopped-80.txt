@@ -1,0 +1,23 @@
+  ▗▟▀    Authenticated with gemini-api-key /auth
+ ▝▀
+
+
+ > limitme with retry
+
+✕ [API Error: Quota exceeded for this model. Please retry in 7200s.]
+  Please wait and try again later. To increase your limits, request a quota
+  increase through AI Studio, or switch to another /auth method
+
+
+ℹ This request failed. Press F12 for diagnostics, or run /settings and change
+  "Error Verbosity" to full for full details.
+
+
+                                                                ? for shortcuts
+────────────────────────────────────────────────────────────────────────────────
+ Shift+Tab to accept edits                                         1 MCP server
+
+ >   Type your message or @path/to/file
+
+ workspace (/directory)                  sandbox                         /model
+ ~/p-gemini                              no sandbox                  fake-model

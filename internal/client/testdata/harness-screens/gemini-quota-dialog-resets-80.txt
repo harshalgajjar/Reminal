@@ -1,0 +1,23 @@
+
+ ▝▜▄     Gemini CLI v0.74.1
+   ▝▜▄
+  ▗▟▀    Authenticated with gemini-api-key /auth
+ ▝▀
+
+
+ > limitme with retry
+
+
+╭──────────────────────────────────────────────────────────────────────────────╮
+│                                                                              │
+│ Usage limit reached for fake-model.                                          │
+│ Access resets at 12:15 AM UTC.                                               │
+│ /stats model for usage details                                               │
+│ /model to switch models.                                                     │
+│                                                                              │
+│                                                                              │
+│ ● 1. Keep trying                                                             │
+│   2. Stop                                                                    │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯

@@ -372,7 +372,7 @@ func (a *Agent) runAttention(logPath string, stop <-chan struct{}) {
 		if prog != "" && hookSpokeIn(hs, fgAt) {
 			hookSpoke[prog] = true
 		}
-		state, source := resolveAttn(screenState, hs, last, fgAt, idleMs,
+		state, source := resolveAttn(screenState, attnHookFor(prog, render, hs), last, fgAt, idleMs,
 			asking, attnLooksBusy(bottom), hookTurns[prog], hookSpoke[prog], attnEmptyBoxAtBottom(bottom),
 			// An intro that takes the next key needs the person too, though
 			// it never stops moving.
@@ -833,6 +833,56 @@ func resolveAttn(screenState string, hs *session.HookState, lastActivity, fgAt t
 	return state, source
 }
 
+// attnCancelMarks are the rows a CLI ends a turn with when the person
+// cancels it, by the program name in front. Its hook says nothing of a
+// cancelled turn (Gemini CLI fires no AfterAgent for one), so the "working"
+// its turn began with stays, and the session read as working for
+// hookWorkingSilentMs after it had stopped.
+var attnCancelMarks = map[string]string{
+	// Gemini CLI 0.74.1 (testdata/harness-screens/gemini-cancelled-80.txt).
+	"gemini": "ℹ Request cancelled.",
+}
+
+// attnHookFor is the hook state to read the screen with: hs, or, where hs
+// says a turn is under way and the screen shows that turn cancelled
+// (attnTurnCancelled), the turn ended.
+func attnHookFor(prog, render string, hs *session.HookState) *session.HookState {
+	if hs == nil || hs.State != "working" || !attnTurnCancelled(prog, attentionProbeTail(render, attnTailRows)) {
+		return hs
+	}
+	ended := *hs
+	ended.State = "done"
+	return &ended
+}
+
+// attnTurnCancelled reports whether the last row of the conversation, the
+// one right above the input box's top rule, is prog's cancel mark. Only
+// blank rows and the box's own hint ("? for shortcuts") may sit between
+// them: a message sent since is echoed there, and a turn under way draws
+// its spinner there.
+func attnTurnCancelled(prog, tail string) bool {
+	mark, ok := attnCancelMarks[prog]
+	if !ok {
+		return false
+	}
+	rows := strings.Split(stripANSI(tail), "\n")
+	box := len(rows) - 1
+	for box >= 0 && !attnIsRule(rows[box]) {
+		box--
+	}
+	for i := box - 1; i >= 0; i-- {
+		switch t := strings.TrimSpace(rows[i]); t {
+		case "", "? for shortcuts":
+			continue
+		case mark:
+			return true
+		default:
+			return false
+		}
+	}
+	return false
+}
+
 // hookTurns are the harnesses whose own hook marks the start of every turn
 // (`reminal integrate`: Claude Code's and Qwen's UserPromptSubmit, Gemini's
 // BeforeAgent, Antigravity's PreInvocation, OpenCode's plugin, and Kilo's,
@@ -1187,6 +1237,9 @@ var attnPromptCues = []string{
 	// hint: shown by the theme picker alone (its /theme command's too, which
 	// asks the same of the person), whether the highlighting is on or off.
 	"(ctrl+t to disable)", "(ctrl+t to enable)",
+	// Claude Code 2.1.353 words that footer "↑/↓ to navigate · enter to
+	// continue · ctrl+t to disable highlighting".
+	"ctrl+t to disable highlighting", "ctrl+t to enable highlighting",
 	// goose's tool approval ("Goose would like to call the above tool, do
 	// you allow?"), its question above the bottom rows, under it its
 	// choices "|" led, the one the cursor is on marked "> ": by the marked

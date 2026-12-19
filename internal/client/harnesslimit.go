@@ -449,10 +449,18 @@ var harnessLimitNotices = map[string][]limitNotice{
 	// OpenCode 1.19: "Usage limit reached. It will reset in 3 hours 20
 	// minutes." (a model's name may lead it), what to do now, its Go and
 	// free plans', a rate limit.
-	"opencode": append(modelLed(wholeRows(`\.?`,
+	"opencode": append(append(modelLed(wholeRows(`\.?`,
 		`(?:`+limitModel+`)?usagelimitreached\.(?:itwillresetin`+limitWait+`\.)?tocontinueusingthismodelnow,enableusagefromyouravailablebalance`,
 		`(?:`+limitModel+`)?usagelimitreached\.itwillresetin`+limitWait,
-	)), wholeRows(`\.?`,
+	)), onGlyph("■⬝", wholeRows(``,
+		// 1.19.6 retries a turn at its limit until the limit resets, and says
+		// so on its status row, led by its spinner ("■■Usage limit reached. It
+		// will reset in 3 hours 20 minutes. To continue using … [retrying in
+		// 3h 19m attempt #1]"); a cell of the spinner may be left between its
+		// first two words. What comes between the reset and the retry is
+		// cut to the row's width.
+		`(?:`+limitModel+`)?usage[■⬝]?limitreached\.itwillresetin`+limitWait+`\..{0,200}?\[retrying(?:in`+limitWait+`)?attempt#\d+\]`,
+	))...), wholeRows(`\.?`,
 		`golimitreached`,
 		`freelimitreached`,
 		`freeusageexceeded(?:,subscribetogo)?`,
@@ -644,6 +652,10 @@ func harnessLimitNoticesIn(tail, prog string, now time.Time) (int, time.Time, bo
 	lowestNotice, lowestEcho, noticeRows := -1, -1, 0
 	rows := strings.Split(tail, "\n")
 	for i, row := range rows {
+		rest := rows[i+1:]
+		if inner, under, ok := limitBoxOpening(rows, i); ok {
+			row, rest = inner, under
+		}
 		flat := strings.ToLower(strings.Join(strings.Fields(row), ""))
 		if flat == "" {
 			continue
@@ -671,12 +683,12 @@ func harnessLimitNoticesIn(tail, prog string, now time.Time) (int, time.Time, bo
 		// A long notice wraps (on a narrow screen, onto several rows), and
 		// Gemini CLI says the time on a row of its own: the rows below it are
 		// read with it.
-		below := rows[i+1 : min(i+2+limitWrapRows, len(rows))]
+		below := rest[:min(1+limitWrapRows, len(rest))]
 		var more []string
 		for _, next := range below[:min(limitWrapRows, len(below))] {
 			more = append(more, strings.ToLower(strings.Join(strings.Fields(next), "")))
 		}
-		ok, used := limitRowIn(flat[:lead], core, row, more, rows[i+1:], prog)
+		ok, used := limitRowIn(flat[:lead], core, row, more, rest, prog)
 		if !ok {
 			continue
 		}
@@ -713,6 +725,57 @@ func harnessLimitNoticesIn(tail, prog string, now time.Time) (int, time.Time, bo
 	// answers it if it is the last thing above the
 	// input box — not if the agent's work followed it.
 	return count, at, limitLastAboveBox(rows[lowestNotice+1+noticeRows:])
+}
+
+// limitBoxOpening reads a dialog a CLI draws in a box of its own: Gemini
+// CLI 0.74 asks what to do at its usage limit in one ("Usage limit reached
+// for <model>." and "Access resets at <time>." over "1. Keep trying" / "2.
+// Stop"), each row framed "│ … │". When rows[i] is the first row of words in
+// such a box — under its top edge ("╭"), with only empty framed rows
+// between — it is that row inside its frame (inner), and under is the
+// box's rows below it, each inside its frame, to the box's bottom edge.
+// Only the box's first row: one that opens with another row of words (a
+// tool's row over its output: "│ ✓  Shell cat notes.txt │") is not a
+// notice of the CLI's own, nor is a box inside another ("│ │ … │ │").
+func limitBoxOpening(rows []string, i int) (inner string, under []string, ok bool) {
+	inner, ok = limitUnframe(rows[i])
+	if !ok || inner == "" {
+		return "", nil, false
+	}
+	top := false
+	for j := i - 1; j >= 0 && !top; j-- {
+		top = strings.HasPrefix(strings.TrimSpace(rows[j]), "╭")
+		if in, framed := limitUnframe(rows[j]); !top && (!framed || in != "") {
+			return "", nil, false
+		}
+	}
+	if !top {
+		return "", nil, false
+	}
+	for _, r := range rows[i+1:] {
+		in, framed := limitUnframe(r)
+		if !framed {
+			break // its bottom edge, or the box cut off
+		}
+		under = append(under, in)
+	}
+	return inner, under, true
+}
+
+// limitUnframe is a row framed "│ … │", once, inside its frame.
+func limitUnframe(r string) (string, bool) {
+	in, cut := strings.CutPrefix(strings.TrimSpace(r), "│")
+	if !cut {
+		return "", false
+	}
+	if in, cut = strings.CutSuffix(in, "│"); !cut {
+		return "", false
+	}
+	in = strings.TrimSpace(in)
+	if strings.HasPrefix(in, "│") || strings.HasSuffix(in, "│") {
+		return "", false
+	}
+	return in, true
 }
 
 // claudeWaitFooter is what Claude Code's footer says while it waits to go on
@@ -913,6 +976,14 @@ func limitEchoRow(below []string) bool {
 	return false
 }
 
+// limitRowMark says whether r, a lower-case letter to Unicode, is a mark a
+// CLI leads a row of its own with: Gemini CLI 0.74's info rows open with
+// "ℹ" ("ℹ This request failed. …", under its error and the notice that
+// goes with it), a symbol Unicode files as a lower-case letter. A row it
+// leads starts a row of its own, never a sentence going on from the one
+// above.
+func limitRowMark(r rune) bool { return r >= 0x2100 && r <= 0x214f } // Letterlike Symbols
+
 // limitHintStarts open a row a CLI draws under its notice, in lower case:
 // a key to press, a command to run (review).
 var limitHintStarts = []string{"esc ", "ctrl", "run /", "press ", "enter to", "tab to", "shift+"}
@@ -944,7 +1015,7 @@ func limitRowIn(lead, core, row string, more, rest []string, prog string) (bool,
 		}
 		t := strings.TrimSpace(below[used])
 		r := []rune(t)
-		if len(r) == 0 || !unicode.IsLower(r[0]) {
+		if len(r) == 0 || !unicode.IsLower(r[0]) || limitRowMark(r[0]) {
 			return false
 		}
 		for _, h := range limitHintStarts {
@@ -1294,7 +1365,13 @@ func (a *Agent) noteHarnessLimit(tail, prog string, atWork bool, turnAt, endAt t
 		return true
 	}
 	if l.limited {
-		if atWork {
+		// The turn that met the limit, its notice still on the screen, is
+		// not at work again when its screen moves: Gemini CLI 0.74 asks at
+		// its limit in a dialog, inside that turn, and answered ("Stop") it
+		// redraws as the turn ends, its hook still at that turn's
+		// "working". Its moving on is read as any notice gone (below).
+		sameTurn := !turnAt.IsZero() && turnAt.Equal(l.turnSeen) && n > 0
+		if atWork && !sameTurn {
 			return over() // at work again: the limit is over, whatever its notice said
 		}
 		if turnAt.After(l.turnSeen) {

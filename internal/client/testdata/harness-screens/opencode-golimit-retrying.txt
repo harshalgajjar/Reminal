@@ -1,0 +1,23 @@
+     → Read /etc/hostname
+
+     noted: call tool read {"filePath":"/etc/hostname"}
+
+     ▣  Build · fake model · 22.6s
+
+  ┃
+  ┃  now hit the limit
+  ┃
+
+  ┃
+  ┃  hit the limit again
+  ┃
+
+     ▣  Build · fake model
+
+  ┃
+  ┃
+  ┃
+  ┃  Build · fake model fake
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   ⬝⬝Usage⬝limit reached. It will reset in 3 hours 20 minutes. To continue using
+     click to expand) [retrying in 3h 19m attempt #1]
