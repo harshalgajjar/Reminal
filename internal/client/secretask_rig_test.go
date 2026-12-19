@@ -125,6 +125,20 @@ func newSecretRig(t *testing.T) *secretRig {
 	// own cleanups and before the HOME folder (registered first, in
 	// secretRigHome) is removed: nothing of the session writes there after.
 	t.Cleanup(func() {
+		// Its viewers' sockets are closed by then (their cleanups run
+		// first): the session is let see them leave before it stops, as a
+		// real one does ("Last viewer disconnected"). Every rig ends the
+		// same way, so a test whose stdout is still swapped by then (a
+		// capture given back before the session's reader stopped) races
+		// every time, not now and then. Read from its record on disk, not
+		// its fields: a lock the reader takes before it prints would order
+		// this goroutine's earlier writes before that print, and hide the
+		// race this is here to show.
+		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			if act, err := session.ReadActiveByID(sid); err != nil || act == nil || act.Viewers == 0 {
+				break
+			}
+		}
 		conn.Close()
 		<-readerDone          // no message is acted on after this
 		a.secrets.work.Wait() // the answer handlers it started
