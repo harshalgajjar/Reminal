@@ -82,9 +82,9 @@ func runKeepAwake(args []string) error {
 			idArg = a
 		}
 	}
-	id := ""
+	id, asleep := "", false
 	if r := findSleeper(idArg); r != nil && idArg != "" {
-		id = r.ID
+		id, asleep = r.ID, true
 	} else {
 		a, err := resolveActive(idArg)
 		if err != nil {
@@ -95,9 +95,13 @@ func runKeepAwake(args []string) error {
 	if err := session.SetAwakePin(id, !off); err != nil {
 		return err
 	}
-	if off {
+	switch {
+	case off:
 		fmt.Printf("  %s may sleep again\n", id)
-	} else {
+	case asleep:
+		// It sleeps on: the pin holds from its wake.
+		fmt.Printf("  %s is asleep, and is kept awake once woken · reminal wake %s · reminal keep-awake %s --off to undo\n", id, id, id)
+	default:
 		fmt.Printf("  %s is kept awake · reminal keep-awake %s --off to undo\n", id, id)
 	}
 	return nil

@@ -1415,6 +1415,9 @@ func resolveActive(arg string) (*session.Active, error) {
 		return nil, err
 	}
 	if len(all) == 0 {
+		if err := asleepErr(arg); err != nil {
+			return nil, err
+		}
 		return nil, errors.New("no active reminal session on this machine — start one with `reminal`, `reminal new`, or `reminal expose <port>`")
 	}
 	if arg != "" {
@@ -1465,6 +1468,9 @@ func resolveActive(arg string) (*session.Active, error) {
 		} else if len(m) > 1 {
 			return nil, fmt.Errorf("%q matches multiple sessions: %s", arg, describeMatches(m))
 		}
+		if err := asleepErr(arg); err != nil {
+			return nil, err
+		}
 		return nil, fmt.Errorf("no active session matching %q (running: %s)", arg, joinIDs(all))
 	}
 	if inside := strings.ToUpper(strings.TrimSpace(os.Getenv("REMINAL_SESSION"))); inside != "" {
@@ -1478,6 +1484,16 @@ func resolveActive(arg string) (*session.Active, error) {
 		return &all[0], nil
 	}
 	return nil, fmt.Errorf("multiple sessions running — pick one (%s)", joinIDs(all))
+}
+
+// asleepErr says the session arg names is asleep, and how to wake it, when
+// one asleep is what it names (findSleeper); nil otherwise. A command that
+// works on a session awake says so, never "no session".
+func asleepErr(arg string) error {
+	if r := findSleeper(arg); r != nil {
+		return fmt.Errorf("%s is asleep · reminal wake %s first", r.ID, r.ID)
+	}
+	return nil
 }
 
 // matchSessions returns pointers to the elements of all satisfying pred,
