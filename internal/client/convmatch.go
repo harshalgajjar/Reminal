@@ -38,6 +38,13 @@ type storedSaid struct {
 // file (convstore_<agent>.go), added by its init.
 var convStores = map[string]func(cwd string, since time.Time) []storedConv{}
 
+// convSaid: for an agent whose store keeps each conversation where it can be
+// found by its id, whether conversation conv, in folder cwd, has anything
+// the person said in it (said), read from that conversation alone, and
+// whether it is there at all. An agent without one is read through its
+// convStores.
+var convSaid = map[string]func(cwd, conv string) (said, there bool){}
+
 // saidWithin is how long after a line was sent its agent may write it to
 // its conversation (one sent while the agent was busy waits its turn), and
 // saidBefore how much earlier a clock may put it.

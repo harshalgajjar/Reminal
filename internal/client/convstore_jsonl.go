@@ -52,6 +52,33 @@ func jsonlStore(dirs []string, cwd string, since time.Time, read recordReader) [
 	return out
 }
 
+// jsonlSaid says whether conversation conv, in the first of the folders dirs
+// to have it (<conv>.jsonl), has anything the person said in it, and
+// whether any has it. It is read from its start, and only to the person's
+// first words: in a conversation that has any, they are near its start,
+// however long it has grown.
+func jsonlSaid(dirs []string, conv string, read recordReader) (said, there bool) {
+	if !liveConvRe.MatchString(conv) {
+		return false, false
+	}
+	for _, dir := range dirs {
+		f, err := os.Open(filepath.Join(dir, conv+".jsonl"))
+		if err != nil {
+			continue
+		}
+		defer f.Close()
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 64<<10), jsonlLineMax)
+		for sc.Scan() {
+			if _, text, ok := read(sc.Bytes()); ok && text != "" {
+				return true, true
+			}
+		}
+		return false, true
+	}
+	return false, false
+}
+
 // jsonlHead is how many records at a file's start are looked through for
 // its first time.
 const jsonlHead = 64

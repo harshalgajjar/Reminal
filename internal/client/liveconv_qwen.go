@@ -13,6 +13,7 @@ import (
 
 func init() {
 	convStores["qwen"] = qwenStore
+	convSaid["qwen"] = func(cwd, conv string) (said, there bool) { return jsonlSaid(qwenDirs(cwd), conv, qwenRecord) }
 	liveConvs["qwen"] = func(p liveProc) (string, time.Time) {
 		if len(p.sent) == 0 {
 			return "", time.Time{} // nothing sent: no line to find it by
@@ -50,6 +51,11 @@ func qwenProjectKey(cwd string) string {
 // in one folder share it, and nothing it keeps says which terminal is in
 // which conversation: the lines sent in each (convByPrompts) do.
 func qwenStore(cwd string, since time.Time) []storedConv {
+	return jsonlStore(qwenDirs(cwd), cwd, since, qwenRecord)
+}
+
+// qwenDirs is the folders Qwen Code keeps folder cwd's conversations in.
+func qwenDirs(cwd string) []string {
 	base := qwenDir()
 	if base == "" || cwd == "" {
 		return nil
@@ -58,7 +64,7 @@ func qwenStore(cwd string, since time.Time) []storedConv {
 	for _, f := range folderForms(cwd) {
 		dirs = append(dirs, filepath.Join(base, "projects", qwenProjectKey(f), "chats"))
 	}
-	return jsonlStore(dirs, cwd, since, qwenRecord)
+	return dirs
 }
 
 // qwenRecord reads one record of a Qwen Code conversation.

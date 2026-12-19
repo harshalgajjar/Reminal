@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"reminal/internal/session"
@@ -202,7 +203,25 @@ func (a *Agent) ownConvNow(prog string, args []string, pid int, sent []typedLine
 // with nothing of theirs (Gemini CLI writes a session file's header at its
 // start) is none to resume. Read back a month before started, so a
 // conversation the agent went back into (/resume) is found.
+//
+// It is asked every few seconds for as long as the agent runs
+// (saveRestore), so it costs next to nothing: a conversation with the
+// person's words in it always will have, so that is remembered and not read
+// again; and an agent whose store finds a conversation by its id
+// (convSaid) has that one read, only to the person's first words, not every
+// conversation of the folder (8 GB of them kept every idle session busy).
 func hookStored(prog, conv, cwd string, started time.Time) bool {
+	key := prog + "\x00" + cwd + "\x00" + conv
+	if _, ok := convHasSaid.Load(key); ok {
+		return true
+	}
+	if f := convSaid[prog]; f != nil {
+		said, _ := f(cwd, conv)
+		if said {
+			convHasSaid.Store(key, true)
+		}
+		return said
+	}
 	read := convStores[prog]
 	if read == nil {
 		there, known := convThere(prog, conv, cwd)
@@ -210,8 +229,13 @@ func hookStored(prog, conv, cwd string, started time.Time) bool {
 	}
 	for _, c := range read(cwd, started.Add(-30*24*time.Hour)) {
 		if c.ID == conv && len(c.Said) > 0 {
+			convHasSaid.Store(key, true)
 			return true
 		}
 	}
 	return false
 }
+
+// convHasSaid is the conversations (agent, folder and id, as hookStored
+// keys them) read with something the person said in them.
+var convHasSaid sync.Map
