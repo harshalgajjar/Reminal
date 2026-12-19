@@ -45,6 +45,16 @@ function touchBlock() {
   return app.slice(from, to);
 }
 
+// The page's main-screen pointer guard (it keeps a program on the main
+// screen from taking the pointer, and gives a full-screen one its mouse
+// reporting back), as the page runs it on its terminal.
+function pointerGuard() {
+  const from = app.indexOf('(function mainScreenPointerGuard()');
+  const to = app.indexOf('})();', from);
+  assert.ok(from > 0 && to > from, 'the pointer guard is in app.js');
+  return app.slice(from, to + 5);
+}
+
 const W = 10, H = 20, COLS = 40, ROWS = 40;
 
 // One page: a real xterm (no DOM), the page's touch handlers and its input
@@ -87,7 +97,7 @@ function page() {
   ctx.wrap = {};
   const lifted = fnSrc(app, 'wireTermInput');
   assert.ok(lifted, 'wireTermInput is in app.js');
-  const h = vm.runInContext(`(function () {\n${touchBlock()}\n${lifted}\nwireTermInput(term);\nreturn { onTouchStart, onTouchMove, onTouchEnd };\n})()`, ctx);
+  const h = vm.runInContext(`(function () {\n${pointerGuard()}\n${touchBlock()}\n${lifted}\nwireTermInput(term);\nreturn { onTouchStart, onTouchMove, onTouchEnd };\n})()`, ctx);
   const write = (s) => new Promise((res) => term.write(s, res));
   return { ctx, term, h, sent, scrolled, replies, write };
 }
@@ -191,6 +201,34 @@ test('mouse reporting from a program on the main screen (an inline CLI): the swi
   assert.deepEqual(p.sent, []);
   assert.deepEqual(p.replies, []);
   assert.equal(p.scrolled.reduce((a, b) => a + b, 0), 18);
+});
+
+// An inline CLI on the main screen turns mouse reporting on (the guard keeps
+// it from the pointer) and off again; a full-screen program that never asks
+// for the mouse (less, vim without mouse=a) starts after. Its swipe must not
+// type wheel reports into it: it asked for none.
+for (const [name, on, off] of [
+  ['legacy', '\x1b[?1000h', '\x1b[?1000l'],
+  ['SGR', '\x1b[?1000h\x1b[?1006h', '\x1b[?1006l\x1b[?1000l'],
+  ['a reset (RIS)', '\x1b[?1002h\x1b[?1006h', '\x1bc'],
+]) {
+  test(`mouse reporting turned off on the main screen (${name}), then a full-screen program without it: the swipe sends nothing`, async () => {
+    const p = page();
+    await p.write(fill(100) + on);
+    await p.write(off);
+    await p.write('\x1b[?1049h' + fill(60));
+    await swipe(p, 125, 700, 340);
+    assert.deepEqual(p.sent, [], 'no wheel report typed into a program that asked for none');
+    assert.equal(p.term._core.coreMouseService.activeProtocol, 'NONE', 'no mouse reporting the program did not ask for');
+  });
+}
+
+test('mouse reporting turned on on the main screen and kept, then the full-screen view: the program gets its wheel', async () => {
+  const p = page();
+  await p.write(fill(100) + '\x1b[?1000h\x1b[?1006h');
+  await p.write('\x1b[?1049h' + fill(60));
+  await swipe(p, 125, 700, 340);
+  assert.equal(p.sent.filter((d) => /^\x1b\[<65;13;\d+M$/.test(d)).length, 6, 'sent: ' + JSON.stringify(p.sent));
 });
 
 test('a tap (no travel) in a program with mouse reporting sends no wheel', async () => {
