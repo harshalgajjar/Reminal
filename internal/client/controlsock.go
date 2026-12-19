@@ -97,6 +97,9 @@ func controlSockCandidates(pid int) []string {
 	if p, err := legacyControlSockPath(pid); err == nil {
 		out = append(out, p)
 	}
+	for _, p := range out {
+		refuseRealSocket(p)
+	}
 	return out
 }
 
@@ -113,6 +116,7 @@ func ControlSockets() []ControlSocket {
 	var out []ControlSocket
 	seen := map[int]bool{}
 	add := func(dir, prefix string) {
+		refuseRealSocket(dir)
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			return

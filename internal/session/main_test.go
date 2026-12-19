@@ -13,15 +13,10 @@ import (
 // writes a record seals it, and a test binary minting the at-rest key in the
 // real home is the key the person's daemon then adopts (2026-10-04). The
 // atrest guard refuses such writes too; this keeps them from being tried.
+// Nor their sessions: run in one, Enclosing would find it (IsolateForTests).
 func TestMain(m *testing.M) {
-	dir, err := os.MkdirTemp("", "reminal-test-home-*")
-	if err != nil {
-		panic(err)
-	}
-	os.Setenv("HOME", dir)
-	os.Setenv("USERPROFILE", dir)
-	os.Setenv("REMINAL_KEYSTORE", "file")
+	_, done := IsolateForTests()
 	code := m.Run()
-	os.RemoveAll(dir)
+	done()
 	os.Exit(code)
 }
