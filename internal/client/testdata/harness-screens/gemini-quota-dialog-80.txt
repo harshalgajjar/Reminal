@@ -1,0 +1,23 @@
+
+✦ noted: take your time with this
+
+ > limitme now
+
+
+ℹ Request cancelled.
+
+ > limitme again
+
+
+╭──────────────────────────────────────────────────────────────────────────────╮
+│                                                                              │
+│ Usage limit reached for fake-model.                                          │
+│ /stats model for usage details                                               │
+│ /model to switch models.                                                     │
+│                                                                              │
+│                                                                              │
+│ ● 1. Keep trying                                                             │
+│   2. Stop                                                                    │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯

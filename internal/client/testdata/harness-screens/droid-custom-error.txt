@@ -1,0 +1,24 @@
+
+                                    v1.37.0
+
+                    TIP: Use /review to start a code review
+
+               shift+tab to cycle modes · ctrl+N to cycle models
+                    ctrl+L for autonomy · tab for reasoning
+
+                             Skills (26)  MCPs (0)
+╭──────────────────────────────────────────────────────────────────────────────╮
+│                                                                              │
+│ Welcome to Factory CLI                                                       │
+│ Factory is an AI-powered software development assistant that helps you       │
+│ build, understand, and improve your code.                                    │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+
+╭──────────────────────────────────────────────────────────────────────────────╮
+│ Deployment: https://droid.example.com                                        │
+│ getaddrinfo ENOTFOUND droid.example.com                                      │
+│ Enter or Esc to return to sign-in options                                    │
+│ ESC to cancel                                                                │
+╰──────────────────────────────────────────────────────────────────────────────╯

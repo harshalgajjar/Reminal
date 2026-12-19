@@ -1,0 +1,8 @@
+root@3c03ea76de3b:~/w/amp3# amp login
+To log in, visit:
+
+https://ampcode.com/auth/cli/device?user_code=ABC-DEF-GHJ
+
+and confirm that the code shown matches: ABC-DEF-GHJ
+
+Waiting for confirmation in the browser...

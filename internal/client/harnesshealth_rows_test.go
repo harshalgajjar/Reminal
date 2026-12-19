@@ -39,6 +39,8 @@ var loginRowCases = []loginRowCase{
 	{prog: "kiro", row: " Authentication timed out. Please try \"kiro-cli login\" again."},
 	{prog: "kiro", row: " Authentication failed due to security validation. Please try \"kiro-cli login\" again."},
 	{prog: "kiro", row: " Social login failed. Please try \"kiro-cli login\" with a different method."},
+	// Kiro CLI 3.12.1 asked for one answer with no login.
+	{prog: "kiro", row: "Not logged in. Set the KIRO_API_KEY environment variable or run `kiro-cli login` first."},
 	// Kiro 3.7.0's newer agent: a turn ended for want of a sign-in, or by
 	// the account itself; each perhaps with the request's id after it.
 	{prog: "kiro", row: " Sign in to Kiro to send a prompt."},

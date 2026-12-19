@@ -1,0 +1,3 @@
+root@3c03ea76de3b:~/w/kiro2# kiro-cli chat --no-interactive "say hi"
+Not logged in. Set the KIRO_API_KEY environment variable or run `kiro-cli login` first.
+root@3c03ea76de3b:~/w/kiro2# 

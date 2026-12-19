@@ -23,6 +23,10 @@ func TestAgentsLoginScreensAsTheyDrawThem(t *testing.T) {
 		// Cursor CLI 2026.10.14: its first screen, and its sign-in after a key.
 		{"cursor-agent", "cursor-agent", true},
 		{"cursor-first", "cursor-agent", true},
+		// Cursor CLI 2026.12.15: q pressed at its sign-in, its QR code to
+		// sign in from another device, taller than an 80x24 session: only
+		// the code itself is on the screen, its heading scrolled off.
+		{"cursor-qr", "cursor-agent", true},
 		// Cursor CLI's Grok Build 2.0.15: its new sign-in chooser, read whether it
 		// runs as grok (its binary) or as cursor-agent (the self-switched symlink).
 		{"grok-signin", "grok", true},
@@ -82,6 +86,15 @@ func TestAgentsLoginScreensAsTheyDrawThem(t *testing.T) {
 		{"droid-zh-device", "droid", true},
 		{"droid-ko", "droid", true},
 		{"droid-ko-device", "droid", true},
+		// Droid 1.37.0 after "Sign in to a Factory Custom Deployment": the
+		// host it asks for, its sign-in menu for that host, and a host it
+		// could not reach.
+		{"droid-custom-deployment", "droid", true},
+		{"droid-custom-chooser", "droid", true},
+		{"droid-custom-error", "droid", true},
+		// Amp 0.0.1797609642 signing in (`amp login`): its device code,
+		// waiting to be confirmed in the browser.
+		{"amp-device", "amp", true},
 		// Antigravity CLI 1.5.10 signing in from a machine with no browser:
 		// its step waiting for the authorization code, and a code it could
 		// not use ("Press any key to go back" — not a question for the
@@ -98,6 +111,11 @@ func TestAgentsLoginScreensAsTheyDrawThem(t *testing.T) {
 		{"kiro-login", "kiro", true},
 		{"kiro-method", "kiro", true},
 		{"kiro-device", "kiro", true},
+		// Kiro CLI 3.12.1 with no login, asked for one answer
+		// (`kiro-cli chat --no-interactive`): its line as it exits, read
+		// with it still in front and with the shell back.
+		{"kiro-noninteractive", "kiro", true},
+		{"kiro-noninteractive", "bash", true},
 		// crush 1.0.0 with no account, signing in: Hyper's and GitHub
 		// Copilot's device codes (Copilot's also from the model picker in
 		// a chat, as a dialog), and ChatGPT's and Grok's browser step.
