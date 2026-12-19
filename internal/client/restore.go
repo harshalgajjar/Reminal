@@ -39,6 +39,11 @@ const (
 	// which agent it had, while the sessions around it are restored.
 	restoreSettle = 2 * time.Minute
 	envRestore    = "REMINAL_RESTORE"
+	// agentTypedFresh is how long an agent typed at the shell's prompt is
+	// named in the record before it is seen in front (saveRestore): long
+	// enough for any agent to show, short enough that one that never does
+	// (not installed) is soon a plain shell again.
+	agentTypedFresh = 20 * time.Second
 )
 
 // processCwd is one process's own working directory.
@@ -123,6 +128,20 @@ func (a *Agent) saveRestore() {
 	if r.Fg == "" && holdPreviousAgent(a.restoring, a.restoreAgentSeen, atPrompt, typed, time.Since(a.startedAt), sinceAgent) {
 		if prev, err := session.PeekRestore(a.sessionID); err == nil {
 			r.Fg, r.FgArgs, r.Conv, r.NoTurn = prev.Fg, prev.FgArgs, prev.Conv, prev.NoTurn
+		}
+	}
+	// An agent typed at the shell's prompt a moment ago, not yet seen in
+	// front (it is seen on its first output): named as the one in front, a
+	// fresh one (sent nothing yet: started afresh, never resumed). Killed
+	// before it was seen, it was taken for a plain shell and left. Once it is
+	// seen, it is read from the process as before; one that never shows (not
+	// on this computer) stops counting after agentTypedFresh.
+	if r.Fg == "" {
+		a.metaMu.Lock()
+		t := a.justTyped
+		a.metaMu.Unlock()
+		if t.prog != "" && now.Sub(t.at) < agentTypedFresh && t.at.After(a.agentLastSeen) {
+			r.Fg, r.FgArgs, r.NoTurn = t.prog, t.args, true
 		}
 	}
 	r.ConvSince = a.convSince(r.Conv, now)

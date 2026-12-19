@@ -339,6 +339,10 @@ type Agent struct {
 	// typing is whether keys left something unsent on the input line, for a
 	// sleep to name as a loss (inputLine). Under metaMu.
 	typing inputLine
+	// justTyped is the agent last started by a line typed at the shell's
+	// prompt (feedTyping), for its restore record before the agent is seen
+	// in front (saveRestore). Under metaMu.
+	justTyped typedAgent
 	// restBase is the processes on its terminal when the agent in front
 	// (restBaseFG, its attnFGAt) first came to rest, for a sleep to tell
 	// what it left running since (noteRestBase). Under metaMu.
@@ -1951,9 +1955,24 @@ func (a *Agent) noteInput(data []byte) {
 // feedTyping follows what keys did to the input line (inputLine).
 func (a *Agent) feedTyping(keys []byte) {
 	a.metaMu.Lock()
+	before := a.typing.started.at
 	a.typing.feed(keys)
 	a.typing.at = time.Now()
+	// A line sent that starts an agent, with no agent in front (typed at
+	// the shell's prompt, not to an agent): the agent is starting now. Its
+	// restore record says so at once, not when the agent is first seen in
+	// front (its first output, a moment later): killed in between, it was
+	// taken for a plain shell and never brought back.
+	started := false
+	if t := a.typing.started; !t.at.Equal(before) {
+		if _, agentInFront := resumers[a.attnFG]; !agentInFront {
+			a.justTyped, started = t, true
+		}
+	}
 	a.metaMu.Unlock()
+	if started {
+		go a.saveRestore()
+	}
 }
 
 // noteTurn is a turn the agent's hook said began at t (inputLine.turnBegan).

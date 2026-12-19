@@ -181,7 +181,10 @@ func (ar *autoRestorer) exited(id string, armed time.Time) {
 		return
 	}
 	if r.Fg == "" {
-		return // a plain shell: left for reminal restore, as before
+		// A plain shell: left for reminal restore, as before; said, never
+		// nothing (an agent killed before its record named it read as this).
+		ar.d.log(id, "auto-restore: not brought back: its record names no program in front of it; reminal restore lists it")
+		return
 	}
 	back, why := autoRestoreEnd(ar.d.loggedSince(id, armed), ar.d.crashSays(id))
 	if !back {

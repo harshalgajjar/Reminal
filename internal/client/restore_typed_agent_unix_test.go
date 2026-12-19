@@ -13,6 +13,7 @@ package client
 // session knows first: the line that starts it, sent with Return.
 
 import (
+	"fmt"
 	"testing"
 
 	"reminal/internal/session"
@@ -20,7 +21,7 @@ import (
 
 func TestAnAgentTypedAtThePromptIsInTheRecordAtOnce(t *testing.T) {
 	isolateHome(t)
-	for _, c := range []struct {
+	for i, c := range []struct {
 		line string
 		want string
 		args []string
@@ -29,11 +30,12 @@ func TestAnAgentTypedAtThePromptIsInTheRecordAtOnce(t *testing.T) {
 		{"cd /w && claude --model opus\r", "claude", []string{"claude", "--model", "opus"}},
 		{"FOO=1 claude\r", "claude", []string{"claude"}},
 	} {
+		id := fmt.Sprintf("TYPED%03d", 10+i) // each its own session, no record before it
 		a := quietShell(t, `printf '$ '`)
-		a.sessionID, a.pin = "TYPED001", "123456"
+		a.sessionID, a.pin = id, "123456"
 		a.feedTyping([]byte(c.line)) // the line sent with Return; the agent not yet in front
 		a.saveRestore()
-		r, err := session.ReadRestore("TYPED001")
+		r, err := session.ReadRestore(id)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -53,12 +55,13 @@ func TestAnAgentTypedAtThePromptIsInTheRecordAtOnce(t *testing.T) {
 // Control: a line that starts no agent leaves the record naming none, as before.
 func TestALineThatStartsNoAgentLeavesTheRecordAsBefore(t *testing.T) {
 	isolateHome(t)
-	for _, line := range []string{"ls\r", "echo claude\r", "claude-notes.sh\r"} {
+	for i, line := range []string{"ls\r", "echo claude\r", "claude-notes.sh\r"} {
+		id := fmt.Sprintf("TYPED%03d", 20+i)
 		a := quietShell(t, `printf '$ '`)
-		a.sessionID, a.pin = "TYPED002", "123456"
+		a.sessionID, a.pin = id, "123456"
 		a.feedTyping([]byte(line))
 		a.saveRestore()
-		r, err := session.ReadRestore("TYPED002")
+		r, err := session.ReadRestore(id)
 		if err != nil {
 			t.Fatal(err)
 		}
