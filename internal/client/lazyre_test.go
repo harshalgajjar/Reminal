@@ -8,8 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -71,6 +74,19 @@ func TestEveryNoticePatternCompiles(t *testing.T) {
 // with a time limit of its own, on slower machines than a laptop.
 const lazyNoticeCheckBudget = 60 * time.Second
 
+// lazyNoMatchStride is how sparsely the lazy pattern is asked of the texts
+// the compiled one does not match: one in this many.
+const lazyNoMatchStride = 16
+
+// raceTexts is about how many of the texts each pattern is run on under the
+// race detector: there every regexp match allocates (the detector empties
+// sync.Pool at random), the runtime lock it takes keeps the CPUs from
+// sharing the work, and the whole corpus took minutes. The texts are read
+// by pure functions, so the plain run of the same tests (the release shard
+// runs both) reads every one; under the detector each pattern reads its own
+// evenly spaced share, the shares of the patterns covering every text.
+const raceTexts = 4096
+
 // A pattern's prefixes never turn away a text it matches: over every row of
 // every screen the tests read (flattened, as the notices are read, and with
 // the rows under it joined on), the lazy pattern says what the compiled one
@@ -112,23 +128,51 @@ func TestLazyNoticePatternsMatchAsCompiled(t *testing.T) {
 	}
 	slices.Sort(texts)
 	texts = slices.Compact(texts)
-	matched := 0
-	for _, p := range noticePatterns() {
-		re := regexp.MustCompile(p.src)
-		for _, s := range texts {
-			want := re.MatchString(s)
-			if got := p.MatchString(s); got != want {
-				t.Errorf("%q on %q: lazy %v, compiled %v", p.src, s, got, want)
-			}
-			if want {
-				matched++
-			}
-		}
+	// The lazy pattern says yes only where the compiled one does (it asks
+	// that pattern, compiled, of what its prefixes let by), so the two can
+	// differ only on a text the compiled pattern matches: each pattern is run
+	// once on every text, and the lazy one asked of each text that matches.
+	// Of the rest, it is asked every lazyNoMatchStride-th too, so its no is
+	// read as well. The patterns are shared out over the CPUs; under the race
+	// detector each is run on a share of the texts (raceTexts), the lazy one
+	// asked of all of that share.
+	ps := noticePatterns()
+	stride := 1
+	if raceDetector {
+		stride = max(1, len(texts)/raceTexts)
 	}
-	if matched < 100 {
-		t.Fatalf("only %d matches over %d texts: the screens read are not the CLIs'", matched, len(texts))
+	var matched, asked atomic.Int64
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range runtime.GOMAXPROCS(0) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := int(next.Add(1)) - 1; i < len(ps); i = int(next.Add(1)) - 1 {
+				p := ps[i]
+				re := regexp.MustCompile(p.src)
+				for j := i % stride; j < len(texts); j += stride {
+					s := texts[j]
+					want := re.MatchString(s)
+					if !want && stride == 1 && j%lazyNoMatchStride != i%lazyNoMatchStride {
+						continue
+					}
+					asked.Add(1)
+					if got := p.MatchString(s); got != want {
+						t.Errorf("%q on %q: lazy %v, compiled %v", p.src, s, got, want)
+					}
+					if want {
+						matched.Add(1)
+					}
+				}
+			}
+		}()
 	}
-	t.Logf("%d texts, %d matches, all alike", len(texts), matched)
+	wg.Wait()
+	if matched.Load() < int64(max(1, 100/stride)) {
+		t.Fatalf("only %d matches over %d texts: the screens read are not the CLIs'", matched.Load(), len(texts))
+	}
+	t.Logf("%d patterns on %d texts (each on 1 in %d), %d matches, the lazy pattern asked %d times: all alike", len(ps), len(texts), stride, matched.Load(), asked.Load())
 	if took := time.Since(start); took > lazyNoticeCheckBudget {
 		t.Errorf("took %v, over its budget of %v: the release test shard times out", took, lazyNoticeCheckBudget)
 	}
