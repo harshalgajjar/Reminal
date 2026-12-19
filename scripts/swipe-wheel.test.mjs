@@ -125,8 +125,9 @@ test('mouse reporting on, SGR (?1006): a swipe up is wheel-down reports at the f
   await p.write(fill(100) + PI_MODES + fill(60));
   // 360 px up = 18 rows = 6 notches of three rows.
   const rows = await swipe(p, 125, 700, 340);
-  const wheel = p.sent.filter((d) => d.startsWith('\x1b[<'));
-  assert.equal(wheel.length, 6, 'six wheel reports for 18 rows of travel, sent: ' + JSON.stringify(p.sent));
+  const wheel = p.replies.filter((d) => d.startsWith('\x1b[<'));
+  assert.equal(wheel.length, 6, 'six wheel reports for 18 rows of travel, sent live: ' + JSON.stringify(p.replies));
+  assert.deepEqual(p.sent, [], 'never as typing (held, numbered, said undelivered)');
   for (const d of wheel) {
     const m = /^\x1b\[<(\d+);(\d+);(\d+)M$/.exec(d);
     assert.ok(m, 'an SGR report: ' + JSON.stringify(d));
@@ -141,8 +142,9 @@ test('mouse reporting on, SGR: a swipe down is wheel-up reports (64)', async () 
   const p = page();
   await p.write(fill(100) + PI_MODES + fill(60));
   await swipe(p, 55, 200, 560);
-  const wheel = p.sent.filter((d) => d.startsWith('\x1b[<'));
-  assert.equal(wheel.length, 6, 'sent: ' + JSON.stringify(p.sent));
+  const wheel = p.replies.filter((d) => d.startsWith('\x1b[<'));
+  assert.equal(wheel.length, 6, 'sent live: ' + JSON.stringify(p.replies));
+  assert.deepEqual(p.sent, []);
   for (const d of wheel) assert.match(d, /^\x1b\[<64;6;\d+M$/);
   assert.deepEqual(p.scrolled, []);
 });
@@ -151,8 +153,9 @@ test('mouse reporting on, legacy encoding (?1000 without ?1006): the same swipe 
   const p = page();
   await p.write(fill(100) + LEGACY_MODES + fill(60));
   const rows = await swipe(p, 125, 700, 340);
-  const wheel = p.sent.filter((d) => d.startsWith('\x1b[M'));
-  assert.equal(wheel.length, 6, 'six legacy wheel reports, sent: ' + JSON.stringify(p.sent));
+  const wheel = p.replies.filter((d) => d.startsWith('\x1b[M'));
+  assert.equal(wheel.length, 6, 'six legacy wheel reports, sent live: ' + JSON.stringify(p.replies));
+  assert.deepEqual(p.sent, [], 'never as typing');
   for (const d of wheel) {
     assert.equal(d.length, 6, 'ESC [ M and three bytes: ' + JSON.stringify(d));
     assert.equal(d.charCodeAt(3), 32 + 65, 'button byte: wheel down');
@@ -163,7 +166,7 @@ test('mouse reporting on, legacy encoding (?1000 without ?1006): the same swipe 
   const down = page();
   await down.write(fill(100) + LEGACY_MODES + fill(60));
   await swipe(down, 125, 200, 560);
-  assert.deepEqual(down.sent.map((d) => d.charCodeAt(3)), Array(6).fill(32 + 64), 'swipe down: wheel up');
+  assert.deepEqual(down.replies.map((d) => d.charCodeAt(3)), Array(6).fill(32 + 64), 'swipe down: wheel up');
 });
 
 test('mouse reporting off: a swipe scrolls the scrollback as before, one line per row of travel, and sends nothing', async () => {
@@ -171,11 +174,13 @@ test('mouse reporting off: a swipe scrolls the scrollback as before, one line pe
   await p.write(fill(200));
   await swipe(p, 125, 700, 340);
   assert.deepEqual(p.sent, [], 'nothing typed into the session');
+  assert.deepEqual(p.replies, [], 'and no report');
   assert.equal(p.scrolled.reduce((a, b) => a + b, 0), 18, 'finger up 18 rows: 18 lines toward newer');
   const d = page();
   await d.write(fill(200));
   await swipe(d, 125, 200, 560);
   assert.deepEqual(d.sent, []);
+  assert.deepEqual(d.replies, []);
   assert.equal(d.scrolled.reduce((a, b) => a + b, 0), -18, 'finger down 18 rows: 18 lines back');
 });
 
@@ -184,6 +189,7 @@ test('mouse reporting from a program on the main screen (an inline CLI): the swi
   await p.write(fill(200) + '\x1b[?1000h\x1b[?1006h');
   await swipe(p, 125, 700, 340);
   assert.deepEqual(p.sent, []);
+  assert.deepEqual(p.replies, []);
   assert.equal(p.scrolled.reduce((a, b) => a + b, 0), 18);
 });
 
@@ -194,6 +200,6 @@ test('a tap (no travel) in a program with mouse reporting sends no wheel', async
   await sleep(60);
   p.h.onTouchEnd(touchEv(125, 400, true));
   await sleep(200);
-  assert.deepEqual(p.sent.filter((d) => /^\x1b\[(<|M)/.test(d)), []);
+  assert.deepEqual([...p.sent, ...p.replies].filter((d) => /^\x1b\[(<|M)/.test(d)), []);
   assert.deepEqual(p.scrolled, []);
 });

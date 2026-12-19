@@ -101,7 +101,7 @@ function page(sid = 'AAAA1111') {
   const coreService = { onUserInput: (f) => { onUser = f; } };
   const coreMouseService = { triggerMouseEvent(report) { if (onUser) onUser(); onData(report); return true; } };
   ctx.term = {
-    onData: (f) => { onData = f; },
+    onData: (f) => { onData = f; }, onBinary() {}, // xterm's legacy mouse reports: not this test's
     _core: { coreService, coreMouseService },
     focus() {}, buffer: { active: { getLine: () => null, baseY: 0, cursorY: 0 } }, rows: 24,
   };

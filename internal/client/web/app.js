@@ -11077,6 +11077,20 @@
         if (mouse && !(typeof viewOnly === 'function' && viewOnly())) return sendTermReply(data);
         return typed ? sendInput(data) : sendTermReply(data);
       });
+      // xterm's other output: a mouse report in the legacy X10/normal
+      // encoding (a program that turned on ?1000/?1002/?1003 without ?1006:
+      // ncurses programs on xterm-256color), a person's click or wheel, never
+      // an answer of the terminal's. Its bytes are 0-255; the input path
+      // carries text (UTF-8), the same bytes only below 0x80, so a report
+      // with a higher byte (a cell past column or row 95, which the legacy
+      // encoding cannot say faithfully anyway) is not sent. A mouse report
+      // like any other: at once while live, never held (sendTermReply); in a
+      // view-only mode it asks to take over, as a key does.
+      t.onBinary((data) => {
+        if (/[^\x00-\x7f]/.test(data)) return;
+        if (typeof viewOnly === 'function' && viewOnly()) return sendInput(data);
+        return sendTermReply(data);
+      });
     }
     // sendTermReply puts the terminal's own answer on the socket while the
     // session is live, unnumbered: the machine types it as it comes, and it is
@@ -12959,7 +12973,7 @@
           const notches = (scrollAcc / notch) | 0;
           if (notches) {
             scrollAcc -= notches * notch;
-            queueNotches(notches, notch, cx, cy);
+            queueNotches(notches, cx, cy);
           }
         } else {
           const lines = (scrollAcc / h) | 0;
@@ -12989,10 +13003,10 @@
       // scroll, but every repaint gets time to finish before the next tick.
       // The queue is capped so a wild flick can't wind up seconds of
       // after-scroll; the tail past the cap is dropped deliberately.
-      let notchQueue = 0, notchPump = null, notchSize = 48, notchAt = { x: 200, y: 200 };
+      let notchQueue = 0, notchPump = null, notchAt = { x: 200, y: 200 };
       let notchLastAt = 0;
-      function queueNotches(n, notch, cx, cy) {
-        notchSize = notch; notchAt = { x: cx, y: cy };
+      function queueNotches(n, cx, cy) {
+        notchAt = { x: cx, y: cy };
         notchQueue = Math.max(-8, Math.min(8, notchQueue + n));
         if (notchPump) return;
         // Leading edge only when we're outside the pacing window — successive
@@ -13008,13 +13022,26 @@
         notchLastAt = Date.now();
         const dir = notchQueue > 0 ? 1 : -1;
         notchQueue -= dir;
-        const el2 = (term._core && term._core.screenElement) || document.querySelector('.xterm-screen');
-        if (el2) {
-          el2.dispatchEvent(new WheelEvent('wheel', {
-            deltaY: dir * notchSize, deltaMode: 0, bubbles: true, cancelable: true,
-            clientX: notchAt.x, clientY: notchAt.y,
-          }));
-        }
+        wheelToApp(dir, notchAt.x, notchAt.y);
+      }
+      // One wheel notch to the app, as xterm reports a mouse wheel: the cell
+      // under the finger by xterm's own point-to-cell mapping, encoded by its
+      // mouse service in whatever the app asked for (SGR ?1006, or the legacy
+      // X10/normal bytes, which arrive on term.onBinary: wireTermInput). Given
+      // to the mouse service directly rather than as a synthetic DOM wheel, so
+      // it never depends on xterm's pixel-to-line accumulator (shared with the
+      // real wheel) turning a notch into exactly one line.
+      function wheelToApp(dir, cx, cy) {
+        try {
+          const core = term._core;
+          const pos = core._mouseService.getMouseReportCoords({ clientX: cx, clientY: cy }, core.screenElement);
+          if (!pos) return;
+          core.coreMouseService.triggerMouseEvent({
+            col: pos.col, row: pos.row, x: pos.x, y: pos.y,
+            button: 4 /* wheel */, action: dir < 0 ? 0 /* up */ : 1 /* down */,
+            ctrl: false, alt: false, shift: false,
+          });
+        } catch (_) {}
       }
 
       function cancelLP() { if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; } }
