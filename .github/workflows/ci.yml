@@ -44,6 +44,10 @@ jobs:
       - name: Test the browser extension's find
         run: node --test scripts/ext-find.test.mjs
 
+      # Its page read: an element a line, what the page wrote kept on it.
+      - name: Test the browser extension's page read
+        run: node --test scripts/ext-read-tree.test.mjs
+
       # The viewer tells the terminal's own answers apart from typing, so they
       # are neither counted as unsent nor sent on Send: plain Node.
       - name: Test that the terminal's own answers are not typing
