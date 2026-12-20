@@ -1148,11 +1148,54 @@ func (a *Agent) typeIn(data []byte) (int, error) {
 	return a.term.Write(data)
 }
 
+// resumedAgentHoldMax is how long, at most, a person's keys wait after a
+// restored session's resume is typed for the agent it resumes to be up
+// (holdForResumedAgent): a long conversation takes many seconds to resume
+// on a slow machine; one that never comes up does not keep them for good.
+var resumedAgentHoldMax = 30 * time.Second
+
+// resumedAgentUp reports whether the agent a restored session resumed is up
+// and reading keys, its resume typed at since: an agent program in front,
+// come to the front since then, that has said it is up (its ready hook, or
+// any hook) since; or, one that says nothing, whose first screen has been
+// quiet for a moment (quiet: how long the session's output has been still).
+// A test stands in.
+var resumedAgentUp = func(a *Agent, since time.Time, quiet time.Duration) bool {
+	a.metaMu.Lock()
+	fg, fgAt := a.attnFG, a.attnFGAt
+	a.metaMu.Unlock()
+	if !isAgentProgram(strings.TrimPrefix(fg, "-")) || fgAt.Before(since) {
+		return false
+	}
+	if at := session.HookReadyAt(a.sessionID); !at.IsZero() && !at.Before(fgAt) {
+		return true
+	}
+	if hs := session.ReadHookStateAnyAge(a.sessionID); hs != nil && !hs.TS.Before(fgAt) {
+		return true
+	}
+	return time.Since(fgAt) > resumedAgentSettle && quiet > resumedAgentQuiet
+}
+
+// resumedAgentSettle and resumedAgentQuiet: an agent that says nothing of
+// being up is taken as up once it has been in front this long and its
+// screen has been still for that long.
+const (
+	resumedAgentSettle = 2 * time.Second
+	resumedAgentQuiet  = 700 * time.Millisecond
+)
+
 // restoreStart runs once the new shell is up: the banner, then — when an
 // agent was running — the command that resumes it, typed at the prompt.
 // What a person types meanwhile is typed after it (holdTyped).
 func (a *Agent) restoreStart() {
-	defer a.releaseTyped()
+	// What was held is typed as this ends, unless its resume was typed: then
+	// once the agent it resumes is up (holdForResumedAgent, below).
+	release := true
+	defer func() {
+		if release {
+			a.releaseTyped()
+		}
+	}()
 	// Not before the session's first try at the relay is over (registered,
 	// or the relay unreachable or refusing): resuming a long conversation is
 	// seconds of CPU (claude --resume of a 300 MB one is ~20 s on a quarter
@@ -1217,6 +1260,40 @@ func (a *Agent) restoreStart() {
 	if tail != nil {
 		time.Sleep(EnterSettle)
 		_ = a.injectOwnKeys(tail)
+	}
+	// Its resume typed: this is done, and what was held waits on for its
+	// agent, then is typed.
+	release = false
+	go func() {
+		a.holdForResumedAgent(time.Now())
+		a.releaseTyped()
+	}()
+}
+
+// holdForResumedAgent keeps what a person types held (holdTyped) after a
+// restored session's resume is typed, until the agent it resumes is up
+// (resumedAgentUp), for resumedAgentHoldMax at most; its caller's release
+// then types it, in order. Typed into an agent still starting, a key was
+// lost: a space typed some 3 s after a machine restart, as Claude Code came
+// back, went into the terminal (and was acknowledged) and never reached its
+// box, with nothing said. The hold's own bound (typedHoldMax, from the
+// first key) is for a resume that waits on its relay; from here the agent's
+// start is waited for instead.
+func (a *Agent) holdForResumedAgent(typedAt time.Time) {
+	a.typedMu.Lock()
+	if a.typedTimer != nil {
+		a.typedTimer.Stop()
+	}
+	a.typedTimer = time.AfterFunc(resumedAgentHoldMax, a.releaseTyped)
+	a.typedMu.Unlock()
+	last, quietSince := a.buf.LatestSeq(), time.Now()
+	for deadline := typedAt.Add(resumedAgentHoldMax); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		if s := a.buf.LatestSeq(); s != last {
+			last, quietSince = s, time.Now()
+		}
+		if resumedAgentUp(a, typedAt, time.Since(quietSince)) {
+			return
+		}
 	}
 }
 
