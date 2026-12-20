@@ -11024,12 +11024,27 @@
     // xterm fires onUserInput just before onData for a person's key, paste or
     // mouse, and never for its own answers (sendTermReply). An xterm that does
     // not say: every byte taken as typed, as before.
+    // A mouse report (a click, a drag, a wheel turn, in a program that asked
+    // for the mouse, as Claude Code's full screen does) is the person's, but
+    // it names a cell of the screen as drawn at that moment. Sent later, it
+    // clicks or scrolls whatever is at that cell then. Taken as typed, one
+    // click lost with a machine that came back as another process was "34
+    // characters may not have been delivered", and Send clicked it again on
+    // the new screen. So it goes as an answer does: at once while live,
+    // unnumbered, never held, kept or said undelivered. Told apart by where
+    // it comes from (xterm's mouse service), never by its bytes.
     function wireTermInput(t) {
-      let user = null;
+      let user = null, mouse = false;
       try { t._core.coreService.onUserInput(() => { user = true; }); user = false; } catch (_) {}
+      try {
+        const ms = t._core.coreMouseService, trigger = ms.triggerMouseEvent;
+        if (typeof trigger === 'function') ms.triggerMouseEvent = function (e) { mouse = true; try { return trigger.call(this, e); } finally { mouse = false; } };
+      } catch (_) {}
       t.onData((data) => {
         const typed = user !== false;
         if (user !== null) user = false;
+        // In a view-only mode a click asks to take over, as a key does.
+        if (mouse && !(typeof viewOnly === 'function' && viewOnly())) return sendTermReply(data);
         return typed ? sendInput(data) : sendTermReply(data);
       });
     }

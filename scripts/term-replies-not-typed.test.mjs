@@ -95,15 +95,21 @@ function page(sid = 'AAAA1111') {
   glue += 'this.lostRestarted = () => liveLost(sealState, true);\n';
   for (const n of ['typedLedger', 'typedLedgerTake', 'undeliveredChars', 'keepHeldFor', 'flushHeldInput']) glue += 'this.' + n + ' = ' + n + ';\n';
   let onData = null, onUser = null;
+  // xterm's mouse service, as xterm 5.5 has it: a click, a drag or a wheel
+  // turn becomes a report (the cell it was on), handed on as user input
+  // (triggerDataEvent(report, true): onUserInput, then onData).
+  const coreService = { onUserInput: (f) => { onUser = f; } };
+  const coreMouseService = { triggerMouseEvent(report) { if (onUser) onUser(); onData(report); return true; } };
   ctx.term = {
     onData: (f) => { onData = f; },
-    _core: { coreService: { onUserInput: (f) => { onUser = f; } } },
+    _core: { coreService, coreMouseService },
     focus() {}, buffer: { active: { getLine: () => null, baseY: 0, cursorY: 0 } }, rows: 24,
   };
   vm.runInNewContext(glue, ctx);
   ctx.frames = frames;
   ctx.key = (d) => { if (onUser) onUser(); return onData(d); };
   ctx.says = (d) => onData(d);
+  ctx.mouse = (report) => ctx.term._core.coreMouseService.triggerMouseEvent(report);
   ctx.settle = async () => { for (let i = 0; i < 5; i++) { await ctx.sendChain; await new Promise((r) => setTimeout(r, 0)); } };
   return ctx;
 }
@@ -165,6 +171,63 @@ test('real keys typed while not connected are still held, and kept to send or di
   p.live = true;
   p.flushHeldInput();
   assert.equal(p.typedLedgerTake(), 'q\x1b[D\r');
+});
+
+// A click, a drag or a wheel turn in a program that asked for the mouse
+// (Claude Code's full screen does) is a report of a cell on the screen as it
+// was drawn then: ESC [ < button ; column ; row M (or m on release). Kept as
+// typed, a machine that came back as another process said them in the chip
+// ("34 characters may not have been delivered" for one click; a scroll is
+// dozens), and Send clicked or scrolled whatever was at that cell on the new
+// screen. Recorded on a real machine restart mid-typing: a click into the
+// terminal, then the keys; the chip counted the click's three reports as
+// characters, ahead of the 115 typed.
+const click = ['\x1b[<35;85;26M', '\x1b[<0;85;26M', '\x1b[<0;85;26m'];
+
+test('a click lost with a restarted machine is never undelivered, and Send never clicks it again', async () => {
+  const p = page();
+  for (const r of click) p.mouse(r);
+  for (const c of 'HUNT') p.key(c);
+  await p.settle();
+  assert.deepEqual(typedOnWire(p), [...click, 'H', 'U', 'N', 'T'], 'the click reached the program while live, once, then the keys');
+  assert.deepEqual(plain(p.frames).filter((f) => f.seq).map((f) => f.seq), [1, 2, 3, 4], 'the keys numbered, the click not');
+  p.lostRestarted();
+  assert.equal(p.undeliveredChars(), 4, 'the four keys only (the chip counted the click as 34 characters)');
+  assert.deepEqual(plain(p.typedLedger().undelivered).map((u) => u.text), ['H', 'U', 'N', 'T']);
+  assert.equal(p.typedLedgerTake(), 'HUNT', 'Send types the keys, never the click');
+});
+
+test('a click or a scroll while not connected is never held or sent later', async () => {
+  const p = page();
+  p.live = false;
+  p.mouse('\x1b[<64;40;10M'); p.mouse('\x1b[<64;40;10M'); // a wheel turn, two reports
+  p.key('o'); p.key('k');
+  p.mouse(click[1]);
+  await p.settle();
+  assert.deepEqual(plain(p.heldInput).map((h) => h.data), ['o', 'k'], 'the keys held, in order; no mouse report');
+  p.live = true;
+  p.flushHeldInput();
+  await p.settle();
+  assert.deepEqual(typedOnWire(p), ['o', 'k'], 'once live: the keys, never the scroll or the click on a screen since redrawn');
+});
+
+// In a view-only mode (where the page has one) a click goes the way a key
+// goes (a page whose keys ask to take over asks for it too), never dropped
+// unsaid as an answer is.
+test('a click in a view-only mode goes the way a key does', async () => {
+  const run = async (act) => {
+    const p = page();
+    let asked = 0;
+    p.viewOnly = () => true;
+    p.TERM_PANE = 'term';
+    p.askIntervene = () => { asked++; };
+    act(p);
+    await p.settle();
+    return { asked, sent: p.frames.filter((f) => f.type === 'data').length };
+  };
+  const byKey = await run((p) => p.key('x'));
+  const byClick = await run((p) => p.mouse(click[1]));
+  assert.deepEqual(byClick, byKey, 'a click: ' + JSON.stringify(byClick) + ', a key: ' + JSON.stringify(byKey));
 });
 
 test('a paste (bracketed) is typing', async () => {
