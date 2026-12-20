@@ -1,0 +1,23 @@
+  ┃
+  ┃  take your time with this one
+  ┃
+
+     noted: take your time with this one
+
+     ▣  Code · fake model · 44.7s
+
+  ┃
+  ┃  please create the test file
+  ┃
+
+     $ touch /tmp/i2h-perm-test && echo made
+
+     ▣  Code · fake model
+
+  ┃
+  ┃
+  ┃
+  ┃  Code  · fake model fake
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   ⬝You⬝exceeded your current quota, please check your plan and billing details.
+    click to expand) [retrying in 23s attempt #5]

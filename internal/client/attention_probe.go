@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"reminal/internal/session"
@@ -835,19 +836,50 @@ func resolveAttn(screenState string, hs *session.HookState, lastActivity, fgAt t
 
 // attnCancelMarks are the rows a CLI ends a turn with when the person
 // cancels it, by the program name in front. Its hook says nothing of a
-// cancelled turn (Gemini CLI fires no AfterAgent for one), so the "working"
-// its turn began with stays, and the session read as working for
-// hookWorkingSilentMs after it had stopped.
-var attnCancelMarks = map[string]string{
-	// Gemini CLI 0.74.1 (testdata/harness-screens/gemini-cancelled-80.txt).
-	"gemini": "ℹ Request cancelled.",
+// cancelled turn (Gemini CLI fires no AfterAgent for one, Copilot CLI no
+// agentStop), so the "working" its turn began with stays, and the session
+// read as working for hookWorkingSilentMs after it had stopped; or the
+// "needs you" a question it asked wrote, dismissed with Esc, stays for as
+// long as it is left there.
+var attnCancelMarks = map[string]attnCancel{
+	// Gemini CLI 0.74.1 (testdata/harness-screens/gemini-cancelled-80.txt,
+	// gemini-permission-esc-80.txt).
+	"gemini": {mark: "ℹ Request cancelled."},
+	// Copilot CLI 1.0.129 (testdata/harness-screens/copilot-cancelled-80.txt).
+	"copilot": {mark: "● Operation cancelled by user", place: true},
+	// Qwen Code 0.30.6 (testdata/harness-screens/qwen-permission-esc-80.txt).
+	"qwen": {tool: true},
+}
+
+// attnCancel is a CLI's cancel mark; whether it draws its location row (the
+// folder it works in) between the conversation and its input box (place);
+// and whether a question it asked, dismissed, leaves the tool it asked
+// about marked cancelled as its last row, "- " before the tool's name
+// (tool). That row says only that the tool did not run: it ends the turn
+// only while the hook says the turn asked (a turn may go on past a
+// cancelled tool).
+type attnCancel struct {
+	mark        string
+	place, tool bool
+}
+
+// attnToolCancelled says a row is a tool's, marked cancelled: "- ", then
+// the tool's name, capitalised ("- Shell touch notes.txt").
+func attnToolCancelled(t string) bool {
+	rest, ok := strings.CutPrefix(t, "- ")
+	if !ok {
+		return false
+	}
+	r, _ := utf8.DecodeRuneInString(rest)
+	return unicode.IsUpper(r)
 }
 
 // attnHookFor is the hook state to read the screen with: hs, or, where hs
-// says a turn is under way and the screen shows that turn cancelled
-// (attnTurnCancelled), the turn ended.
+// says a turn is under way or asks the person something, and the screen
+// shows that turn cancelled (attnTurnCancelled), the turn ended. A question
+// dismissed with Esc cancels the turn it was asked in.
 func attnHookFor(prog, render string, hs *session.HookState) *session.HookState {
-	if hs == nil || hs.State != "working" || !attnTurnCancelled(prog, attentionProbeTail(render, attnTailRows)) {
+	if hs == nil || (hs.State != "working" && hs.State != "input") || !attnTurnCancelled(prog, attentionProbeTail(render, attnTailRows), hs.State == "input") {
 		return hs
 	}
 	ended := *hs
@@ -857,11 +889,13 @@ func attnHookFor(prog, render string, hs *session.HookState) *session.HookState 
 
 // attnTurnCancelled reports whether the last row of the conversation, the
 // one right above the input box's top rule, is prog's cancel mark. Only
-// blank rows and the box's own hint ("? for shortcuts") may sit between
-// them: a message sent since is echoed there, and a turn under way draws
-// its spinner there.
-func attnTurnCancelled(prog, tail string) bool {
-	mark, ok := attnCancelMarks[prog]
+// blank rows, the box's own hint ("? for shortcuts") and the CLI's location
+// row (attnCancel.place) may sit between them: a message sent since is
+// echoed there, and a turn under way draws its spinner there. A row's
+// sidebar edge ("┃", Copilot CLI's) is not its words. asked: the hook says
+// the turn asked the person something.
+func attnTurnCancelled(prog, tail string, asked bool) bool {
+	c, ok := attnCancelMarks[prog]
 	if !ok {
 		return false
 	}
@@ -870,11 +904,17 @@ func attnTurnCancelled(prog, tail string) bool {
 	for box >= 0 && !attnIsRule(rows[box]) {
 		box--
 	}
+	// A box drawn between two rules (Copilot CLI's): its top one.
+	if box >= 2 && attnPromptRow(rows[box-1]) && attnIsRule(rows[box-2]) {
+		box -= 2
+	}
 	for i := box - 1; i >= 0; i-- {
-		switch t := strings.TrimSpace(rows[i]); t {
-		case "", "? for shortcuts":
+		switch t := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(rows[i]), "┃")); {
+		case t == "" || t == "? for shortcuts":
 			continue
-		case mark:
+		case c.place && i == box-1:
+			continue // its location row
+		case c.mark != "" && t == c.mark, c.tool && asked && attnToolCancelled(t):
 			return true
 		default:
 			return false

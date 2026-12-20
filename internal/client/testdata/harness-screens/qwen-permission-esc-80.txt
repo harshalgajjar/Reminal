@@ -1,0 +1,24 @@
+  ┌──────────────────────────────────────────────────────────────────────────┐
+  │ >_ Qwen Code (v0.30.6)                                                   │
+  │                                                                          │
+  │ API Key | fake-model (/model to change)                                  │
+  │ ~/p-qwen                                                                 │
+  └──────────────────────────────────────────────────────────────────────────┘
+  Tips: Type / to open the command popup; Tab autocompletes slash commands and
+   saved prompts.
+  ● Read context files: ~/.qwen/output-language.md
+
+  > hello there
+
+  ◆ noted: hello there
+
+  > please create the test file
+  - Shell touch /tmp/i2h-perm-test && echo made (Create a test file)
+
+
+
+
+  ────────────────────────────────────────────────────────────────────────────
+  >   Type your message or @path/to/file
+  ──────────────────────────────────────── Auto mode (shift + tab to cycle) ──
+  ➜ p-qwen · fake-model

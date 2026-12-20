@@ -1,0 +1,23 @@
+  ┃
+
+     noted: one more thing
+
+     ▣  Build · fake model · 1m 7s
+
+  ┃
+  ┃  go limit now
+  ┃
+
+  ┃
+  ┃  one more thing
+  ┃
+
+     ▣  Build · fake model
+
+  ┃
+  ┃
+  ┃
+  ┃  Build · fake model fake
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   ⬝⬝You■exceeded your current quota, please check your plan and billing details
+     click to expand) [retrying in 31s attempt #5]

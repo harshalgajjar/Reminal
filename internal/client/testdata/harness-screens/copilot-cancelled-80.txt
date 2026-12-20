@@ -1,0 +1,24 @@
+ [Current]  Sessions   Issues   Pull requests   Gists
+
+╰────────────────────────────────────────────────────────────────────────────╯ ┃
+                                                                               ┃
+ ! Model "fake-model" is not in the built-in catalog. Using defaults for:      ┃
+   prompt tokens (COPILOT_PROVIDER_MAX_PROMPT_TOKENS), output tokens           ┃
+   (COPILOT_PROVIDER_MAX_OUTPUT_TOKENS). Run  copilot help providers  for      ┃
+   configuration details.                                                      ┃
+                                                                               ┃
+ ● MCP Servers reloaded: 1 server connected                                    ┃
+                                                                               ┃
+ ❯ take your time                                                        15:44 ┃
+                                                                               ┃
+ noted.                                                                        ┃
+                                                                               ┃
+ ❯ take your time again                                                  15:45 ┃
+                                                                               ┃
+ ● Operation cancelled by user                                                 ┃
+                                                                               ┃
+ ~/p-copilot
+────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────
+ ← open sidebar · Interactive · Manual Approval · / commands         fake-model

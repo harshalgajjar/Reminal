@@ -27,6 +27,7 @@ var claude2341Screens = map[string]struct {
 	limited   bool
 	resets    string // the reset time read, UTC: "15:04" or "Jan 2 15:04"; "" for none
 	signedOut bool
+	rate      string // the rate limit read (limitNotice.rate); "" for none
 }{
 	// At a limit, each with the time it resets.
 	"control-session-limit":  {limited: true, resets: "19:18"},
@@ -69,15 +70,17 @@ var claude2341Screens = map[string]struct {
 	"u-overage-rej-esc":      {limited: true, resets: "19:43"},
 	// An API key's credit balance run out: no reset time.
 	"k-credit-low": {limited: true},
+	// An API key's per-minute rate limit ("∷ API Error: Request rejected
+	// (429) · … per-minute rate limit", its retries spent): the turn stopped
+	// on it and did not do its work. No reset time.
+	"k-429": {limited: true, rate: limitRateMinute},
 	// Not at a limit: answered turns (one after a warning that the limit is
-	// near), an API key's per-minute rate limit (retried), and errors that
-	// are not a limit.
+	// near), and errors that are not a limit.
 	"w-approach":    {},
 	"w-approach-ok": {},
 	"plain-oauth":   {},
 	"r-plain":       {},
 	"tls-disc":      {},
-	"k-429":         {},
 	"e-disabled":    {},
 	"e-onhold7":     {},
 	// Signed out ("Please run /login · API Error: 401/403 …"), not limited.
@@ -141,6 +144,9 @@ func TestHarnessLimitClaude2341Screens(t *testing.T) {
 				t.Errorf("%s: resets %q, want %q", name, got, want.resets)
 			}
 		}
+		if s := harnessLimitScan(tail, "claude", now); s.rate != want.rate {
+			t.Errorf("%s: rate limit %q, want %q", name, s.rate, want.rate)
+		}
 		if out := harnessProblemIn(harnessHealthTail(render, harnessRowsFor("claude")), "claude"); out != want.signedOut {
 			t.Errorf("%s: signed out=%v, want %v", name, out, want.signedOut)
 		}
@@ -174,6 +180,79 @@ func TestHarnessLimitClaude2341RowsUnderNotice(t *testing.T) {
 	} {
 		if hit, _ := harnessLimitIn(tc.screen, "claude", time.Date(2026, 12, 11, 17, 0, 0, 0, time.UTC)); hit != tc.want {
 			t.Errorf("hit=%v, want %v:\n%s", hit, tc.want, tc.screen)
+		}
+	}
+}
+
+// Claude Code 2.1.341 with its retries spent on a 429 ends the turn on
+// "∷ API Error: Request rejected (429) · <the service's words>" and is back
+// at its empty box: the turn stopped on a rate limit and did not do its
+// work, and nothing says when it may go on. Recorded live (2026-12-19:
+// "This request would exceed your account's rate limit. Please try again
+// later.", read as done) and captured from the CLI (k-429). It reads as
+// limited, with no reset time, and as a rate limit, not a usage limit: what
+// it waits on is sending it again, not a reset. Which one, as the service's
+// words say: a per-minute limit, gone in a moment, or the account's, which
+// may hold a while.
+func TestClaudeRateLimitIsLimited(t *testing.T) {
+	now := time.Date(2026, 12, 19, 14, 38, 0, 0, time.UTC)
+	live := readLimitScreen(t, "claude-ratelimit-80", "claude")
+	at120 := "∷ API Error: Request rejected (429) · Number of request tokens has exceeded your per-minute rate limit\n\n" + claudeBoxWith("")
+	for _, c := range []struct{ name, screen, rate string }{
+		{"live, the account's", live, limitRateAccount},
+		{"per-minute, 120 columns", at120, limitRateMinute},
+		{"the account's, 120 columns", "∷ API Error: Request rejected (429) · This request would exceed your account's rate limit. Please try again later.\n\n" + claudeBoxWith(""), limitRateAccount},
+	} {
+		s := harnessLimitScan(c.screen, "claude", now)
+		if s.n == 0 {
+			t.Errorf("%s: not read as limited\n%s", c.name, c.screen)
+			continue
+		}
+		if !s.at.IsZero() {
+			t.Errorf("%s: a reset time read (%v) where none is said", c.name, s.at)
+		}
+		if s.rate != c.rate {
+			t.Errorf("%s: rate limit %q, want %q", c.name, s.rate, c.rate)
+		}
+	}
+	// A usage limit is not a rate limit.
+	if s := harnessLimitScan("  ⎿  You've hit your session limit · resets 3pm (UTC)\n\n"+claudeBoxWith(""), "claude", now); s.n == 0 || s.rate != "" {
+		t.Errorf("a usage limit: n=%d rate=%q, want limited, not a rate limit", s.n, s.rate)
+	}
+
+	// The session holds it, and says it is a rate limit, until the agent
+	// works again.
+	defer func() { harnessNow = time.Now }()
+	harnessNow = func() time.Time { return now }
+	a := &Agent{}
+	turn, end := now.Add(-2*time.Second), now.Add(-time.Second)
+	a.noteHarnessLimit(live, "claude", false, turn, end, "rate_limit")
+	a.noteHarnessLimit(live, "claude", false, turn, end, "rate_limit")
+	if l, at := a.harnessLimitedNow(); !l || !at.IsZero() {
+		t.Fatalf("limited=%v resets=%v, want limited with no reset time", l, at)
+	}
+	if r := a.harnessRateLimit(); r != limitRateAccount {
+		t.Errorf("held as rate limit %q, want the account's", r)
+	}
+	a.noteHarnessLimit("● Done: the tests pass now.\n\n"+claudeBoxWith(""), "claude", true, now, time.Time{}, "")
+	if l, _ := a.harnessLimitedNow(); l || a.harnessRateLimit() != "" {
+		t.Error("at work again: still a rate limit")
+	}
+
+	// Prose that mentions a 429 is not the notice: an answer, a tool's
+	// output the answer goes on under, a person's message, a quote, the
+	// words without the CLI's glyph.
+	for _, screen := range []string{
+		"● API Error: Request rejected (429) · Number of request tokens has exceeded your per-minute rate limit\n\n" + claudeBoxWith(""),
+		"● The service answered API Error: Request rejected (429), so I waited and tried again.\n\n" + claudeBoxWith(""),
+		"  ⎿  API Error: Request rejected (429) · Number of request tokens has exceeded your per-minute rate limit\n● That was the test's stand-in; the real call went through.\n\n" + claudeBoxWith(""),
+		"❯ API Error: Request rejected (429) · This request would exceed your account's rate limit.\n\n" + claudeBoxWith(""),
+		"  \"API Error: Request rejected (429) · This request would exceed your account's rate limit.\"\n\n" + claudeBoxWith(""),
+		"API Error: Request rejected (429) · This request would exceed your account's rate limit.\n\n" + claudeBoxWith(""),
+		"∷ API Error: Request rejected (429) · Number of request tokens has exceeded your per-minute rate limit\n● Retried: it went through, and the tests pass.\n\n" + claudeBoxWith(""),
+	} {
+		if hit, _ := harnessLimitIn(screen, "claude", now); hit {
+			t.Errorf("read as limited:\n%s", screen)
 		}
 	}
 }

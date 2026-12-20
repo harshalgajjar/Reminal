@@ -1,0 +1,24 @@
+ $ touch /tmp/i2h-perm-test && echo made
+
+ made
+
+ Took 0.0s
+
+
+ noted: please create the test file
+
+
+ one more thing
+
+
+ Error: 429: {"message":"You exceeded your current quota, please check your
+ plan and billing details. For more information on this error, read the docs:
+ https://platform.openai.com/docs/guides/error-codes/api-errors.","type":"insuf
+ ficient_quota","param":null,"code":"insufficient_quota"}
+ If this looks like a pi bug, use /bug to send a report to the developers.
+
+────────────────────────────────────────────────────────────────────────────────
+
+────────────────────────────────────────────────────────────────────────────────
+~/p-pi
+↑20 ↓10 0.0%/128k (auto)                                           (fake) fake-1

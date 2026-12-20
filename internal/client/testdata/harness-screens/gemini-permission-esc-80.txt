@@ -1,0 +1,23 @@
+
+✦ noted: hello there
+
+ > please create the test file
+
+
+╭──────────────────────────────────────────────────────────────────────────╮
+│ -  Shell touch /tmp/i2h-perm-test && echo made                           │
+│                                                                          │
+╰──────────────────────────────────────────────────────────────────────────╯
+
+
+ℹ Request cancelled.
+
+
+                                                                ? for shortcuts
+────────────────────────────────────────────────────────────────────────────────
+ Shift+Tab to accept edits                                         1 MCP server
+
+ >   Type your message or @path/to/file
+
+ workspace (/directory)                  sandbox                         /model
+ ~/p-gemini                              no sandbox                  fake-model
