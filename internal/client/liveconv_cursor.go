@@ -26,6 +26,7 @@ import (
 func init() {
 	for _, prog := range []string{"cursor-agent", "grok", "agent-host"} {
 		convStores[prog] = cursorStore
+		convSaid[prog] = cursorConvSaid
 		liveConvs[prog] = func(p liveProc) (string, time.Time) {
 			return convByPrompts(cursorStore(p.cwd, p.since()), p.sent)
 		}
@@ -86,6 +87,24 @@ func cursorStore(cwd string, since time.Time) []storedConv {
 		out = append(out, storedConv{ID: id, Cwd: cwd, Start: made, Said: cursorTranscript(path)})
 	}
 	return out
+}
+
+// cursorConvSaid is convSaid for the Cursor CLI: chat <id>'s transcript is in a
+// folder of its id, so it is found by that alone.
+func cursorConvSaid(cwd, conv string) (said, there bool) {
+	data := cursorDataDir()
+	slug := cursorProjectSlug(cwd)
+	if data == "" || slug == "" || !liveConvRe.MatchString(conv) {
+		return false, false
+	}
+	path := filepath.Join(data, "projects", slug, "agent-transcripts", conv, conv+".jsonl")
+	if _, err := os.Stat(path); err != nil {
+		return false, false
+	}
+	if folder, _ := cursorChatMeta(conv); folder != "" && !samePath(folder, cwd) {
+		return false, false
+	}
+	return len(cursorTranscript(path)) > 0, true
 }
 
 // cursorChatMeta is the folder and start chat id's meta.json gives, if it

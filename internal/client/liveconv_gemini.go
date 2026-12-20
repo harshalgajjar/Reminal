@@ -16,6 +16,7 @@ import (
 
 func init() {
 	convStores["gemini"] = geminiStore
+	convSaid["gemini"] = geminiConvSaid
 	liveConvs["gemini"] = func(p liveProc) (string, time.Time) {
 		if len(p.sent) == 0 {
 			return "", time.Time{} // nothing sent: no line to find it by
@@ -114,6 +115,27 @@ func geminiStore(cwd string, since time.Time) []storedConv {
 		out = append(out, c)
 	}
 	return out
+}
+
+// geminiConvSaid is convSaid for Gemini CLI: conversation <id>'s file name ends
+// in its id's first 8 characters, and its header names it and its folder.
+func geminiConvSaid(cwd, conv string) (said, there bool) {
+	base := geminiDir()
+	if base == "" || cwd == "" || !liveConvRe.MatchString(conv) || len(conv) < 8 {
+		return false, false
+	}
+	ours := map[string]bool{}
+	for _, f := range folderForms(cwd) {
+		sum := sha256.Sum256([]byte(f))
+		ours[hex.EncodeToString(sum[:])] = true
+	}
+	paths, _ := filepath.Glob(filepath.Join(base, "tmp", "*", "chats", "session-*-"+conv[:8]+".jsonl"))
+	for _, p := range paths {
+		if h, ok := geminiChatHead(p); ok && h.SessionID == conv && ours[h.ProjectHash] && (h.Kind == "" || h.Kind == "main") {
+			return jsonlFirstSaid(p, geminiRecord)
+		}
+	}
+	return false, false
 }
 
 // geminiChatHead is the header of the Gemini CLI conversation file path:

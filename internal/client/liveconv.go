@@ -227,15 +227,25 @@ func hookStored(prog, conv, cwd string, started time.Time) bool {
 		there, known := convThere(prog, conv, cwd)
 		return there || !known
 	}
+	// A store read whole (through the agent's own commands: opencode, kilo)
+	// is read for one conversation not yet spoken in at most once in
+	// askEvery, as it is to find one by what was typed.
+	now := askedNow()
+	if at, ok := convNotSaidAt.Load(key); ok && now.Sub(at.(time.Time)) < askEvery {
+		return false
+	}
 	for _, c := range read(cwd, started.Add(-30*24*time.Hour)) {
 		if c.ID == conv && len(c.Said) > 0 {
 			convHasSaid.Store(key, true)
+			convNotSaidAt.Delete(key)
 			return true
 		}
 	}
+	convNotSaidAt.Store(key, now)
 	return false
 }
 
 // convHasSaid is the conversations (agent, folder and id, as hookStored
-// keys them) read with something the person said in them.
-var convHasSaid sync.Map
+// keys them) read with something the person said in them; convNotSaidAt,
+// when a store read whole last found one with nothing said.
+var convHasSaid, convNotSaidAt sync.Map

@@ -15,6 +15,7 @@ import (
 
 func init() {
 	convStores["copilot"] = copilotStore
+	convSaid["copilot"] = copilotConvSaid
 	liveConvs["copilot"] = func(p liveProc) (string, time.Time) {
 		return convByPrompts(copilotStore(p.cwd, p.since()), p.sent)
 	}
@@ -62,6 +63,28 @@ func copilotStore(cwd string, since time.Time) []storedConv {
 		}
 	}
 	return out
+}
+
+// copilotConvSaid is convSaid for Copilot CLI: session <id> is its own folder,
+// session-state/<id>, so it is found by that alone.
+func copilotConvSaid(cwd, conv string) (said, there bool) {
+	home := copilotConfigDir()
+	if home == "" || cwd == "" || !liveConvRe.MatchString(conv) {
+		return false, false
+	}
+	dir := filepath.Join(home, "session-state", conv)
+	events := filepath.Join(dir, "events.jsonl")
+	if _, err := os.Stat(events); err != nil {
+		return false, false
+	}
+	c := copilotEvents(events)
+	if folder := copilotSessionCwd(dir); folder != "" {
+		c.Cwd = folder
+	}
+	if !samePath(c.Cwd, cwd) {
+		return false, false
+	}
+	return len(c.Said) > 0, true
 }
 
 // copilotEvents reads one session's events: its folder and start, and what

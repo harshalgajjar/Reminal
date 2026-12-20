@@ -62,21 +62,30 @@ func jsonlSaid(dirs []string, conv string, read recordReader) (said, there bool)
 		return false, false
 	}
 	for _, dir := range dirs {
-		f, err := os.Open(filepath.Join(dir, conv+".jsonl"))
-		if err != nil {
-			continue
+		if said, there := jsonlFirstSaid(filepath.Join(dir, conv+".jsonl"), read); there {
+			return said, true
 		}
-		defer f.Close()
-		sc := bufio.NewScanner(f)
-		sc.Buffer(make([]byte, 64<<10), jsonlLineMax)
-		for sc.Scan() {
-			if _, text, ok := read(sc.Bytes()); ok && text != "" {
-				return true, true
-			}
-		}
-		return false, true
 	}
 	return false, false
+}
+
+// jsonlFirstSaid says whether the conversation file path has anything the
+// person said in it, read from its start to their first words, and whether
+// it could be read.
+func jsonlFirstSaid(path string, read recordReader) (said, there bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return false, false
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64<<10), jsonlLineMax)
+	for sc.Scan() {
+		if _, text, ok := read(sc.Bytes()); ok && text != "" {
+			return true, true
+		}
+	}
+	return false, true
 }
 
 // jsonlHead is how many records at a file's start are looked through for
