@@ -66,7 +66,12 @@ export function readTree(interactiveOnly) {
   const R = globalThis.__reminal;
   const ROLE = { A: 'link', BUTTON: 'button', SELECT: 'combobox', TEXTAREA: 'textbox', H1: 'heading', H2: 'heading', H3: 'heading', H4: 'heading', H5: 'heading', H6: 'heading', IMG: 'img', NAV: 'navigation', MAIN: 'main', FORM: 'form', UL: 'list', OL: 'list', LI: 'listitem', TABLE: 'table', LABEL: 'label', P: 'paragraph', DIALOG: 'dialog', HEADER: 'banner', FOOTER: 'contentinfo' };
   const INPUT = { checkbox: 'checkbox', radio: 'radio', button: 'button', submit: 'button', reset: 'button', range: 'slider', search: 'searchbox', hidden: '' };
-  const roleOf = (el) => el.getAttribute('role') || (el.tagName === 'INPUT' ? (INPUT[(el.type || '').toLowerCase()] ?? 'textbox') : ROLE[el.tagName] || '');
+  // What the page wrote (a name, a value, an href) is written on one line,
+  // its whitespace one space, and a quote in it as ' (one in a name would end
+  // the name early): each line is one element's, and reads as no other's.
+  const oneLine = (s) => String(s).trim().replace(/\s+/g, ' ').replace(/"/g, "'");
+  // A role attribute's first word (a list of roles, the first is used).
+  const roleOf = (el) => (el.getAttribute('role') || '').trim().split(/\s+/)[0] || (el.tagName === 'INPUT' ? (INPUT[(el.type || '').toLowerCase()] ?? 'textbox') : ROLE[el.tagName] || '');
   const actionable = (el, role) => /^(link|button|textbox|searchbox|combobox|checkbox|radio|slider|tab|menuitem|option|switch)$/.test(role) || el.isContentEditable || el.hasAttribute('onclick');
   const nameOf = (el) => {
     const by = el.getAttribute('aria-labelledby');
@@ -74,7 +79,7 @@ export function readTree(interactiveOnly) {
     if (!n && el.labels && el.labels.length) n = el.labels[0].innerText;
     if (!n) n = el.alt || el.title || el.placeholder || '';
     if (!n && !/^(INPUT|SELECT|TEXTAREA|UL|OL|NAV|MAIN|FORM|TABLE|HEADER|FOOTER)$/.test(el.tagName)) n = el.innerText || '';
-    return n.trim().replace(/\s+/g, ' ').slice(0, 100);
+    return oneLine(n).slice(0, 100);
   };
   const lines = [];
   if (R.captcha()) lines.push('(A CAPTCHA is showing: actions are paused until the person solves it.)');
@@ -100,10 +105,10 @@ export function readTree(interactiveOnly) {
         if (R.passwordish(el)) line += R.pw ? ' (password: its value is not read)' : ' (password: the person types it)';
         else if (R.payment(el)) line += ' (payment: the person types it)';
         else if (el.type === 'checkbox' || el.type === 'radio') line += el.checked ? ' checked' : ' unchecked';
-        else if (el.value) line += ` value="${String(el.value).slice(0, 80)}"`;
+        else if (el.value) line += ` value="${oneLine(el.value).slice(0, 80)}"`;
       }
       if (/^H[1-6]$/.test(el.tagName)) line += ` level=${el.tagName[1]}`;
-      if (el.tagName === 'A' && el.getAttribute('href')) line += ` href="${el.getAttribute('href').slice(0, 120)}"`;
+      if (el.tagName === 'A' && el.getAttribute('href')) line += ` href="${oneLine(el.getAttribute('href')).slice(0, 120)}"`;
       lines.push(line);
       next = depth + 1;
     }
