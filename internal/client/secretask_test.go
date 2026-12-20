@@ -68,9 +68,14 @@ func sinkArgv(t *testing.T, mode, out string) []string {
 	return []string{exe, "secret-sink", mode, out}
 }
 
-// capture swaps the process's stdout and stderr (where a session prints its
-// notices) for files until the returned func is called, which gives back
-// what was written.
+// captureStd swaps the process's stdout and stderr (where a session prints
+// its notices) for a file until the test ends; the returned func gives back
+// what was written so far. Taken before the rig (newSecretRig), so the swap
+// is in place before the session's reader starts and given back only after
+// its cleanup stopped that reader: given back earlier (in the test, or by a
+// cleanup that runs first), the reader's next notice ("Last viewer
+// disconnected", as its viewer leaves) read os.Stdout as it was swapped
+// back: a data race (CI, TestSecretCanaryReachesOnlyItsFile).
 func captureStd(t *testing.T) func() []byte {
 	f, err := os.CreateTemp(t.TempDir(), "std")
 	if err != nil {
@@ -78,14 +83,11 @@ func captureStd(t *testing.T) func() []byte {
 	}
 	oldOut, oldErr := os.Stdout, os.Stderr
 	os.Stdout, os.Stderr = f, f
-	restore := func() { os.Stdout, os.Stderr = oldOut, oldErr }
-	// A test that fails early still gives them back, and closes the file
-	// (registered after its TempDir, so before it is removed: Windows
-	// cannot remove a file that is still open).
-	t.Cleanup(func() { restore(); _ = f.Close() })
+	// Given back, and the file closed, as the test ends (registered after
+	// its TempDir, so before it is removed: Windows cannot remove a file
+	// that is still open).
+	t.Cleanup(func() { os.Stdout, os.Stderr = oldOut, oldErr; _ = f.Close() })
 	return func() []byte {
-		restore()
-		f.Close()
 		b, _ := os.ReadFile(f.Name())
 		return b
 	}
@@ -98,8 +100,8 @@ func captureStd(t *testing.T) func() []byte {
 // stdout/stderr. Built with -tags secretleakcontrol the delivery also
 // prints the value, and this test must fail.
 func TestSecretCanaryReachesOnlyItsFile(t *testing.T) {
+	stdout := captureStd(t) // first: given back after the rig's reader stops
 	r := newSecretRig(t)
-	stdout := captureStd(t)
 	value := canary(t)
 	dir := t.TempDir()
 	target := filepath.Join(dir, "gh_token")
