@@ -8156,6 +8156,61 @@
     // human noticeable threshold.
     const pendingChunks = [];
     let flushScheduled = false;
+    // Synchronized output (DEC mode 2026): a program brackets an update it
+    // wants shown whole in ESC[?2026h … ESC[?2026l. xterm 5.5 does not know
+    // the mode, so it drew each piece as it came: pi, inline, draws its whole
+    // history again in one such update on a change of size (a switch, an
+    // attach), and that update reaches the page in many frames (the PTY's
+    // reads), so the history was seen scrolling past for half a second. The
+    // pieces of an open update are held, not drawn, until its end comes (then
+    // drawn in one write, one paint), or SYNC_HOLD_MS pass (then drawn as
+    // they are). A program whose update outlived SYNC_HOLD_MS is not held
+    // again until it ends one: one that opens updates and never ends them
+    // waits once, never on every frame.
+    const SYNC_HOLD_MS = 1000;
+    // makeSyncHold: the hold, as one piece (scripts/sync-hold.test.mjs).
+    // take(u8) reads one chunk of output and says whether it is held (an
+    // update open); release() is called when a hold runs out. timers stands
+    // in for setTimeout/clearTimeout in a test.
+    function makeSyncHold(holdMs, release, timers) {
+      const T = timers || { set: (f, ms) => setTimeout(f, ms), clear: (id) => clearTimeout(id) };
+      const ON = [0x1b, 0x5b, 0x3f, 0x32, 0x30, 0x32, 0x36]; // ESC[?2026, then h or l
+      let open = false;     // an update is open: what comes of it is held
+      let distrust = false; // an update outlived the hold: none held until one ends
+      let timer = 0;
+      let tail = new Uint8Array(0); // the last bytes seen, for a marker split across chunks
+      function scan(u8) {
+        const t = tail, n = t.length + u8.length;
+        const at = (i) => i < t.length ? t[i] : u8[i - t.length];
+        for (let i = 0; i + 7 < n; i++) {
+          if (at(i) !== 0x1b) continue;
+          let k = 1;
+          while (k < 7 && at(i + k) === ON[k]) k++;
+          if (k < 7) continue;
+          const f = at(i + 7);
+          if (f === 0x68) open = !distrust;
+          else if (f === 0x6c) { open = false; distrust = false; }
+        }
+        // Fewer than a marker's 8 bytes, so none is ever read twice.
+        const keep = Math.min(7, n);
+        const nt = new Uint8Array(keep);
+        for (let i = 0; i < keep; i++) nt[i] = at(n - keep + i);
+        tail = nt;
+      }
+      function stop() { if (timer) { T.clear(timer); timer = 0; } }
+      return {
+        take(u8) {
+          scan(u8);
+          if (!open) { stop(); return false; }
+          if (!timer) timer = T.set(() => { timer = 0; open = false; distrust = true; release(); }, holdMs);
+          return true;
+        },
+        isOpen() { return open; },
+        // A new terminal (a switch): nothing of the last one's update.
+        reset() { open = false; distrust = false; tail = new Uint8Array(0); stop(); },
+      };
+    }
+    const syncHold = makeSyncHold(SYNC_HOLD_MS, () => flushPendingChunks());
     function flushPendingChunks() {
       if (pendingChunks.length === 0) return;
       // Every path that writes the session's output comes through here.
@@ -8188,15 +8243,42 @@
       // today's behavior.
       const bufA = term.buffer.active;
       const distUp = bufA.baseY - bufA.viewportY;
+      const baseBefore = bufA.baseY;
       if (hasWipeSignature(merged)) {
         term.write(merged, () => {
           const b2 = term.buffer.active;
           cleanBaseY = b2.baseY;                     // buffer just laundered
           if (distUp > 0) term.scrollLines((b2.baseY - distUp) - b2.viewportY); // clamps at top
+          else keepAtBottom(baseBefore);
         });
+      } else if (distUp === 0) {
+        term.write(merged, () => keepAtBottom(baseBefore));
       } else {
         term.write(merged);
       }
+    }
+    // keepAtBottom: a write that moved the history by more than a screen (a
+    // snapshot, a program's whole redraw drawn in one write) to a view that
+    // was at the bottom stays at the bottom. xterm's viewport reads the
+    // scroll position the browser owed it from before the write (its old,
+    // shorter history: the top) in the next frame, against the new history,
+    // and moved the view to its very top: a switch landed on the first line
+    // of the session. The viewport is given the new history's height and
+    // place at once (its own refresh, which also has it ignore the stale
+    // scroll event), so the top is never drawn; and, should a frame still
+    // move it, put back for two frames, only from more than a screen up:
+    // the jump, not a person's scroll in those 33 ms.
+    function keepAtBottom(baseBefore) {
+      const b = term.buffer.active;
+      if (Math.abs(b.baseY - baseBefore) <= term.rows) return;
+      try { term._core.viewport.syncScrollArea(true); } catch (_) {}
+      let n = 2;
+      const check = () => {
+        const v = term.buffer.active;
+        if (v.viewportY < v.baseY - term.rows) term.scrollToBottom();
+        if (--n > 0) requestAnimationFrame(check);
+      };
+      requestAnimationFrame(check);
     }
     // ESC[2J ESC[3J — the scrollback-wipe prefix every agent snapshot carries.
     function hasWipeSignature(u8) {
@@ -8231,6 +8313,8 @@
       const after = reconcilePredictions(u8);
       if (after.byteLength === 0) return;
       pendingChunks.push(after);
+      // Held until the update ends, or SYNC_HOLD_MS from its first piece.
+      if (syncHold.take(after)) return;
       if (flushScheduled) return;
       flushScheduled = true;
       requestAnimationFrame(() => {
@@ -8238,6 +8322,8 @@
         // pendingChunks may have already been drained synchronously
         // by predictLocalEcho's flushPendingChunks() — that's fine,
         // flushPendingChunks is a no-op on empty.
+        // An update opened since this was asked for: held with the rest.
+        if (syncHold.isOpen()) return;
         flushPendingChunks();
       });
     }
@@ -9152,7 +9238,10 @@
       if (modes) pendingChunks.push(new TextEncoder().encode(modes));
       bytesReceived += whole.byteLength;
       for (const f of a.held) if (f.seq > a.seq) pendingChunks.push(f.bytes);
-      flushPendingChunks();
+      // A synchronized update still open in the kept output (a program
+      // redrawing as it came, pi on a change of size): drawn with the rest
+      // when it ends (enqueueData), not half of it now.
+      if (!syncHold.isOpen()) flushPendingChunks();
     }
     // terminalModes is the modes a program set in this terminal, as the
     // sequences that set them: what a soft reset (DECSTR) turns off.
@@ -9641,6 +9730,9 @@
         // The one being left was on screen until now (the dock's order).
         noteSessionLeft(sessionId);
         sessionId = s;
+        // The last session's update held, unfinished: never drawn on this one.
+        if (syncHold.isOpen()) pendingChunks.length = 0;
+        syncHold.reset();
         term.reset();
         showCachedScreen(s);
         // host_info describes the session we are LEAVING. Share falls back to
@@ -10684,6 +10776,7 @@
     function predictLocalEcho(data) {
       if (!PREDICT_ENABLED) return;
       if (staleScreen) return; // the cursor is on a remembered screen, not the live one
+      if (syncHold.isOpen()) return; // an update is being held: the cursor is not where it will be
       const now = performance.now();
       if (now < predictBlockedUntil) return;
       if (data.length !== 1) return;

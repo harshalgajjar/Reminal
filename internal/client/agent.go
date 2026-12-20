@@ -1563,6 +1563,25 @@ func (a *Agent) applyEffectiveSize() {
 	a.broadcastSize(cols, rows)
 }
 
+// viewerJoined re-publishes the PTY size so a freshly-joined viewer can size
+// its terminal to match (viewers already there no-op it).
+//
+// It never resizes the PTY. It used to jiggle it (rows+1, then back) when
+// the first viewer came, so the shell redrew a prompt that might have
+// scrolled out of the replay; the joiner's snapshot (snapshot.go) paints the
+// screen since. Every switch back to a session, or open of it, is a first
+// viewer (a parked socket is not counted), so the jiggle sent the program
+// two SIGWINCHes at an unchanged size: an inline TUI (pi in tuiMode
+// "regular") redrew its whole history twice, and Ink-based ones (Claude
+// Code) their whole screen. A real change of size still resizes it
+// (applyEffectiveSize), once.
+func (a *Agent) viewerJoined() {
+	applied := a.sizeBook.lastApplied()
+	if applied.cols > 0 && applied.rows > 0 {
+		a.broadcastSize(applied.cols, applied.rows)
+	}
+}
+
 // broadcastSize publishes the PTY's current (cols, rows) to every
 // attached viewer. They mirror it via term.resize() so cursor escape
 // sequences land at the right positions. Best-effort: no return value,
@@ -2920,17 +2939,6 @@ func (a *Agent) armResizeClearGuardLocked() {
 	}
 }
 
-// armResizeClearGuard is the unlocked form for PTY-only resizes that do
-// not go through resizeScreen (the 0→1 viewer bounce).
-func (a *Agent) armResizeClearGuard() {
-	if !filterHostMirror {
-		return
-	}
-	a.screenMu.Lock()
-	a.armResizeClearGuardLocked()
-	a.screenMu.Unlock()
-}
-
 // snapshotFrame returns the encrypted snapshot of the current screen+scrollback
 // and the seq it represents (everything through that seq). Built under screenMu
 // with the latest seq read in the same critical section, so the frame and seq
@@ -3790,33 +3798,9 @@ func (a *Agent) runReader(conn *websocket.Conn, cursorCh chan uint64) error {
 				a.forgetViewerCaps() // no watchers left; stale records must not outlive them
 			}
 			a.viewerSizeMu.Lock()
-			prevCount := a.viewerCount
 			a.viewerCount = msg.Count
 			a.viewerSizeMu.Unlock()
-			applied := a.sizeBook.lastApplied()
-			pc, pr := applied.cols, applied.rows
-			// Re-publish the PTY size so the freshly-joined viewer
-			// can size its xterm.js to match. Existing viewers
-			// no-op this since they're already at the right size.
-			if pc > 0 && pr > 0 {
-				a.broadcastSize(pc, pr)
-				// Force the shell to repaint its prompt on the
-				// 0→1+ transition only. That covers the true
-				// reattach case (sole viewer dropped, came back)
-				// where the prompt was drawn before the disconnect
-				// and might have scrolled out of the resume window.
-				// Gating on prevCount==0 avoids flickering TUI
-				// apps (claude code, vim) for existing viewers when
-				// a SECOND viewer joins — they don't need the
-				// repaint, and React/Ink-based UIs re-render the
-				// whole screen on every WINCH.
-				if prevCount == 0 {
-					a.armResizeClearGuard()
-					_ = a.term.Resize(pc, pr+1)
-					a.armResizeClearGuard()
-					_ = a.term.Resize(pc, pr)
-				}
-			}
+			a.viewerJoined()
 		case protocol.TypeClosed:
 			// The count this close drops from, read first: the last viewer's
 			// branch below forgets the sizes and the count with them
