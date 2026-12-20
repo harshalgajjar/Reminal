@@ -1179,8 +1179,10 @@ func (a *Agent) restoreStart() {
 	var body, tail []byte
 	err := errors.New("its command held characters a terminal would act on")
 	if !hasControl(run) {
+		// Its own command to the shell, never a line sent to its agent
+		// (injectOwnKeys): the agent's conversation never holds it.
 		if body, tail, err = PrepareInjectKeysSplit(run, true); err == nil {
-			err = a.injectKeys(body)
+			err = a.injectOwnKeys(body)
 		}
 	}
 	if err != nil {
@@ -1191,7 +1193,7 @@ func (a *Agent) restoreStart() {
 	}
 	if tail != nil {
 		time.Sleep(EnterSettle)
-		_ = a.injectKeys(tail)
+		_ = a.injectOwnKeys(tail)
 	}
 }
 

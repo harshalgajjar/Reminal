@@ -131,14 +131,31 @@ func startedSince(boot time.Time, ticks string) (time.Time, bool) {
 // nothing is named, and nothing can be said to be left.
 func leftRunning(term *pty.Session, agent string, base map[procKey]bool, own ownTurn) (names []string, seen bool) {
 	prog, _, fg, _ := restoreForeground(term)
-	if agent == "" || prog != agent || base == nil {
-		fg, base = 0, nil
-	}
 	procs := listProcs()
-	if fg > 0 && own.known {
-		base = ownHelpers(base, procs, fg, procStartOf(), own.turn)
-	}
+	base, fg = strayBase(agent != "" && prog == agent, base, own, procs, fg, procStartOf())
 	return strays(procs, term.Pid(), fg, base), termMembers(procs, term.Pid()) != nil
+}
+
+// strayBase is what a sleep takes as the agent's own on its terminal, and
+// the agent's group (0: none), for strays. With the agent in front: base
+// (as it came to rest) and its own helpers when its turns are known. An
+// agent that never came to rest has no base; if its turns are known (none
+// yet, as for one never sent anything), what runs under it is its own all
+// the same: its MCP servers, started for itself. Otherwise nothing is.
+func strayBase(inFront bool, base map[procKey]bool, own ownTurn, procs []procRow, fg int, startOf func(procRow) (time.Time, bool)) (map[procKey]bool, int) {
+	if !inFront || fg <= 0 {
+		return nil, 0
+	}
+	if base == nil {
+		if !own.known {
+			return nil, 0
+		}
+		base = map[procKey]bool{}
+	}
+	if own.known {
+		base = ownHelpers(base, procs, fg, startOf, own.turn)
+	}
+	return base, fg
 }
 
 // ownHelpers is base with what agent (its process, and the leader of its
