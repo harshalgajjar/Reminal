@@ -1152,15 +1152,15 @@ func (a *Agent) typeIn(data []byte) (int, error) {
 // restored session's resume is typed for the agent it resumes to be up
 // (holdForResumedAgent): a long conversation takes many seconds to resume
 // on a slow machine; one that never comes up does not keep them for good.
-var resumedAgentHoldMax = 30 * time.Second
+const resumedAgentHoldMax = 30 * time.Second
 
 // resumedAgentUp reports whether the agent a restored session resumed is up
 // and reading keys, its resume typed at since: an agent program in front,
 // come to the front since then, that has said it is up (its ready hook, or
 // any hook) since; or, one that says nothing, whose first screen has been
 // quiet for a moment (quiet: how long the session's output has been still).
-// A test stands in.
-var resumedAgentUp = func(a *Agent, since time.Time, quiet time.Duration) bool {
+// A test stands in on its own session (Agent.resumeUpFor).
+func resumedAgentUp(a *Agent, since time.Time, quiet time.Duration) bool {
 	a.metaMu.Lock()
 	fg, fgAt := a.attnFG, a.attnFGAt
 	a.metaMu.Unlock()
@@ -1264,7 +1264,12 @@ func (a *Agent) restoreStart() {
 	// Its resume typed: this is done, and what was held waits on for its
 	// agent, then is typed.
 	release = false
+	done := make(chan struct{})
+	a.typedMu.Lock()
+	a.resumeHold = done
+	a.typedMu.Unlock()
 	go func() {
+		defer close(done)
 		a.holdForResumedAgent(time.Now())
 		a.releaseTyped()
 	}()
@@ -1280,18 +1285,28 @@ func (a *Agent) restoreStart() {
 // first key) is for a resume that waits on its relay; from here the agent's
 // start is waited for instead.
 func (a *Agent) holdForResumedAgent(typedAt time.Time) {
+	up, most := resumedAgentUp, resumedAgentHoldMax
+	if a.resumeUpFor != nil {
+		up = a.resumeUpFor
+	}
+	if a.resumeHoldFor > 0 {
+		most = a.resumeHoldFor
+	}
 	a.typedMu.Lock()
 	if a.typedTimer != nil {
 		a.typedTimer.Stop()
 	}
-	a.typedTimer = time.AfterFunc(resumedAgentHoldMax, a.releaseTyped)
+	a.typedTimer = time.AfterFunc(most, a.releaseTyped)
 	a.typedMu.Unlock()
 	last, quietSince := a.buf.LatestSeq(), time.Now()
-	for deadline := typedAt.Add(resumedAgentHoldMax); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+	for deadline := typedAt.Add(most); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		if a.ptyGone.Load() {
+			return // the session's terminal is gone: nothing to wait for
+		}
 		if s := a.buf.LatestSeq(); s != last {
 			last, quietSince = s, time.Now()
 		}
-		if resumedAgentUp(a, typedAt, time.Since(quietSince)) {
+		if up(a, typedAt, time.Since(quietSince)) {
 			return
 		}
 	}

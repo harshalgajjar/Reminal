@@ -44,7 +44,10 @@ func quietShell(t *testing.T, body string) *Agent {
 	go func() { a.pumpPTY(); close(pumped) }()
 	// Hung up first: a close alone does not end the read under way
 	// (Session.Hangup), and the pump is this test's to end.
-	t.Cleanup(func() { term.Hangup(); _ = term.Close(); <-pumped })
+	// Its restore-record saves under way off their caller's goroutine
+	// (saveRestoreSoon) waited for too: one that wrote after the test's home
+	// was being removed failed its cleanup ("directory not empty").
+	t.Cleanup(func() { term.Hangup(); _ = term.Close(); <-pumped; a.bgSaves.Wait() })
 	return a
 }
 
@@ -142,10 +145,9 @@ func TestARestoreWaitsForThePromptPastALineAndAPause(t *testing.T) {
 // into the middle of it. (Its agent up at once here: the wait for it has its
 // own test.)
 func TestWhatIsTypedWhileARestoreWaitsIsTypedAfterItsResume(t *testing.T) {
-	old := resumedAgentUp
-	resumedAgentUp = func(*Agent, time.Time, time.Duration) bool { return true }
-	t.Cleanup(func() { resumedAgentUp = old })
 	a := quietShell(t, `sleep 1.5; printf 'ready$ '`)
+	a.resumeUpFor = func(*Agent, time.Time, time.Duration) bool { return true }
+	t.Cleanup(func() { waitResumeHold(t, a) })
 	a.holdTyped() // as Run does for a restored session
 	a.signalRegistered()
 	go func() {
@@ -239,6 +241,24 @@ func TestTheKeysVerbWaitsOutARestoresHoldThroughTheControlSocket(t *testing.T) {
 	end()
 }
 
+// waitResumeHold waits until a's wait for its resumed agent is over (its
+// goroutine ended), so nothing of it outlives the test. Registered after
+// quietShell, it runs before the shell is closed.
+func waitResumeHold(t *testing.T, a *Agent) {
+	t.Helper()
+	a.typedMu.Lock()
+	done := a.resumeHold
+	a.typedMu.Unlock()
+	if done == nil {
+		return
+	}
+	select {
+	case <-done:
+	case <-time.After(resumedAgentHoldMax + 5*time.Second):
+		t.Error("the wait for the resumed agent never ended")
+	}
+}
+
 // Keys typed after a restored session's resume is typed, while the agent it
 // resumes is still starting, are held until that agent is up (in front, its
 // ready hook spoken, or its first screen settled), then typed in order: typed
@@ -249,10 +269,9 @@ func TestTheKeysVerbWaitsOutARestoresHoldThroughTheControlSocket(t *testing.T) {
 func TestKeysTypedWhileTheResumedAgentStartsWaitForItToBeUp(t *testing.T) {
 	var up sync.Mutex
 	isUp := false
-	old := resumedAgentUp
-	resumedAgentUp = func(*Agent, time.Time, time.Duration) bool { up.Lock(); defer up.Unlock(); return isUp }
-	t.Cleanup(func() { resumedAgentUp = old })
 	a := quietShell(t, `printf 'ready$ '`)
+	a.resumeUpFor = func(*Agent, time.Time, time.Duration) bool { up.Lock(); defer up.Unlock(); return isUp }
+	t.Cleanup(func() { waitResumeHold(t, a) })
 	a.holdTyped() // as Run does for a restored session
 	end := restoreInBackground(t, a)
 	a.signalRegistered()
@@ -280,11 +299,10 @@ func TestKeysHeldForAResumedAgentThatNeverComesUpAreTypedWithinTheBound(t *testi
 	if resumedAgentHoldMax != 30*time.Second {
 		t.Fatalf("resumedAgentHoldMax is %v", resumedAgentHoldMax)
 	}
-	oldMax, oldUp := resumedAgentHoldMax, resumedAgentUp
-	resumedAgentHoldMax = time.Second
-	resumedAgentUp = func(*Agent, time.Time, time.Duration) bool { return false }
-	t.Cleanup(func() { resumedAgentHoldMax, resumedAgentUp = oldMax, oldUp })
 	a := quietShell(t, `printf 'ready$ '`)
+	a.resumeHoldFor = time.Second
+	a.resumeUpFor = func(*Agent, time.Time, time.Duration) bool { return false }
+	t.Cleanup(func() { waitResumeHold(t, a) })
 	a.holdTyped()
 	end := restoreInBackground(t, a)
 	a.signalRegistered()
