@@ -12,6 +12,7 @@ import (
 
 func init() {
 	convStores["claude"] = claudeStore
+	convSaid["claude"] = func(cwd, conv string) (said, there bool) { return jsonlSaid(claudeDirs(cwd), conv, claudeRecord) }
 	liveConvs["claude"] = func(p liveProc) (string, time.Time) {
 		if len(p.sent) == 0 {
 			return "", time.Time{} // nothing sent: no line to find it by
@@ -41,6 +42,11 @@ func claudeStoreKey(cwd string) string { return jsKey(cwd) }
 // says which terminal is in which conversation: the lines sent in each
 // (convByPrompts) do.
 func claudeStore(cwd string, since time.Time) []storedConv {
+	return jsonlStore(claudeDirs(cwd), cwd, since, claudeRecord)
+}
+
+// claudeDirs is the folders Claude Code keeps folder cwd's conversations in.
+func claudeDirs(cwd string) []string {
 	config := claudeConfigDir()
 	if config == "" || cwd == "" {
 		return nil
@@ -55,7 +61,7 @@ func claudeStore(cwd string, since time.Time) []storedConv {
 		}
 		dirs = append(dirs, filepath.Join(config, "projects", key))
 	}
-	return jsonlStore(dirs, cwd, since, claudeRecord)
+	return dirs
 }
 
 // claudeRecord reads one record of a Claude Code conversation.
