@@ -601,6 +601,20 @@ type Agent struct {
 	typedHeld    []byte
 	typedTimer   *time.Timer   // what was held typed anyway, typedHoldMax after its first key
 	typedDone    chan struct{} // closed once nothing is held (releaseTyped)
+	// resumeHold is closed once the wait for a restored session's resumed
+	// agent is over and what it held is typed (holdForResumedAgent); under
+	// typedMu. resumeUpFor and resumeHoldFor stand in for resumedAgentUp and
+	// resumedAgentHoldMax in a test, on its own session only (set before
+	// restoreStart, never changed while it runs).
+	resumeHold chan struct{}
+	// ptyGone: pumpPTY has returned, its terminal gone: a wait for what is
+	// typed into it (holdForResumedAgent) ends.
+	ptyGone       atomic.Bool
+	resumeUpFor   func(a *Agent, since time.Time, quiet time.Duration) bool
+	resumeHoldFor time.Duration
+	// bgSaves counts restore-record saves under way off their caller's
+	// goroutine (saveRestoreSoon).
+	bgSaves sync.WaitGroup
 	// attnKick wakes the detector (kickAttention), made on first use.
 	attnKick     chan struct{}
 	attnKickOnce sync.Once
@@ -1971,8 +1985,19 @@ func (a *Agent) feedTyping(keys []byte) {
 	}
 	a.metaMu.Unlock()
 	if started {
-		go a.saveRestore()
+		a.saveRestoreSoon(a.saveRestore)
 	}
+}
+
+// saveRestoreSoon runs save (a restore record's save) off this goroutine,
+// counted in bgSaves, so what waits for a session to be done (a test's
+// cleanup before its home is removed) waits for it too.
+func (a *Agent) saveRestoreSoon(save func()) {
+	a.bgSaves.Add(1)
+	go func() {
+		defer a.bgSaves.Done()
+		save()
+	}()
 }
 
 // noteTurn is a turn the agent's hook said began at t (inputLine.turnBegan).
@@ -3276,6 +3301,7 @@ func (a *Agent) pumpPTY() {
 			a.record(buf[:n])
 		}
 		if err != nil {
+			a.ptyGone.Store(true)
 			return
 		}
 	}

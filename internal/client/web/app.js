@@ -7449,7 +7449,7 @@
     function showSleepWakeScreen(name, screen, id) {
       const el = document.getElementById('wake-screen');
       if (!el) return;
-      el.querySelector('.wake-title').textContent = 'Waking ' + name + '…';
+      el.querySelector('.wake-title').textContent = 'Waking ' + name; // no ellipsis: its spinner shows it goes on
       el.querySelector('.wake-rows').textContent = screen || '';
       el.hidden = false;
       wakeScreenFor = id || '';
@@ -7470,7 +7470,7 @@
       const name = sessionLabelWeb(s);
       const want = s.id.toUpperCase();
       showSleepWakeScreen(name, '', want);
-      setStatus('Waking ' + name + '…', 'info');
+      setStatus('Waking ' + name, 'info');
       try {
         const r = await queryDirectory(base64ToU8(b64URLToStd(b64)), { sleep: { id: s.id, act: 'wake' }, timeout: DIR_SPAWN_TIMEOUT_MS });
         if (r && r.screen) showSleepWakeScreen(name, r.screen, want);

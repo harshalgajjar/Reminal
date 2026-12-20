@@ -662,7 +662,7 @@ func (a *Agent) noteForeground(fg string, pgrp int) {
 	// now, not at the next timed save — a machine that goes down seconds
 	// after an agent started must still bring the agent back.
 	if isResumer(prev) || isResumer(fg) {
-		go a.saveRestore()
+		a.saveRestoreSoon(a.saveRestore)
 	}
 	a.metaDirty.Store(true)
 	if a.metaKick != nil {
