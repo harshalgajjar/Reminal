@@ -60,6 +60,11 @@ jobs:
       - name: Test that a snapshot ends the links it left open
         run: node --test scripts/snapshot-ends-links.test.mjs
 
+      # A synchronized update (?2026h … ?2026l) is drawn whole, and the hold
+      # never hides output for long (makeSyncHold, lifted from app.js).
+      - name: Test the viewer's synchronized-output hold
+        run: node --test scripts/sync-hold.test.mjs
+
       # The viewer's typed-keys ledger across machine restarts (functions
       # lifted from internal/client/web/app.js): plain Node.
       - name: Test lost keys across restarts
