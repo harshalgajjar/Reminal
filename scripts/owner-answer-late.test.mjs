@@ -70,7 +70,7 @@ function page(late, opts = {}) {
     ownerAttempts: new Map(), kexAttempts: new Map(), kexExID: '', keyExID: '', ownerTimer: 0, kexTimer: 0,
     ownerSilentTries: 0, ownerBusyTries: 0, handshakeSock: null, ownerCheckingSock: null, keyComing: null, earlyResume: null,
     sealState: null, connMachineKey: '', winStreamsNeedRestart: false, connectedAt: 0, liveIn: '', notReadySince: 0, backoffMs: 1000,
-    redialNow: false, fatal: false, flows: 0,
+    redialNow: false, fatal: false, flows: 0, wakeScreenFor: '',
     OWNER_TIMEOUT_MS, OWNER_RACE_MS: num('OWNER_RACE_MS'), OWNER_RETRY_MS: num('OWNER_RETRY_MS'), OWNER_SILENT_RETRIES: num('OWNER_SILENT_RETRIES'),
     OWNER_SILENT_WAITS: JSON.parse(app.match(/const OWNER_SILENT_WAITS = (\[[^\]]*\]);/)[1]),
     loadDeviceKeyPair: () => { const k = opts.noKey ? null : { pubRaw: new Uint8Array(32) }; return opts.keyMs ? new Promise((r) => ctx.setTimeout(() => r(k), opts.keyMs)) : Promise.resolve(k); },

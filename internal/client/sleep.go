@@ -366,9 +366,7 @@ func sleepAct(id, act string) (screen string, err error) {
 		if err != nil {
 			return "", fmt.Errorf("%s can't wake: its record can't be read: %w", id, err)
 		}
-		if text, _, ok := sleeperTranscript(id); ok {
-			screen = lastLines(text, lastScreenRows)
-		}
+		screen, _ = sleeperScreen(id)
 		_, err = WakeSession(*r)
 		return screen, err
 	case "keep_awake", "keep_awake_off":
@@ -385,14 +383,45 @@ func sleepAct(id, act string) (screen string, err error) {
 // viewer is shown while it wakes: about a phone's screen.
 const lastScreenRows = 40
 
-// lastLines is the last n lines of s.
-func lastLines(s string, n int) string {
-	s = strings.TrimRight(s, "\n")
-	lines := strings.Split(s, "\n")
-	if len(lines) > n {
-		lines = lines[len(lines)-n:]
+// sleeperScreen is the end of what sleeping session id saved as it went to
+// sleep, its last lastScreenRows rows as its terminal drew them, as text: what
+// a wake shows while it comes up, and what the page tells keys typed meanwhile
+// were typed at. Its rows, not its output as text (sleeperTranscript): a shell
+// draws its prompt again over itself (\r), and that output with its escapes
+// taken out is two prompts on one row, which the woken prompt never matches.
+// ok is false when it saved none.
+func sleeperScreen(id string) (string, bool) {
+	dump := sleeperDump(id)
+	if dump == nil {
+		return "", false
 	}
-	return strings.Join(lines, "\n")
+	rows := dump.History
+	if len(rows) == 0 {
+		rows = replayedRows(dump) // an older agent's dump: its ring alone
+	}
+	var out []string
+	for _, r := range rows {
+		out = append(out, strings.TrimRight(stripANSI(r), " "))
+	}
+	for len(out) > 0 && out[len(out)-1] == "" {
+		out = out[:len(out)-1]
+	}
+	if len(out) > lastScreenRows {
+		out = out[len(out)-lastScreenRows:]
+	}
+	return strings.Join(out, "\n"), true
+}
+
+// replayedRows is what dump's ring draws, its scrollback's last rows and its
+// screen's, from a terminal it is replayed into.
+func replayedRows(dump *scrollbackDump) []string {
+	e, err := newSessionScreen(max(dump.BaseCols, 1), max(dump.BaseRows, 1), lastScreenRows)
+	if err != nil {
+		return nil
+	}
+	defer e.Close()
+	replayDump(e, dump)
+	return append(append([]string(nil), e.History()...), renderedScreenRows(e)...)
 }
 
 // wakeCheck is why sleeping session r can't wake exactly, or "": its folder
@@ -568,11 +597,7 @@ func sleeperDirSessions() []protocol.DirSession {
 // it saved as it went to sleep: read_transcript and search_sessions answer
 // from it without waking the session. ok is false when it saved none.
 func sleeperTranscript(id string) (text string, truncated, ok bool) {
-	p, err := session.RestoreScrollbackPath(id)
-	if err != nil {
-		return "", false, false
-	}
-	dump := readScrollbackDump(p, func(b []byte) ([]byte, error) { return session.OpenScrollback(id, b) })
+	dump := sleeperDump(id)
 	if dump == nil {
 		return "", false, false
 	}
@@ -586,6 +611,16 @@ func sleeperTranscript(id string) (text string, truncated, ok bool) {
 	}
 	text, truncated = clipTranscript(stripANSI(b.String()), maxTranscriptBytes)
 	return text, truncated, true
+}
+
+// sleeperDump is what sleeping session id saved of its scrollback as it went
+// to sleep, or nil for none.
+func sleeperDump(id string) *scrollbackDump {
+	p, err := session.RestoreScrollbackPath(id)
+	if err != nil {
+		return nil
+	}
+	return readScrollbackDump(p, func(b []byte) ([]byte, error) { return session.OpenScrollback(id, b) })
 }
 
 // SearchSleeperTranscript is search_sessions' hits in a sleeping session's

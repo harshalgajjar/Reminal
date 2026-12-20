@@ -7424,28 +7424,49 @@
         .trim();
       return s.length > 200 ? s.slice(0, 200) + '…' : s;
     }
-    function showSleepWakeScreen(name, screen) {
+    // wakeScreenFor: the session the waking screen is up for, until the
+    // first screen of it woken is written (flushPendingChunks), not when the
+    // relay first sees its machine ('connected'): the machine sends its
+    // screen a moment after (its viewers' sizes settled), and the terminal
+    // showed empty in between. Every other end takes it down too
+    // (hideSleepWakeScreen): the wake failing, another session opened
+    // (startConnect), the dial closed for good, and WAKE_SCREEN_CAP_MS after
+    // its dial with no screen at all.
+    let wakeScreenFor = '', wakeScreenCap = 0;
+    const WAKE_SCREEN_CAP_MS = 15000;
+    function showSleepWakeScreen(name, screen, id) {
       const el = document.getElementById('wake-screen');
       if (!el) return;
       el.querySelector('.wake-title').textContent = 'Waking ' + name + '…';
       el.querySelector('.wake-rows').textContent = screen || '';
       el.hidden = false;
+      wakeScreenFor = id || '';
     }
     function hideSleepWakeScreen() {
+      wakeScreenFor = '';
+      if (wakeScreenCap) { clearTimeout(wakeScreenCap); wakeScreenCap = 0; }
       const el = document.getElementById('wake-screen');
       if (el) el.hidden = true;
     }
+    // capWakeScreen: dialled, the woken session's waking screen comes down
+    // after WAKE_SCREEN_CAP_MS whatever happens, never left over a terminal.
+    function capWakeScreen(id) {
+      if (wakeScreenCap) clearTimeout(wakeScreenCap);
+      wakeScreenCap = setTimeout(() => { wakeScreenCap = 0; if (wakeScreenFor === id) hideSleepWakeScreen(); }, WAKE_SCREEN_CAP_MS);
+    }
     async function wakeOwned(b64, s) {
       const name = sessionLabelWeb(s);
-      showSleepWakeScreen(name, '');
+      const want = s.id.toUpperCase();
+      showSleepWakeScreen(name, '', want);
       setStatus('Waking ' + name + '…', 'info');
       try {
         const r = await queryDirectory(base64ToU8(b64URLToStd(b64)), { sleep: { id: s.id, act: 'wake' }, timeout: DIR_SPAWN_TIMEOUT_MS });
-        if (r && r.screen) showSleepWakeScreen(name, r.screen);
+        if (r && r.screen) showSleepWakeScreen(name, r.screen, want);
         wakeGate = { id: s.id.toUpperCase(), agent: !!s.fg, since: Date.now() };
         sleepingOwned.delete(s.id.toUpperCase());
         setTimeout(updateHeldChip, WAKE_SLOW_MS + 100); // the chip says when it is taking long
         connectOwned(s.id);
+        if (wakeScreenFor === want) capWakeScreen(want);
         renderMachines();
       } catch (e) {
         hideSleepWakeScreen();
@@ -8245,6 +8266,7 @@
       const distUp = bufA.baseY - bufA.viewportY;
       const baseBefore = bufA.baseY;
       const wipe = hasWipeSignature(merged);
+      const wakeShown = wakeScreenFor && wakeScreenFor === sessionId ? wakeScreenFor : '';
       term.write(merged, () => {
         if (wipe) {
           const b2 = term.buffer.active;
@@ -8255,6 +8277,8 @@
           keepAtBottom(baseBefore);
         }
         drawSwitchedScreen();
+        // Its first screen written: the waking screen over it comes down.
+        if (wakeShown && wakeScreenFor === wakeShown) hideSleepWakeScreen();
       });
     }
     // drawSwitchedScreen: a write that switched screens (a full-screen
@@ -9712,6 +9736,8 @@
         keepHeldFor(switchingTo && switchingTo !== s ? switchingTo : sessionId);
       }
       switchingTo = s !== sessionId ? s : '';
+      // Another session than one woken from sleep: its waking screen goes.
+      if (wakeScreenFor && wakeScreenFor !== s) hideSleepWakeScreen();
       term.focus();
       if (!p) {
         // PIN-free is only possible if this browser has an owner key to try;
@@ -9971,6 +9997,7 @@
         // connect attempt (where there's no prior session to
         // "reconnect" to).
         if (helloShown && !manualClose && !fatal) { reconnectMessagePending = true; winStreamsNeedRestart = true; }
+        if (manualClose || fatal) hideSleepWakeScreen(); // not coming up on this dial: what is said shows, not "Waking…"
         if (manualClose) {
           settleUploadWaiters('left');
           setStatus('Disconnected');
@@ -10195,7 +10222,10 @@
             const fresh = !wasLive || msg.type === 'agent_online';
             if (fresh) winStreamsNeedRestart = true; // fresh agent process = no live streams
             agentLive = true;
-            hideSleepWakeScreen(); // a woken session: the live terminal takes over its saved screen
+            // A woken session's waking screen stays until its first screen is
+            // written (flushPendingChunks): seen by the relay, its machine has
+            // sent nothing yet. Only with no wake's screen up is it taken down here.
+            if (!wakeScreenFor) hideSleepWakeScreen();
             connectedAt = Date.now();
             liveIn = sessionId; notReadySince = 0;
             backoffMs = 1000;
@@ -11086,6 +11116,7 @@
       if (!switchingTo) return;
       const s = switchingTo;
       switchingTo = '';
+      if (wakeScreenFor === s) hideSleepWakeScreen(); // not joined: not waking here
       keepHeldFor(s); // typed for a session we are not joining: kept for it, never sent here
     }
     function inputLive() {

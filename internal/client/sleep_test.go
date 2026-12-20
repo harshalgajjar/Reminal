@@ -55,15 +55,6 @@ func TestSleepVerdict(t *testing.T) {
 	}
 }
 
-func TestLastLines(t *testing.T) {
-	if got := lastLines("a\nb\nc\nd\n", 2); got != "c\nd" {
-		t.Fatalf("got %q", got)
-	}
-	if got := lastLines("a\nb", 5); got != "a\nb" {
-		t.Fatalf("got %q", got)
-	}
-}
-
 // A session asleep is left alone at start, unless its wake was cut short
 // just now (then the wake is finished); an older cut-short wake sleeps on.
 func TestSleepsOn(t *testing.T) {
