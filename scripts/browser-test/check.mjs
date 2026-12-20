@@ -664,6 +664,20 @@ let tabId;
   r = await call('browser_navigate', { url: 'reload' });
   check(!r.err && (await txt('after')) === '', `navigate: reload (${r.err || r.text})`);
 
+  // A site that is down shows the browser's own error page, and the tab
+  // says it loaded: the tool says the page did not load, and why. A page
+  // the site answered with an error status of its own did load.
+  {
+    const down = await call('browser_tabs_create', { url: 'http://127.0.0.1:8097/' });
+    const id = Number((/tabId (\d+)/.exec(down.err || '') || [])[1]);
+    check(/The page did not load \(the site refused the connection, net::ERR_CONNECTION_REFUSED\): http:\/\/127\.0\.0\.1:8097\//.test(down.err || '') && id > 0, `tabs_create: a site that is down did not load (${down.err || down.text})`);
+    const again = await call('browser_navigate', { url: 'http://127.0.0.1:8097/again', tabId: id });
+    check(/The page did not load \(.*ERR_CONNECTION_REFUSED\)/.test(again.err || ''), `navigate: a site that is down did not load (${again.err || again.text})`);
+    const up = await call('browser_navigate', { url: `${PAGES}/nav.html`, tabId: id });
+    check(!up.err, `navigate: the same tab then loads a page that is up (${up.err || up.text})`);
+    if (id > 0) await call('browser_tabs_close', { tabId: id });
+  }
+
   // A screenshot asked for straight after a click that took the tab to
   // another page shows that page drawn, not a blank one caught before its
   // first frame (a page slow to draw: thousands of boxes made as it loads).
