@@ -218,7 +218,7 @@ for (const [name, on, off] of [
     await p.write(off);
     await p.write('\x1b[?1049h' + fill(60));
     await swipe(p, 125, 700, 340);
-    assert.deepEqual(p.sent, [], 'no wheel report typed into a program that asked for none');
+    assert.deepEqual([...p.sent, ...p.replies], [], 'no wheel report sent to a program that asked for none');
     assert.equal(p.term._core.coreMouseService.activeProtocol, 'NONE', 'no mouse reporting the program did not ask for');
   });
 }
@@ -228,7 +228,8 @@ test('mouse reporting turned on on the main screen and kept, then the full-scree
   await p.write(fill(100) + '\x1b[?1000h\x1b[?1006h');
   await p.write('\x1b[?1049h' + fill(60));
   await swipe(p, 125, 700, 340);
-  assert.equal(p.sent.filter((d) => /^\x1b\[<65;13;\d+M$/.test(d)).length, 6, 'sent: ' + JSON.stringify(p.sent));
+  assert.equal(p.replies.filter((d) => /^\x1b\[<65;13;\d+M$/.test(d)).length, 6, 'sent live: ' + JSON.stringify(p.replies));
+  assert.deepEqual(p.sent, [], 'never as typing');
 });
 
 test('a tap (no travel) in a program with mouse reporting sends no wheel', async () => {
