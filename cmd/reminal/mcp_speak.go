@@ -53,10 +53,20 @@ func mcpSpeak(text string) (string, error) {
 	}
 	reply, err := sendControl(rec.PID, "speak "+base64.StdEncoding.EncodeToString([]byte(text)), speakControlWait)
 	if err != nil {
-		// A session started by a reminal from before voice has no speak.
-		return "Not spoken: this session's reminal has no voice yet (it was started before an update). Reply on screen only.", nil
+		return speakNotDone(err), nil
 	}
 	return speakReport(reply), nil
+}
+
+// speakNotDone is what the agent is told when its session did not say it
+// was spoken: slow to answer (sent, and still to be said), or, for anything
+// else, a session started by a reminal from before voice, which has no
+// speak.
+func speakNotDone(err error) string {
+	if client.IsNoAnswer(err) {
+		return "Sent, but this session has not answered yet (this machine may be busy): it may still be said, so do not send it again. Reply on screen too."
+	}
+	return "Not spoken: this session's reminal has no voice yet (it was started before an update). Reply on screen only."
 }
 
 // speakReport turns the session's answer (client.Speak*) into what the agent

@@ -1273,7 +1273,12 @@ func sendControl(pid int, cmd string, timeout ...time.Duration) (string, error) 
 	}
 	reply, err := bufio.NewReader(conn).ReadString('\n')
 	if err != nil {
-		return "", err
+		// Sent: a session slow to answer still does it (client.NoAnswerError).
+		var wait time.Duration
+		if len(timeout) > 0 {
+			wait = timeout[0]
+		}
+		return "", client.NoAnswerFrom(err, "the session", wait)
 	}
 	reply = strings.TrimRight(reply, "\r\n")
 	switch {

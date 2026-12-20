@@ -91,7 +91,8 @@ func sendControlToDeadline(pid int, cmd string, d time.Duration) (string, error)
 	}
 	reply, err := bufio.NewReader(conn).ReadString('\n')
 	if err != nil {
-		return "", err
+		// Sent: a session slow to answer still does it (NoAnswerError).
+		return "", NoAnswerFrom(err, "the session", d)
 	}
 	reply = strings.TrimRight(reply, "\r\n")
 	switch {

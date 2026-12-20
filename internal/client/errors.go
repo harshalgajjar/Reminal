@@ -89,6 +89,11 @@ func classify(err error) string {
 		}
 		return "Relay throttled this client — backing off. Frequent reconnects extend the block."
 	}
+	// A local call sent and answered late says so itself: not the relay's
+	// timeout its wrapped socket error would read as below.
+	if IsNoAnswer(err) {
+		return err.Error()
+	}
 
 	raw := err.Error()
 
