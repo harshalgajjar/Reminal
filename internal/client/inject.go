@@ -85,7 +85,16 @@ func PrepareInjectKeysSplit(s string, enter bool) (body, tail []byte, err error)
 	return b, nil, nil
 }
 
-func (a *Agent) injectKeys(data []byte) error {
+func (a *Agent) injectKeys(data []byte) error { return a.typeKeys(data, true) }
+
+// injectOwnKeys types keys that are reminal's own command to the shell (a
+// restore's or a wake's resume): never in the agent's conversation, so
+// never a line sent to it (inputLine.sent), nor typing left unsent.
+func (a *Agent) injectOwnKeys(data []byte) error { return a.typeKeys(data, false) }
+
+// typeKeys writes data into the PTY, kept as typed on the input line
+// (feedTyping) when typed for the session's agent or its person (fed).
+func (a *Agent) typeKeys(data []byte, fed bool) error {
 	if len(data) == 0 {
 		return fmt.Errorf("keys is empty")
 	}
@@ -93,7 +102,9 @@ func (a *Agent) injectKeys(data []byte) error {
 		return fmt.Errorf("no pty")
 	}
 	data = a.wrapPaste(data)
-	a.feedTyping(data) // keys typed for someone are unsent the same until a Return
+	if fed {
+		a.feedTyping(data) // keys typed for someone are unsent the same until a Return
+	}
 	if a.asleep() {
 		return fmt.Errorf("it went to sleep (keys not sent)")
 	}
