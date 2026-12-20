@@ -128,6 +128,7 @@ type arRig struct {
 	timers   []arTimer
 	restores []string // "<id> <note>"
 	notices  []string
+	logged   []string // "<id> <line>": what it kept in the restore log
 	nextPID  int
 	waitErr  error // set: no process can be watched (pidfd_open failing, as on Linux before 5.3)
 	ar       *autoRestorer
@@ -193,7 +194,11 @@ func newARRig(t *testing.T, state map[string]session.AutoRestore) *arRig {
 			g.mu.Unlock()
 			return &SpawnedSession{ID: r.ID, PID: pid}, nil
 		},
-		log: func(string, string, ...any) {},
+		log: func(id, format string, args ...any) {
+			g.mu.Lock()
+			g.logged = append(g.logged, id+" "+fmt.Sprintf(format, args...))
+			g.mu.Unlock()
+		},
 		notify: func(format string, args ...any) {
 			g.mu.Lock()
 			g.notices = append(g.notices, fmt.Sprintf(format, args...))
@@ -301,6 +306,31 @@ func TestAutoRestoreBringsBackAnAgentKilledOutright(t *testing.T) {
 
 // Never brought back: a plain shell; a session ended on purpose (its record
 // gone, or its last word an orderly end); one running again by itself.
+// A session stopped unexpectedly whose record names no program in front is
+// left for reminal restore, never brought back by itself; and the restore log
+// says so, never nothing: an agent session killed before its record named its
+// agent read as exactly this, and left no trace of why it stayed down.
+func TestAutoRestoreSaysWhyItLeavesOneWithNoProgram(t *testing.T) {
+	g := newARRig(t, nil)
+	pid := g.start("SHELL009", "")
+	g.die("SHELL009", pid, true)
+	g.advance(time.Hour)
+	if rs, _, _ := g.seen("SHELL009"); len(rs) != 0 {
+		t.Fatalf("brought back: %q", rs)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	said := false
+	for _, l := range g.logged {
+		if strings.HasPrefix(l, "SHELL009 ") && strings.Contains(l, "auto-restore:") && strings.Contains(l, "no program") {
+			said = true
+		}
+	}
+	if !said {
+		t.Errorf("left without a word: the restore log has %q", g.logged)
+	}
+}
+
 func TestAutoRestoreLeavesWhatEndedOnPurposeAndPlainShells(t *testing.T) {
 	g := newARRig(t, nil)
 	sh := g.start("SHELL001", "")

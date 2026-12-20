@@ -6,6 +6,7 @@ package client
 import (
 	"bytes"
 	"crypto/sha256"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -53,6 +54,57 @@ type inputLine struct {
 	// (convByPrompts). In memory only, never sent anywhere.
 	line []byte
 	sent []typedLine
+	// started is the agent the last line sent would start, were it typed at
+	// a shell's prompt (typedAgentOf): its program and words only, as a
+	// restore record keeps them for an agent in front.
+	started typedAgent
+}
+
+// typedAgent is an agent a line sent would start: its program, its words,
+// and when the line was sent.
+type typedAgent struct {
+	prog string
+	args []string
+	at   time.Time
+}
+
+// typedAgentOf is the agent a line typed at a shell's prompt starts, if any:
+// the program of one of its commands ("claude", "cd /w && claude",
+// "FOO=1 claude --model opus") that is a known agent (resumers), with that
+// command's words, the program first by its name. The last such command,
+// when there are several. "", nil when none starts one.
+func typedAgentOf(line string) (string, []string) {
+	var prog string
+	var args []string
+	for _, cmd := range strings.FieldsFunc(strings.NewReplacer("&&", "\n", "||", "\n", ";", "\n").Replace(line), func(r rune) bool { return r == '\n' }) {
+		words := strings.Fields(cmd)
+		for len(words) > 0 && shellAssignment(words[0]) {
+			words = words[1:]
+		}
+		if len(words) == 0 {
+			continue
+		}
+		name := filepath.Base(words[0])
+		if _, ok := resumers[name]; ok {
+			prog, args = name, append([]string{name}, words[1:]...)
+		}
+	}
+	return prog, args
+}
+
+// shellAssignment: a word that sets a variable for the command after it
+// ("FOO=1").
+func shellAssignment(w string) bool {
+	i := strings.IndexByte(w, '=')
+	if i <= 0 {
+		return false
+	}
+	for j, r := range w[:i] {
+		if !(r == '_' || (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (j > 0 && r >= '0' && r <= '9')) {
+			return false
+		}
+	}
+	return true
 }
 
 // typedLine is a line sent on a session's input line: when, the hash of
@@ -87,6 +139,9 @@ var typedClock = time.Now
 // send keeps the line on the input line as sent now, if it holds anything.
 func (l *inputLine) send() {
 	if text := string(l.line); strings.TrimSpace(text) != "" {
+		if prog, args := typedAgentOf(text); prog != "" {
+			l.started = typedAgent{prog: prog, args: args, at: typedClock()}
+		}
 		l.sent = append(l.sent, newTypedLine(typedClock(), text))
 		if len(l.sent) > typedKept {
 			l.sent = slices.Delete(l.sent, 0, len(l.sent)-typedKept)
