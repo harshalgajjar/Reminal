@@ -5,6 +5,7 @@ package client
 import (
 	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -15,6 +16,21 @@ import (
 // (the backlog a hot restart inherits) and must NOT wait on the live PTY shell
 // the restarted agent just took over.
 func TestReapInheritedClearsDeadAndSparesLiving(t *testing.T) {
+	// The sweep waits on ANY child of its process (wait4(-1)): in the
+	// package's test process it would also collect children other tests
+	// started and are about to wait on (their cmd.Wait then fails with "no
+	// child processes"), and count them as its own. So it runs in a process
+	// of its own, whose only children are the ones started here.
+	if os.Getenv("REMINAL_TEST_REAP_ALONE") != "1" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestReapInheritedClearsDeadAndSparesLiving$", "-test.count=1", "-test.v")
+		cmd.Env = append(os.Environ(), "REMINAL_TEST_REAP_ALONE=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "--- PASS: TestReapInheritedClearsDeadAndSparesLiving") {
+			t.Fatalf("the sweep, in a process of its own: %v\n%s", err, out)
+		}
+		return
+	}
+
 	devnull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	if err != nil {
 		t.Fatal(err)

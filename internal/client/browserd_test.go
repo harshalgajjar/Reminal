@@ -431,11 +431,17 @@ func TestARequestWaitsForTheBrowserToComeBack(t *testing.T) {
 	h.mu.Lock()
 	h.noWait = false
 	h.mu.Unlock()
+	back := make(chan struct{})
 	go func() {
+		defer close(back)
 		time.Sleep(500 * time.Millisecond)
 		fakeHost(t, func(BrowserReq) BrowserResp { return BrowserResp{OK: true, Result: json.RawMessage(`"back"`)} })
 	}()
 	resp, err := AskBrowser(BrowserReq{Session: "S1", Tool: "tabs_context"})
+	// The host's own wait for the hub to take it (hostTaken) reads the
+	// package's hooks: it ends before this test does, so no later test's
+	// change of them races it.
+	<-back
 	if err != nil || !resp.OK || string(resp.Result) != `"back"` {
 		t.Fatalf("%+v, %v", resp, err)
 	}
