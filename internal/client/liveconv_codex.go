@@ -14,6 +14,7 @@ import (
 
 func init() {
 	convStores["codex"] = codexStore
+	convSaid["codex"] = codexConvSaid
 	liveConvs["codex"] = func(p liveProc) (string, time.Time) { return convByPrompts(codexStore(p.cwd, p.since()), p.sent) }
 }
 
@@ -59,6 +60,22 @@ func codexStore(cwd string, since time.Time) []storedConv {
 		}
 	}
 	return out
+}
+
+// codexConvSaid is convSaid for Codex: rollout <id> is filed under the day it
+// started, its name ending in its id, so it is found by that alone.
+func codexConvSaid(cwd, conv string) (said, there bool) {
+	home := codexConfigDir()
+	if home == "" || !liveConvRe.MatchString(conv) {
+		return false, false
+	}
+	paths, _ := filepath.Glob(filepath.Join(home, "sessions", "*", "*", "*", "rollout-*-"+conv+".jsonl"))
+	for _, p := range paths {
+		if c, ok := codexRollout(p); ok && c.ID == conv && samePath(c.Cwd, cwd) {
+			return len(c.Said) > 0, true
+		}
+	}
+	return false, false
 }
 
 // codexRollout reads one rollout: its conversation, if it is a person's.

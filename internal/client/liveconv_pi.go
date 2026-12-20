@@ -15,6 +15,7 @@ import (
 
 func init() {
 	convStores["pi"] = piStore
+	convSaid["pi"] = piConvSaid
 	liveConvs["pi"] = func(p liveProc) (string, time.Time) {
 		if len(p.sent) == 0 {
 			return "", time.Time{} // nothing sent: no line to find it by
@@ -69,6 +70,25 @@ func piStore(cwd string, since time.Time) []storedConv {
 		}
 	}
 	return out
+}
+
+// piConvSaid is convSaid for pi: session <id> is <time>_<id>.jsonl in its
+// folder's sessions folder, so it is found by that alone.
+func piConvSaid(cwd, conv string) (said, there bool) {
+	root := piAgentDir()
+	if root == "" || cwd == "" || !liveConvRe.MatchString(conv) {
+		return false, false
+	}
+	forms := folderForms(cwd)
+	for _, form := range forms {
+		paths, _ := filepath.Glob(filepath.Join(root, "sessions", piSessionDirName(form), "*_"+conv+".jsonl"))
+		for _, p := range paths {
+			if id, _, dir, ok := piHead(p); ok && id == conv && slices.Contains(forms, dir) {
+				return jsonlFirstSaid(p, piRecord)
+			}
+		}
+	}
+	return false, false
 }
 
 // piHead reads the header of pi session file path: its id, when it started,
