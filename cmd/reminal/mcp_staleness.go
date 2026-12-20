@@ -28,10 +28,11 @@ import (
 // warning (as its own content block, never inlined into a result an agent may
 // parse), letting the agent refresh instead of trusting a stale list.
 
-// bootVersionEnv carries the version this process FIRST booted at across an
-// in-place re-exec (self-update inherits the environment). A process that
-// re-execs onto a newer binary then sees the ORIGINAL version here and can tell
-// that the schema the client cached at first boot is now out of date.
+// bootVersionEnv carries, across an in-place re-exec (self-update inherits the
+// environment), the version whose tool list the client has: the one this
+// process first booted at, until the client lists again (noteToolsListServed).
+// A process that re-execs onto a newer binary then sees that older version
+// here and can tell the schema the client cached is now out of date.
 const bootVersionEnv = "REMINAL_MCP_BOOT_VERSION"
 
 // rememberBootVersion records the first-boot version in the environment if it
@@ -48,8 +49,14 @@ var (
 )
 
 // noteToolsListServed records that this process answered tools/list, i.e. the
-// client's list is one WE produced.
-func noteToolsListServed() { toolsListServed.Store(true) }
+// client's list is one WE produced. That list is this build's, so it is the
+// one a version skew is measured from from now on: the re-exec warning ends
+// (a client that listed again, as it was told to, is not behind), and a later
+// re-exec compares the build it lands on with this one, not the first.
+func noteToolsListServed() {
+	toolsListServed.Store(true)
+	_ = os.Setenv(bootVersionEnv, version)
+}
 
 // cacheReuseWarning fires when a tool is called by a client that never asked
 // THIS process for its tool list. A conforming client calls tools/list after
