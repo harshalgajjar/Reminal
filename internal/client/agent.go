@@ -1773,6 +1773,7 @@ func (a *Agent) activeRecord(viewers int) session.Active {
 		Title:        title,
 		LastActivity: last,
 		LastInput:    lastIn,
+		Version:      a.version,
 		Attn:         attn,
 		AttnSince:    attnSince,
 		ResetsAt:     resetsAt,

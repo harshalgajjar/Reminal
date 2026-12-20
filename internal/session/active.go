@@ -74,8 +74,9 @@ type Active struct {
 	// the release that added in-place hot-swap onward; its ABSENCE on a port
 	// record therefore means the forward predates hot-swap, so a `restart`
 	// must not signal it (an old forward treats the signal as shutdown) —
-	// the CLI tells the user to stop and re-expose instead. Empty on shell
-	// records, which are restarted over their control socket regardless.
+	// the CLI tells the user to stop and re-expose instead. A shell session
+	// writes it too, so the daemon can move one still on an older binary
+	// after an upgrade (client/daemon_follow.go); empty on one from before.
 	Version string `json:"version,omitempty"`
 	// Headless is true when the agent was spawned with --headless (no
 	// host terminal attached). Surfaced by `reminal list` so the user

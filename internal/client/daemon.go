@@ -93,6 +93,9 @@ func RunDaemon(version string) error {
 	// And one that stops unexpectedly while the daemon runs comes back by
 	// itself: each live session's process is waited on (autorestore.go).
 	go startAutoRestore()
+	// Sessions still on the binary this daemon replaced follow it, each once
+	// nobody types in it (daemon_follow.go).
+	go followUpgrade(stop, version)
 	// A session serving the machine's directory while no daemon answered
 	// (its service down, or not yet started) hands it over now, not at its
 	// next recheck: told once this daemon answers on its notes socket.
