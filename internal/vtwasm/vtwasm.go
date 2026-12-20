@@ -158,6 +158,9 @@ type Terminal struct {
 	// (and SetMaxLines): what Renew makes the new instance with.
 	maxLines int
 	maxBytes uint64
+	// changes counts what changed it (changed, Mark): a copy of it made
+	// while it is let go (Renew) is taken only if none did meanwhile.
+	changes uint64
 }
 
 // scratch's layout: the value an option or a read is passed in, the pointer
@@ -191,15 +194,9 @@ func New(cols, rows, maxLines int) (*Terminal, error) {
 
 // newTerminal is New, its scrollback bounded to maxBytes.
 func newTerminal(cols, rows, maxLines int, maxBytes uint64) (*Terminal, error) {
-	rt, cm, err := compile()
+	ctx, mod, err := instantiate()
 	if err != nil {
-		return nil, fmt.Errorf("vtwasm: compiling: %w", err)
-	}
-	// Its memory is reserved whole and committed as it grows (mem.go).
-	ctx := experimental.WithMemoryAllocator(context.Background(), experimental.MemoryAllocatorFunc(allocate))
-	mod, err := rt.InstantiateModule(ctx, cm, wazero.NewModuleConfig().WithName(""))
-	if err != nil {
-		return nil, fmt.Errorf("vtwasm: instantiating: %w", err)
+		return nil, err
 	}
 	v := &Terminal{ctx: ctx, mod: mod, fns: map[string]api.Function{}, fmts: map[fmtKind]uint64{}, maxLines: maxLines, maxBytes: maxBytes}
 	if v.scratch, err = v.alloc(scratchSize); err != nil {
@@ -231,6 +228,21 @@ func newTerminal(cols, rows, maxLines int, maxBytes uint64) (*Terminal, error) {
 		return nil, fmt.Errorf("vtwasm: setting up: %w", err)
 	}
 	return v, nil
+}
+
+// instantiate is a new instance of the module, nothing made in it yet.
+func instantiate() (context.Context, api.Module, error) {
+	rt, cm, err := compile()
+	if err != nil {
+		return nil, nil, fmt.Errorf("vtwasm: compiling: %w", err)
+	}
+	// Its memory is reserved whole and committed as it grows (mem.go).
+	ctx := experimental.WithMemoryAllocator(context.Background(), experimental.MemoryAllocatorFunc(allocate))
+	mod, err := rt.InstantiateModule(ctx, cm, wazero.NewModuleConfig().WithName(""))
+	if err != nil {
+		return nil, nil, fmt.Errorf("vtwasm: instantiating: %w", err)
+	}
+	return ctx, mod, nil
 }
 
 // Close frees the terminal and its instance.
@@ -302,7 +314,8 @@ func (v *Terminal) inBuf(n int) (uint32, error) {
 }
 
 // changed forgets the data read (data): the terminal is about to change.
-func (v *Terminal) changed() { v.have = 0 }
+// And counts the change (changes).
+func (v *Terminal) changed() { v.have, v.changes = 0, v.changes+1 }
 
 // Resize makes it cols by rows, re-wrapping its scrollback to the width.
 func (v *Terminal) Resize(cols, rows int) error {
@@ -400,9 +413,61 @@ func (v *Terminal) Rows(y0, y1 int) (string, error) {
 }
 
 // rows formats rows y0 to y1 of tag's rows, of which there are data's count.
+// More than a part of them are read from a copy of the terminal (rowsCopied),
+// the terminal let go meanwhile.
 func (v *Terminal) rows(tag uint32, data, y0, y1 int) (string, error) {
+	if s, ok, err := v.rowsCopied(tag, data, y0, y1); ok {
+		return s, err
+	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	return v.rowsHeld(tag, data, y0, y1)
+}
+
+// rowsCopied is rows read from a copy of the terminal (snapshot), made
+// while it is held, a few milliseconds, then read with it let go: a full
+// scrollback is seconds of formatting (indented output most, every row of
+// it asked of for where a part may start), its output and every other call
+// waiting all along. The copy is the terminal as it was, read the same, and
+// what reading it grows is freed with it. ok is false when the rows are a
+// part at most, or no copy could be made: then they are read held.
+func (v *Terminal) rowsCopied(tag uint32, data, y0, y1 int) (s string, ok bool, err error) {
+	v.mu.Lock()
+	big := false
+	var size uint32
+	if v.err == nil {
+		n := int(v.get32(data))
+		big = min(y1, n-1)-max(y0, 0)+1 > rowsAtOnce
+		size = v.mod.Memory().Size()
+	}
+	v.mu.Unlock()
+	if !big {
+		return "", false, nil
+	}
+	ctx, mod, err := instantiate()
+	if err != nil {
+		return "", false, nil
+	}
+	ready(mod.Memory(), size)
+	v.mu.Lock()
+	var c *Terminal
+	if err = v.err; err == nil {
+		c, err = v.snapshot(ctx, mod)
+	}
+	v.mu.Unlock()
+	if err != nil {
+		mod.Close(ctx)
+		return "", false, nil
+	}
+	defer c.Close()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s, err = c.rowsHeld(tag, data, y0, y1)
+	return s, true, err
+}
+
+// rowsHeld is rows, read as they are. Caller holds mu.
+func (v *Terminal) rowsHeld(tag uint32, data, y0, y1 int) (string, error) {
 	if v.err != nil {
 		return "", v.err
 	}
@@ -542,6 +607,7 @@ func (v *Terminal) Mark() error {
 	if err != nil {
 		return err
 	}
+	v.changes++ // a copy made before has the mark elsewhere, or none
 	if v.mark == 0 {
 		out := v.scratch + scratchOut
 		if rc := v.call("ghostty_terminal_grid_ref_track", v.t, uint64(pt), uint64(out)); rc != 0 || v.err != nil {

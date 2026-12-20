@@ -5,6 +5,7 @@ package client
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"regexp"
@@ -159,13 +160,25 @@ const renewSlack = 8 << 20
 // saved the cursor (savedCursor), which the terminal made again would not
 // carry. Nothing it shows changes, so nothing kept of it (gen) does. It
 // says whether it was made again.
+//
+// The screen is not held while its terminal is made again (seconds, for a
+// full scrollback), and the terminal only to copy it and to take the new
+// one, which it takes only if nothing changed it meanwhile
+// (vtwasm.ErrChanged): a write meanwhile, a program saving the cursor among
+// them, keeps the terminal as it is.
 func (s *sessionScreen) Renew() bool {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.savedCursor || s.t.MemorySize() < s.renewAt {
+		s.mu.Unlock()
 		return false
 	}
+	s.mu.Unlock()
 	err := s.t.Renew()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if errors.Is(err, vtwasm.ErrChanged) {
+		return false // tried again at a quiet save
+	}
 	// Renewed or not, not tried again until it grows by as much again:
 	// one that could not be (its state, or one not made the same) is
 	// formatted whole for nothing each time.
