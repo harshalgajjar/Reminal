@@ -38,13 +38,32 @@ async function otherViewer(w, h) {
 const PROBE = (ms) => {
   window.__fr = [];
   const t0 = performance.now();
+  // Every write, reset and resize of the terminal from now, for TRACE: what
+  // a screen seen came from.
+  window.__w = [];
+  window.__t0 = t0;
+  if (typeof term !== 'undefined' && !window.__hooked) {
+    window.__hooked = true;
+    const show = (d) => {
+      const s = typeof d === 'string' ? d : String.fromCharCode(...(d || []).slice(0, 4096));
+      const e = (x) => x.replace(/\x1b/g, '\\e').replace(/\r/g, '\\r').replace(/\n/g, '\\n').replace(/[\x00-\x1f]/g, (c) => '^' + c.charCodeAt(0));
+      return s.length > 140 ? e(s.slice(0, 90)) + ' ... ' + e(s.slice(-50)) : e(s);
+    };
+    for (const k of ['write', 'reset', 'resize']) {
+      const f = term[k].bind(term);
+      term[k] = (...a) => {
+        window.__w.push({ t: Math.round(performance.now() - window.__t0), k, n: a[0] && a[0].length, s: k === 'write' ? show(a[0]) : JSON.stringify(a) });
+        return f(...a);
+      };
+    }
+  }
   const tick = () => {
     const el = document.querySelector('.xterm-rows');
     // The fake's status line (its redraw count) is not part of what is compared.
     const text = el ? el.innerText.split('\n').filter(l => !l.includes('pi-status')).join('\n') : '';
     const b = typeof term !== 'undefined' ? term.buffer.active : null;
     const m = text.match(/pi (\d{4}) /);
-    window.__fr.push({ t: Math.round(performance.now() - t0), text, top: m ? +m[1] : 0, vy: b ? b.viewportY : -1, by: b ? b.baseY : -1, stale: !!document.getElementById('terminal')?.classList.contains('stale') });
+    window.__fr.push({ t: Math.round(performance.now() - t0), text, top: m ? +m[1] : 0, vy: b ? b.viewportY : -1, by: b ? b.baseY : -1, bt: b ? b.type[0] : '', stale: !!document.getElementById('terminal')?.classList.contains('stale') });
     if (performance.now() - t0 < ms) requestAnimationFrame(tick);
   };
   requestAnimationFrame(tick);
@@ -66,7 +85,7 @@ async function collect(p, label) {
     for (let i = 0; i < buf.length; i++) { const m = (buf.getLine(i)?.translateToString(true) || '').match(/pi-status redraws=(\d+)/); if (m) redraws = +m[1]; }
     const vis = [];
     for (let i = buf.viewportY; i < buf.viewportY + term.rows; i++) vis.push(buf.getLine(i)?.translateToString(true) || '');
-    return { fr: fr.map(f => ({ t: f.t, top: f.top, vy: f.vy, by: f.by, stale: f.stale, h: f.text })), first: nums[0], last: nums[nums.length - 1], held: nums.length, ordered, atBottom: buf.viewportY === buf.baseY, scrollable: buf.baseY > 0, lastShown: vis.some(l => l.includes('pi ' + String(LAST).padStart(4, '0') + ' ')), redraws };
+    return { fr: fr.map(f => ({ t: f.t, top: f.top, vy: f.vy, by: f.by, bt: f.bt, stale: f.stale, h: f.text })), writes: window.__w || [], first: nums[0], last: nums[nums.length - 1], held: nums.length, ordered, atBottom: buf.viewportY === buf.baseY, scrollable: buf.baseY > 0, lastShown: vis.some(l => l.includes('pi ' + String(LAST).padStart(4, '0') + ' ')), redraws };
   }, LAST);
   // Frames from the first that shows this session's program.
   const from = r.fr.findIndex(f => f.top > 0);
@@ -78,7 +97,8 @@ async function collect(p, label) {
   for (let i = 1; i < fr.length; i++) if (fr[i].h !== fr[i - 1].h) lastChange = fr[i].t;
   const res = { label, frames: r.fr.length, redraws: r.redraws, changes, tops: tops.length, topsSeen: tops.slice(0, 12), firstShownMs: fr.length ? fr[0].t : null, lastChangeMs: lastChange, held: r.held, first: r.first, last: r.last, ordered: r.ordered, scrollable: r.scrollable, lastShown: r.lastShown };
   // What each screen shown was: when, its first pi line, dimmed (remembered), how many rows had text.
-  res.screens = fr.filter((f, i) => i === 0 || f.h !== fr[i - 1].h).map(f => [f.t, f.top, f.stale ? 1 : 0, f.h.split("\n").filter(l => l.trim()).length, f.vy, f.by]);
+  res.screens = fr.filter((f, i) => i === 0 || f.h !== fr[i - 1].h).map(f => [f.t, f.top, f.stale ? 1 : 0, f.h.split("\n").filter(l => l.trim()).length, f.vy, f.by, f.bt]);
+  if (process.env.TRACE && res.changes > 1) res.writes = r.writes.filter(w => w.t <= (res.lastChangeMs || 0) + 50);
   // On the alternate screen the history is the program's, not the terminal's.
   const history = STYLE === 'alt' || STYLE === 'pifull' || (r.ordered && r.first === 1 && r.last === LAST && r.scrollable);
   res.ok = changes + 1 <= max && tops.length <= max && history && r.lastShown;

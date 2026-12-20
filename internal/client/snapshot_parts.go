@@ -61,6 +61,17 @@ func (a *Agent) noteSnapshotJoiner(viewer, snap string, paced bool, cursor uint6
 	a.snapPlain = true
 }
 
+// snapshotJoinerIDs is who is owed a snapshot in parts, without taking them.
+func (a *Agent) snapshotJoinerIDs() []string {
+	a.snapMu.Lock()
+	defer a.snapMu.Unlock()
+	ids := make([]string, 0, len(a.snapJoiners))
+	for v := range a.snapJoiners {
+		ids = append(ids, v)
+	}
+	return ids
+}
+
 // takeSnapshotJoiners is who to send parts to for the snapshot now owed (all
 // at once, and paced), and clears the record. None when anyone owed it cannot
 // take parts: the plain frame, broadcast, serves every joiner, those that

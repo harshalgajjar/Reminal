@@ -29,7 +29,8 @@ ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/;s/arm64/arm64/')
 build() { GOOS=linux GOARCH=$ARCH go build -C "$ROOT" -o "$1" ./cmd/reminal; }
 if [ -n "${RELAY_BIN:-}" ]; then cp "$RELAY_BIN" relay; else build "$PWD/relay"; fi
 cp relay agent; cp ../pi-test/fake-provider.ts .
-trap 'docker rm -f "$NAME" >/dev/null 2>&1 || true; docker image rm "$NAME" >/dev/null 2>&1 || true; rm -f "$PWD/relay" "$PWD/agent" "$PWD/fake-provider.ts"' EXIT
+trap 'docker rm -f "$NAME-pw" "$NAME" >/dev/null 2>&1 || true; docker image rm "$NAME" >/dev/null 2>&1 || true; rm -f "$PWD/relay" "$PWD/agent" "$PWD/fake-provider.ts"' EXIT
+trap 'exit 143' INT TERM # a stopped run clears its boxes too (the EXIT trap)
 docker build -q --build-arg REAL_PI="${REAL_PI:-}" -t "$NAME" . >/dev/null
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 docker run -d $LIM --name "$NAME" "$NAME" >/dev/null
@@ -58,7 +59,7 @@ for s in $STYLES; do
   for w in ${*:-1440 412}; do RUNS+=("$s" "$BID" "$BPIN" "$w" "$(lines "$s")"); done
 done
 rc=0
-docker run --rm $LIM --network "container:$NAME" -v "$PWD:/t:ro" -w /tmp "$PW" sh -c '
+docker run --rm --name "$NAME-pw" $LIM --network "container:$NAME" -e TRACE -v "$PWD:/t:ro" -w /tmp "$PW" sh -c '
   npm i -s playwright@1.56.0 >/dev/null 2>&1 && cp /t/check.mjs . || exit 2
   A=$1; P=$2; M=$3; shift 3; rc=0
   while [ $# -ge 5 ]; do

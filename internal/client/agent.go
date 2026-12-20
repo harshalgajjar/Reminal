@@ -205,8 +205,13 @@ type Agent struct {
 	// by screenMu (composite reads during snapshot must not race Write/Resize).
 	// nil when snapshots are disabled (REMINAL_SNAPSHOT=0) — then we fall back
 	// to raw replay.
-	screen          *sessionScreen
-	screenMu        sync.Mutex
+	screen   *sessionScreen
+	screenMu sync.Mutex
+	// The PTY's last resize, the program's last output and its last end of
+	// a synchronized update (ESC[?2026l), as UnixNano: a joiner's snapshot
+	// waits for the redraw a resize asks for (settleAfterResize).
+	ptyResizedAt, outputAt, syncEndAt atomic.Int64
+
 	scrollbackLines int // history lines included in a snapshot (0 = screen only)
 	// Captured-frame resize segments (see dropResizeRepaints): an inline TUI repaints
 	// its bounded frame on every resize; when that frame is taller than the viewer the
@@ -486,6 +491,9 @@ type Agent struct {
 	// See viewersize.go. viewerCount (how many sockets are attached) is
 	// separate — the relay only gives us a count, not which id left.
 	sizeBook viewerSizeBook
+	// joinSizeMu holds a viewer's size report and its resize of the PTY
+	// together, for a snapshot waiting on that size (awaitJoinerSizes).
+	joinSizeMu sync.Mutex
 	// sight is which viewers have their terminal out of sight (viewersight.go).
 	sight viewerSight
 
@@ -1497,6 +1505,11 @@ func (a *Agent) coalesceViewerResize(id string, cols, rows uint16) {
 		sizeLog("drop %s %dx%d (min is %dx%d)", id, cols, rows, minTermCols, minTermRows)
 		return
 	}
+	// A snapshot waiting on this viewer's size (awaitJoinerSizes) sees it
+	// reported only once the PTY has its size: then the resize it may wait
+	// on is already the one this report makes.
+	a.joinSizeMu.Lock()
+	defer a.joinSizeMu.Unlock()
 	first := a.sizeBook.report(id, cols, rows)
 	sizeLog("recv %s %dx%d  %s first=%v", id, cols, rows, a.sizeBook.dump(), first)
 	if first {
@@ -1504,6 +1517,14 @@ func (a *Agent) coalesceViewerResize(id string, cols, rows uint16) {
 		return
 	}
 	a.sizeBook.schedule(func() { a.applyEffectiveSize() })
+}
+
+// joinerSizesIn says whether every one of ids has reported its size, as of
+// a report that is through (coalesceViewerResize).
+func (a *Agent) joinerSizesIn(ids []string) bool {
+	a.joinSizeMu.Lock()
+	defer a.joinSizeMu.Unlock()
+	return a.sizeBook.hasAll(ids)
 }
 
 // resetViewerSize forgets every wrap so a later viewer sizes the PTY to
@@ -1552,6 +1573,7 @@ func (a *Agent) applyEffectiveSize() {
 	// ConPTY echoing this Resize — BEFORE the PTY hears the new size. If
 	// that opcode lands first, ED2 undoes the screen we just re-anchored.
 	a.resizeScreen(cols, rows)
+	a.ptyResizedAt.Store(time.Now().UnixNano())
 	_ = a.term.Resize(cols, rows)
 	// Tell every viewer the new PTY size so their xterm.js matches.
 	// Without this, the agent shrinks the PTY for a small viewer (e.g.,
@@ -2761,6 +2783,13 @@ func (a *Agent) record(p []byte) {
 	if a.screen != nil {
 		a.noteScrollbackLen()
 	}
+	// Before the append that wakes the sender: a joiner's snapshot waiting
+	// on a resize's redraw reads these when it is woken (settleAfterResize).
+	now := time.Now().UnixNano()
+	a.outputAt.Store(now)
+	if bytes.Contains(p, syncEnd) {
+		a.syncEndAt.Store(now)
+	}
 	if enc, err := a.box.Encrypt(p); err == nil {
 		a.buf.Append(enc)
 	}
@@ -3934,6 +3963,100 @@ func relayError(text string) error {
 // from that point. It keeps streaming new chunks as they're appended — but only
 // while at least one viewer is attached; with none it parks until the next
 // resume rather than pushing chunks the relay would forward to nobody.
+// syncEnd ends a synchronized update (DEC mode 2026): a program's whole
+// redraw, when it draws one as such (pi, Claude Code, codex).
+var syncEnd = []byte("\x1b[?2026l")
+
+// How long a joiner's snapshot waits for the redraw a resize of the PTY asks
+// for: until the program has been quiet for resizeSettleQuiet since its
+// output began (resizeSettleReact for it to begin), or has ended a
+// synchronized update, and never past resizeSettleCap from the resize.
+const (
+	resizeSettleReact = 200 * time.Millisecond
+	resizeSettleQuiet = 80 * time.Millisecond
+	resizeSettleCap   = 300 * time.Millisecond
+)
+
+// joinSizeWait is how long a joiner's snapshot waits for that joiner's size.
+const joinSizeWait = 300 * time.Millisecond
+
+// awaitJoinerSizes waits, up to joinSizeWait, until every viewer owed a
+// snapshot in parts has said its size. A page opening a session asks for its
+// screen with the handshake and can say its size only once it has the key:
+// the snapshot taken at once was at the size the PTY had (another viewer's,
+// the host terminal's), then resized, then redrawn: two screens. A size that
+// is never said (a view-only tab, one under the minimums) costs the wait once.
+func (a *Agent) awaitJoinerSizes(stop <-chan struct{}) {
+	ids := a.snapshotJoinerIDs()
+	if len(ids) == 0 || a.joinerSizesIn(ids) {
+		return
+	}
+	deadline := time.NewTimer(joinSizeWait)
+	defer deadline.Stop()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for !a.joinerSizesIn(ids) {
+		select {
+		case <-stop:
+			return
+		case <-deadline.C:
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// settleAfterResize waits, before a joiner's snapshot is taken, for the
+// program to redraw after a resize of the PTY under resizeSettleCap. A switch
+// or an attach resizes the PTY to the viewer (its size comes before its
+// resume), and the snapshot taken at once was the screen as it was at the
+// old size: the viewer drew that, then the program's redraw on top of it,
+// two screens for one switch. Taken once the redraw is in, the snapshot is
+// the final screen. A program that does not redraw is waited for
+// resizeSettleReact only. Only the sender waits (live output to other
+// viewers, at most the cap): what is typed goes to the PTY from the reader,
+// as ever.
+func (a *Agent) settleAfterResize(stop <-chan struct{}, notify <-chan struct{}) {
+	a.awaitJoinerSizes(stop)
+	resized := a.ptyResizedAt.Load()
+	if resized == 0 {
+		return
+	}
+	left := time.Until(time.Unix(0, resized).Add(resizeSettleCap))
+	if left <= 0 {
+		return
+	}
+	capT := time.NewTimer(left)
+	defer capT.Stop()
+	for {
+		if a.syncEndAt.Load() > resized {
+			return
+		}
+		// Until its first output, the program is given resizeSettleReact to
+		// start its redraw (one that renders a long history first says nothing
+		// for a while); from then, resizeSettleQuiet of quiet ends it.
+		quiet := time.Until(time.Unix(0, resized).Add(resizeSettleReact))
+		if out := a.outputAt.Load(); out > resized {
+			quiet = time.Until(time.Unix(0, out).Add(resizeSettleQuiet))
+		}
+		if quiet <= 0 {
+			return
+		}
+		quietT := time.NewTimer(quiet)
+		select {
+		case <-stop:
+			quietT.Stop()
+			return
+		case <-capT.C:
+			quietT.Stop()
+			return
+		case <-quietT.C:
+		case <-notify:
+			quietT.Stop()
+		}
+	}
+}
+
 func (a *Agent) runSender(conn *websocket.Conn, cursorCh <-chan uint64, stop <-chan struct{}, local bool) error {
 	notify := a.buf.Notify()
 	acked := a.snapAcks()
@@ -4011,6 +4134,8 @@ func (a *Agent) runSender(conn *websocket.Conn, cursorCh <-chan uint64, stop <-c
 		// screen + scrollback directly. Tagged with the latest seq so
 		// up-to-date viewers drop it and only the new joiner applies it.
 		if a.haveScreen() && cursor <= a.buf.OldestSeq() {
+			// Taken once the redraw the joiner's own resize asked for is in.
+			a.settleAfterResize(stop, notify)
 			// Joiners that asked for it get the whole history, compressed and
 			// in parts addressed to them; anyone else owed a snapshot gets the
 			// one plain frame as always (snapshot_parts.go).

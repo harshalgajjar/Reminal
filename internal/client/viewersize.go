@@ -114,6 +114,18 @@ func (b *viewerSizeBook) report(id string, cols, rows uint16) (first bool) {
 	return false
 }
 
+// hasAll says whether every one of ids has reported its wrap.
+func (b *viewerSizeBook) hasAll(ids []string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, id := range ids {
+		if _, ok := b.wraps[id]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
 // schedule applies the current min once reports stop arriving.
 func (b *viewerSizeBook) schedule(apply func()) {
 	b.mu.Lock()

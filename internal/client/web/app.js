@@ -8244,18 +8244,33 @@
       const bufA = term.buffer.active;
       const distUp = bufA.baseY - bufA.viewportY;
       const baseBefore = bufA.baseY;
-      if (hasWipeSignature(merged)) {
-        term.write(merged, () => {
+      const wipe = hasWipeSignature(merged);
+      term.write(merged, () => {
+        if (wipe) {
           const b2 = term.buffer.active;
           cleanBaseY = b2.baseY;                     // buffer just laundered
           if (distUp > 0) term.scrollLines((b2.baseY - distUp) - b2.viewportY); // clamps at top
           else keepAtBottom(baseBefore);
-        });
-      } else if (distUp === 0) {
-        term.write(merged, () => keepAtBottom(baseBefore));
-      } else {
-        term.write(merged);
-      }
+        } else if (distUp === 0) {
+          keepAtBottom(baseBefore);
+        }
+        drawSwitchedScreen();
+      });
+    }
+    // drawSwitchedScreen: a write that switched screens (a full-screen
+    // program's alternate screen, ?1049h, or back) is drawn in the write's
+    // own turn. xterm empties its rows the moment the screen switches, in the
+    // middle of the write, and draws them again only at its next frame; the
+    // write is parsed outside a frame, so the browser painted the empty rows
+    // between: one blank frame on a switch to a full-screen program (pi in
+    // tuiMode "fullscreen", opencode), between its remembered screen and its
+    // snapshot.
+    let screenSwitched = false;
+    term.buffer.onBufferChange(() => { screenSwitched = true; });
+    function drawSwitchedScreen() {
+      if (!screenSwitched) return;
+      screenSwitched = false;
+      try { term._core._renderService._renderRows(0, term.rows - 1); } catch (_) {}
     }
     // keepAtBottom: a write that moved the history by more than a screen (a
     // snapshot, a program's whole redraw drawn in one write) to a view that
