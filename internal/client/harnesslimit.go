@@ -65,6 +65,38 @@ type limitNotice struct {
 	// rows it wraps onto, not as a whole row. Only on a row its glyph alone
 	// leads: an answer that quotes it (● before it) is not it.
 	spans bool
+	// retrying: the notice says the CLI is trying its turn again until the
+	// limit lets it through, its spinner turning beside the words: the turn
+	// it is drawn in waits for the limit, though it looks at work.
+	retrying bool
+	// rate, if set, says the notice is a rate limit's, and which
+	// (limitRateMinute, limitRateAccount): its turn turned away and over,
+	// with no reset to wait for — the work it was sent is not done until it
+	// is sent again.
+	rate string
+}
+
+// The rate limits a notice may say (limitNotice.rate): a per-minute one,
+// gone in a moment, and the account's, which may hold longer.
+const (
+	limitRateMinute  = "minute"
+	limitRateAccount = "account"
+)
+
+// retryingAt is ns, each a notice drawn while its turn retries (retrying).
+func retryingAt(ns []limitNotice) []limitNotice {
+	for i := range ns {
+		ns[i].retrying = true
+	}
+	return ns
+}
+
+// asRate is ns, each the notice of a rate limit of kind (rate).
+func asRate(kind string, ns []limitNotice) []limitNotice {
+	for i := range ns {
+		ns[i].rate = kind
+	}
+	return ns
 }
 
 // modelLed is ns, each allowed to start with a model's id in lower case.
@@ -233,6 +265,22 @@ var claudeHitLimit = []string{
 	`yourorgisoutofusage(?:credits)?(?:·(?:addfundstocontinue|contactyouradmin))?`,
 }
 
+// claudeRateLimit is Claude Code 2.1.341's turn ended on a 429, its retries
+// spent: "∷ API Error: Request rejected (429) · Number of request tokens has
+// exceeded your per-minute rate limit", or "· This request would exceed your
+// account's rate limit. Please try again later." — the service's words after
+// it, each only as far as its own; on the row its system glyph leads, and
+// the last of its answer. A rate limit (asRate): nothing says when to go on.
+// Which, as the service's words say: a per-minute one, or the account's —
+// and the account's too for any other it names (per-day, daily) or none:
+// one that may hold a while.
+var claudeRateLimit = append(asRate(limitRateMinute, onGlyph("∷", asLast(wholeRows(`\.?`,
+	`apierror:requestrejected\(429\)·numberof[a-z]{1,40}hasexceededyourper-minuteratelimit(?:\.pleasetryagainlater)?`,
+)))), asRate(limitRateAccount, onGlyph("∷", asLast(wholeRows(`\.?`,
+	`apierror:requestrejected\(429\)(?:·(?:numberof[a-z]{1,40}hasexceededyour(?:per-day|daily)?ratelimit`+
+		`|thisrequestwouldexceedyouraccount.?sratelimit)(?:\.pleasetryagainlater)?)?`,
+))))...)
+
 // claudeNoticeGlyphs lead the rows Claude Code draws a notice on: "⎿", and
 // "∷", with which 2.1.341 draws its system rows ("∷ Usage limit reached ·
 // set to continue automatically at 7:43pm").
@@ -269,6 +317,30 @@ const kiroRequestEnd = `(?:\(requestid:[a-z0-9-]{1,64}\))?`
 // codexEnd is what may follow a Codex notice: when to try again.
 const codexEnd = `(?:,?ortryagain(?:later|at` + limitWhen + `))?\.?`
 
+// openAIQuota is an OpenAI-compatible service's words for a used-up quota
+// (its 429 "insufficient_quota"), as far as its link to its docs.
+const openAIQuota = `you[■⬝]?exceededyourcurrentquota,pleasecheckyourplanandbillingdetails` +
+	`(?:\.formoreinformationonthiserror,readthedocs:https://platform\.openai\.com/docs/guides/error-codes/api-errors)?`
+
+// limitBars are the bars a CLI draws a notice's rows inside, on their left.
+const limitBars = "┃│"
+
+// opencodeQuotaRetrying is OpenCode 1.19.6 (and Kilo 7.10, which draws its
+// screens) retrying a turn the service turned away for its used-up quota,
+// said on its status row led by its spinner ("⬝⬝You⬝exceeded your current
+// quota, please check your plan and billing details", then "… click to
+// expand) [retrying in 28s attempt #5]"), a cell of the spinner perhaps
+// left between its first two words, what comes before the retry cut to the
+// row's width. It retries until the quota is raised.
+var opencodeQuotaRetrying = retryingAt(onGlyph("■⬝", wholeRows(``,
+	openAIQuota+`.{0,200}?\[retrying(?:in`+limitWait+`)?attempt#\d+\]`,
+)))
+
+// opencodeQuota is the same CLIs with their retries spent: the service's
+// words in the conversation, inside its bar ("┃  You exceeded your current
+// quota, …"), wrapped there; the turn over.
+var opencodeQuota = onGlyph("┃", wholeRows(`\.?`, openAIQuota))
+
 // harnessLimitNotices are, by CLI, the rows that say it is at its limit —
 // its own words, matched from the row's start (after the glyphs it draws
 // before them: "⎿", "●", "■", "✕") to the row's end. A sentence that quotes
@@ -287,7 +359,7 @@ var harnessLimitNotices = map[string][]limitNotice{
 	// budget, credits run out, and the plain headings. Whole rows: what is
 	// read here may be acted on, so a sentence that only starts with them is
 	// never one.
-	"claude": append(append(append(onGlyph(claudeNoticeGlyphs, asLast(wholeNotices(claudeHitLimit...))), onGlyph("●", asLast(wholeRows(claudeEndTold, claudeHitLimit...)))...), wholeNotices(
+	"claude": append(append(append(append(onGlyph(claudeNoticeGlyphs, asLast(wholeNotices(claudeHitLimit...))), onGlyph("●", asLast(wholeRows(claudeEndTold, claudeHitLimit...)))...), wholeNotices(
 		// Claude Code 2.1.312: what to do next after it ("You're out of
 		// usage credits. /model to switch models."). 2.1.326 joins the model
 		// switch on with a "/" ("Switch to another model/"), and its action
@@ -385,7 +457,7 @@ var harnessLimitNotices = map[string][]limitNotice{
 			// why more is not used (claudeLimitWhy).
 			`yourgroup.?susagelimitissetto\$[0-9.,]{1,12}`,
 			`thisserviceisdisabledforyourorg(?:anization)?`,
-		)))...),
+		)))...), claudeRateLimit...),
 	// Codex 0.163–0.165: "You’ve hit your usage limit. … try again at 3:05
 	// PM." (the time on the next row when it wraps), its workspace's limit
 	// and credits, its included usage, and the service's quota. Each with
@@ -449,10 +521,10 @@ var harnessLimitNotices = map[string][]limitNotice{
 	// OpenCode 1.19: "Usage limit reached. It will reset in 3 hours 20
 	// minutes." (a model's name may lead it), what to do now, its Go and
 	// free plans', a rate limit.
-	"opencode": append(append(modelLed(wholeRows(`\.?`,
+	"opencode": append(append(append(modelLed(wholeRows(`\.?`,
 		`(?:`+limitModel+`)?usagelimitreached\.(?:itwillresetin`+limitWait+`\.)?tocontinueusingthismodelnow,enableusagefromyouravailablebalance`,
 		`(?:`+limitModel+`)?usagelimitreached\.itwillresetin`+limitWait,
-	)), onGlyph("■⬝", wholeRows(``,
+	)), retryingAt(onGlyph("■⬝", wholeRows(``,
 		// 1.19.6 retries a turn at its limit until the limit resets, and says
 		// so on its status row, led by its spinner ("■■Usage limit reached. It
 		// will reset in 3 hours 20 minutes. To continue using … [retrying in
@@ -460,13 +532,16 @@ var harnessLimitNotices = map[string][]limitNotice{
 		// first two words. What comes between the reset and the retry is
 		// cut to the row's width.
 		`(?:`+limitModel+`)?usage[■⬝]?limitreached\.itwillresetin`+limitWait+`\..{0,200}?\[retrying(?:in`+limitWait+`)?attempt#\d+\]`,
-	))...), wholeRows(`\.?`,
+	)))...), append(opencodeQuotaRetrying, opencodeQuota...)...), wholeRows(`\.?`,
 		`golimitreached`,
 		`freelimitreached`,
 		`freeusageexceeded(?:,subscribetogo)?`,
 		`ratelimitexceeded,retryin`+limitWait,
 		`quotaexceeded\.checkyourplanandbillingdetails`,
 	)...),
+	// Kilo 7.10 draws OpenCode's screens: its used-up quota, retried and
+	// given up on.
+	"kilo": append(opencodeQuotaRetrying, opencodeQuota...),
 	// goose 1.55–1.56: its own words, inside "Ran into this error: …" (the
 	// service's 429 after it) or bare where they are its own.
 	"goose": wholeRows(`\.?`,
@@ -538,16 +613,26 @@ var harnessLimitNotices = map[string][]limitNotice{
 		`you.?vereachedyourchatgptworkspace.?susagelimit\.askyourworkspaceadmintoincreaseitatadmin\.openai\.com→workspace→usagelimits`,
 		`huggingfaceratelimitreached(?:;retryin`+limitWait+`)?`,
 		`429.{0,160}?(?:monthlygoogleaiultraallowancereached\(resetsin`+limitWait+`\)\.useageminiapikeyuntilthen|resetsin`+limitWait+`)\.learnmore:https://ai\.dev/connect`,
+		// pi 1.10: an OpenAI-compatible service's used-up quota, its answer
+		// shown as it came ("Error: 429: {"message":"You exceeded your current
+		// quota, …","type":"insufficient_quota",…}"), wrapped over the rows
+		// below.
+		`error:429:\{"message":"`+openAIQuota+`\.","type":"insufficient_quota","param":null,"code":"insufficient_quota"\}`,
 	),
 	// Copilot CLI 1.0.106: its own rate limits, a session's, a week's or a
 	// model's, then what to do about one, and where to read more. And Copilot
 	// Free's month of chat requests used up.
+	// 1.0.129 on a provider of its own (COPILOT_PROVIDER_BASE_URL) gives up
+	// on a used-up quota after its retries: "✗ Failed to get response from
+	// the AI model; retried 5 times (total retry wait time: 55.23 seconds)
+	// Last error: 429 You exceeded your current quota, …".
 	"copilot": wholeRows(`\.?`,
 		`you.?ve(?:hityour(?:session)?ratelimit|hittheratelimitforthismodel|reachedyourweeklyratelimit)`+
 			`(?:\.(?:please(?:switchmodelsor)?waitforyourlimittoreset)(?:orswitchtoautomodeltocontinue)?)?`+
 			`(?:\.?learnmore\(https://docs\.github\.com/copilot/concepts/rate-limits\))?`,
 		`you.?vebeenratelimitedonthecurrentmodel\.wouldyouliketoswitchto[a-z0-9.\-]{1,40}tocontinue\?`,
 		`you.?veusedallyourcopilotfreechatrequestsforthemonth`,
+		`failedtogetresponsefromtheaimodel;retried\d{1,3}times\(totalretrywaittime:[0-9.]{1,12}seconds\)lasterror:429`+openAIQuota,
 	),
 	// Antigravity 1.4: out of credits, as its status row says it. 1.5.11
 	// stops the turn at once on a used-up daily quota, a spend cap or
@@ -645,12 +730,37 @@ func harnessLimitIn(tail, prog string, now time.Time) (bool, time.Time) {
 // no echo on the screen: a harness that echoes
 // none, or one scrolled away.
 func harnessLimitNoticesIn(tail, prog string, now time.Time) (int, time.Time, bool) {
+	s := harnessLimitScan(tail, prog, now)
+	return s.n, s.at, s.answered
+}
+
+// limitScan is what harnessLimitScan reads off a screen: how many notices
+// (n), when the limit resets (at), whether the lowest answers the last
+// message (answered), whether the lowest says its turn is retrying at
+// the limit (retrying), and which rate limit's it is, if one's (rate).
+type limitScan struct {
+	n                  int
+	at                 time.Time
+	answered, retrying bool
+	rate               string
+}
+
+// harnessLimitScan is harnessLimitNoticesIn's reading, with whether the
+// lowest notice is one drawn while its turn retries.
+func harnessLimitScan(tail, prog string, now time.Time) limitScan {
 	if !isAgentProgram(prog) {
 		prog = ""
 	}
-	count, at := 0, time.Time{}
+	count, at, retrying, rate := 0, time.Time{}, false, ""
 	lowestNotice, lowestEcho, noticeRows := -1, -1, 0
 	rows := strings.Split(tail, "\n")
+	if prog == "copilot" {
+		// Copilot CLI 1.0.129 edges each conversation row with its sidebar's
+		// "┃", at the screen's right: not the row's words.
+		for i, r := range rows {
+			rows[i] = strings.TrimRight(strings.TrimRight(r, " "), "┃")
+		}
+	}
 	for i, row := range rows {
 		rest := rows[i+1:]
 		if inner, under, ok := limitBoxOpening(rows, i); ok {
@@ -684,18 +794,25 @@ func harnessLimitNoticesIn(tail, prog string, now time.Time) (int, time.Time, bo
 		// Gemini CLI says the time on a row of its own: the rows below it are
 		// read with it.
 		below := rest[:min(1+limitWrapRows, len(rest))]
+		// One drawn inside a bar (OpenCode's "┃") wraps inside it: the bar
+		// on the rows it wraps onto is not its words.
+		bar := strings.ContainsAny(flat[:lead], limitBars)
 		var more []string
 		for _, next := range below[:min(limitWrapRows, len(below))] {
-			more = append(more, strings.ToLower(strings.Join(strings.Fields(next), "")))
+			m := strings.ToLower(strings.Join(strings.Fields(next), ""))
+			if bar {
+				m = strings.TrimLeft(m, limitBars)
+			}
+			more = append(more, m)
 		}
-		ok, used := limitRowIn(flat[:lead], core, row, more, rest, prog)
+		ok, used, n := limitRowIn(flat[:lead], core, row, more, rest, prog)
 		if !ok {
 			continue
 		}
 		// The lowest notice is the latest: its reset time is the one that
 		// stands.
 		count++
-		lowestNotice, noticeRows = i, used
+		lowestNotice, noticeRows, retrying, rate = i, used, n.retrying, n.rate
 		// When it resets: from the rows it took, or the two under it (where
 		// Gemini CLI says it), never further.
 		said := core + strings.Join(more[:max(used, min(2, len(more)))], "")
@@ -711,20 +828,20 @@ func harnessLimitNoticesIn(tail, prog string, now time.Time) (int, time.Time, bo
 			if t := parseLimitReset(said, now); !t.IsZero() {
 				at = t
 			}
-			return count, at, true
+			return limitScan{n: count, at: at, answered: true}
 		}
 	}
 	if lowestNotice < 0 {
-		return count, at, false
+		return limitScan{n: count, at: at}
 	}
 	if lowestEcho >= 0 {
-		return count, at, lowestNotice > lowestEcho
+		return limitScan{n: count, at: at, answered: lowestNotice > lowestEcho, retrying: retrying, rate: rate}
 	}
 	// No echo in view: a long message's first row (its only one at the
 	// prompt's mark) scrolled above the rows read (review). Then the notice
 	// answers it if it is the last thing above the
 	// input box — not if the agent's work followed it.
-	return count, at, limitLastAboveBox(rows[lowestNotice+1+noticeRows:])
+	return limitScan{n: count, at: at, answered: limitLastAboveBox(rows[lowestNotice+1+noticeRows:]), retrying: retrying, rate: rate}
 }
 
 // limitBoxOpening reads a dialog a CLI draws in a box of its own: Gemini
@@ -997,14 +1114,15 @@ const limitJoinMax = 320
 // lead: the marks before it; row: as drawn) is a limit notice of prog; of
 // any CLI when prog is "". more are the rows below it, flattened, that a
 // whole notice may wrap onto; used, how many it did. rest are the rows
-// under it as drawn.
+// under it as drawn. n: the notice matched, for what it says of the limit
+// (limitNotice.retrying, rate).
 //
 // A whole notice is a CLI's own row: it starts with a capital or a digit (a
 // row that starts in lower case goes on a sentence from the row above), and
 // the row after it does not go on in lower case — that is a sentence
 // wrapping on, unless it is a hint the CLI draws under its notice ("esc to
 // interrupt", "run /usage-credits …").
-func limitRowIn(lead, core, row string, more, rest []string, prog string) (bool, int) {
+func limitRowIn(lead, core, row string, more, rest []string, prog string) (ok bool, used int, n limitNotice) {
 	below := rest[:min(limitWrapRows+1, len(rest))]
 	first := strings.IndexFunc(row, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
 	ownRow := first >= 0 && !unicode.IsLower([]rune(row[first:])[0])
@@ -1033,7 +1151,7 @@ func limitRowIn(lead, core, row string, more, rest []string, prog string) (bool,
 		}
 		joins = append(joins, j)
 	}
-	match := func(ns []limitNotice) (bool, int) {
+	match := func(ns []limitNotice) (bool, int, limitNotice) {
 		for _, n := range ns {
 			if n.glyph != "" && !strings.ContainsAny(lead, n.glyph) {
 				continue
@@ -1044,14 +1162,14 @@ func limitRowIn(lead, core, row string, more, rest []string, prog string) (bool,
 				}
 				for used, j := range joins {
 					if n.re.MatchString(j) {
-						return true, used
+						return true, used, n
 					}
 				}
 				continue
 			}
 			if !n.whole {
 				if n.re.MatchString(core) {
-					return true, 0
+					return true, 0, n
 				}
 				continue
 			}
@@ -1061,21 +1179,21 @@ func limitRowIn(lead, core, row string, more, rest []string, prog string) (bool,
 			}
 			for used, j := range joins {
 				if n.re.MatchString(j) && !goesOn(used) && (!n.last || limitAnswerEnds(rest[min(used, len(rest)):])) {
-					return true, used
+					return true, used, n
 				}
 			}
 		}
-		return false, 0
+		return false, 0, limitNotice{}
 	}
 	if prog != "" {
 		return match(harnessLimitNotices[prog])
 	}
 	for _, ns := range harnessLimitNotices {
-		if ok, used := match(ns); ok {
-			return true, used
+		if ok, used, n := match(ns); ok {
+			return true, used, n
 		}
 	}
-	return false, 0
+	return false, 0, limitNotice{}
 }
 
 // ---- when it resets ---------------------------------------------------------
@@ -1286,6 +1404,7 @@ func limitZone(name string) *time.Location {
 type harnessLimitState struct {
 	limited        bool
 	resetsAt       time.Time
+	rate           string    // the rate limit its notice says, if one's (limitNotice.rate)
 	since          time.Time // when it was found limited
 	seen, gone     int
 	seenAt, goneAt time.Time
@@ -1351,7 +1470,14 @@ func (a *Agent) noteHarnessLimit(tail, prog string, atWork bool, turnAt, endAt t
 	if from.IsZero() {
 		from = limitReadFrom(turnAt, endAt, now)
 	}
-	n, at, answered := harnessLimitNoticesIn(tail, prog, from)
+	s := harnessLimitScan(tail, prog, from)
+	n, at, answered := s.n, s.at, s.answered
+	if s.retrying {
+		// Its turn is retrying at the limit, its spinner turning and its
+		// hook at the turn's "working": OpenCode 1.19.6 does so until the
+		// limit resets. That turn waits for the limit; it is not at work.
+		atWork = false
+	}
 	before := l.last
 	l.last = n
 	if n < l.stale {
@@ -1424,6 +1550,9 @@ func (a *Agent) noteHarnessLimit(tail, prog string, atWork bool, turnAt, endAt t
 		if l.limited && !at.IsZero() && !at.Equal(l.resetsAt) {
 			l.resetsAt, changed = at, true
 		}
+		if l.limited && s.rate != l.rate {
+			l.rate, changed = s.rate, true
+		}
 	default:
 		if l.gone == 0 {
 			l.goneAt = now
@@ -1445,6 +1574,18 @@ func (a *Agent) harnessLimitedNow() (bool, time.Time) {
 	a.metaMu.Lock()
 	defer a.metaMu.Unlock()
 	return a.limit.limited, a.limit.resetsAt
+}
+
+// harnessRateLimit is, while the agent here is at a rate limit, which
+// (limitRateMinute, limitRateAccount): its turn turned away, nothing to wait
+// for but sending it again. "" when it is not at one.
+func (a *Agent) harnessRateLimit() string {
+	a.metaMu.Lock()
+	defer a.metaMu.Unlock()
+	if !a.limit.limited {
+		return ""
+	}
+	return a.limit.rate
 }
 
 // harnessLimitReadAt is when the screen should be read again for the limit

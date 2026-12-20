@@ -1,0 +1,19 @@
+
+ > hello there
+
+✦ noted: hello there
+
+ > please create the test file
+
+
+╭──────────────────────────────────────────────────────────────────────────────╮
+│ ? Shell  touch /tmp/i2h-perm-test && echo made                               │
+│ ╭──────────────────────────────────────────────────────────────────────────╮ │
+│ │ touch /tmp/i2h-perm-test && echo made                                    │ │
+│ ╰──────────────────────────────────────────────────────────────────────────╯ │
+│ Allow execution of [Shell]?                                                  │
+│                                                                              │
+│ ● 1. Allow once                                                              │
+│   2. Allow for this session                                                  │
+│   3. No, suggest changes (esc)                                               │
+╰──────────────────────────────────────────────────────────────────────────────╯

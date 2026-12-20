@@ -90,6 +90,22 @@ var probeTailPaddingMoves = map[string]bool{
 	"testdata/harness-screens/opencode-gitlab-nokey.txt opencode": true,
 	"testdata/harness-screens/pi-ultra-expired.txt pi":            true,
 	"testdata/harness-screens/pi-ultra-scope.txt pi":              true,
+	// Qwen Code 0.30.6 asking to run a tool (its approval, its spinner below the padding): now read as asking; for the other harnesses, the corpus read with their rules.
+	"testdata/harness-screens/qwen-permission-80.txt agy":          true,
+	"testdata/harness-screens/qwen-permission-80.txt amp":          true,
+	"testdata/harness-screens/qwen-permission-80.txt claude":       true,
+	"testdata/harness-screens/qwen-permission-80.txt cline":        true,
+	"testdata/harness-screens/qwen-permission-80.txt codex":        true,
+	"testdata/harness-screens/qwen-permission-80.txt crush":        true,
+	"testdata/harness-screens/qwen-permission-80.txt cursor-agent": true,
+	"testdata/harness-screens/qwen-permission-80.txt droid":        true,
+	"testdata/harness-screens/qwen-permission-80.txt gemini":       true,
+	"testdata/harness-screens/qwen-permission-80.txt goose":        true,
+	"testdata/harness-screens/qwen-permission-80.txt kilo":         true,
+	"testdata/harness-screens/qwen-permission-80.txt kiro":         true,
+	"testdata/harness-screens/qwen-permission-80.txt opencode":     true,
+	"testdata/harness-screens/qwen-permission-80.txt pi":           true,
+	"testdata/harness-screens/qwen-permission-80.txt qwen":         true,
 }
 
 // The whole screen corpus (every text screen under testdata), read for every

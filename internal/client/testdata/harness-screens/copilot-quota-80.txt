@@ -1,0 +1,24 @@
+ [Current]  Sessions   Issues   Pull requests   Gists
+
+ ❯ please create the test file                                           15:33 ┃
+                                                                               ┃
+ ✗ Shell Create a test file Operation aborted by user                          ┃
+   touch /tmp/i2h-perm-test && echo made                                       ┃
+   Approval check                                                              ┃
+     └ - Confirmation cancelled for shell command (touch)                      ┃
+                                                                               ┃
+ ● Operation cancelled by user                                                 ┃
+                                                                               ┃
+ ❯ one more thing                                                        15:34 ┃
+                                                                               ┃
+ ✗ Failed to get response from the AI model; retried 5 times (total retry wait ┃
+   time: 55.23 seconds) Last error: 429 You exceeded your current quota,       ┃
+   please check your plan and billing details. For more information on this    ┃
+   error, read the docs:                                                       ┃
+   https://platform.openai.com/docs/guides/error-codes/api-errors.             ┃
+                                                                               ┃
+ ~/p-copilot
+────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────
+ ← open sidebar · Interactive · Manual Approval · / commands         fake-model

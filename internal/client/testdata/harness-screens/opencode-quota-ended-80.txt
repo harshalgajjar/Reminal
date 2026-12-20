@@ -1,0 +1,23 @@
+
+  ┃
+  ┃  go limit now
+  ┃
+
+  ┃
+  ┃  one more thing
+  ┃
+
+  ┃
+  ┃  You exceeded your current quota, please check your plan and billing
+  ┃  details. For more information on this error, read the docs: https://
+  ┃  platform.openai.com/docs/guides/error-codes/api-errors.
+  ┃
+
+     ▣  Build · fake model
+
+  ┃
+  ┃
+  ┃
+  ┃  Build · fake model fake
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   /root/p-opencode                                tab agents  ctrl+p commands

@@ -1,0 +1,24 @@
+  and saved prompts.
+  ● Read context files: ~/.qwen/output-language.md
+
+  > hello there
+
+  ◆ noted: hello there
+
+  > please create the test file
+  ? Shell touch /tmp/i2h-perm-test && echo made (Create a test file) ←
+
+     ⚠ Auto Mode couldn't classify this action (Classifier stage 1
+     unavailable). Review it manually. Switching to Default Mode is
+     recommended if you want to continue without the classifier.
+
+     touch /tmp/i2h-perm-test && echo made
+
+   Allow execution of: 'touch'?
+
+   › 1. Yes, allow once
+     2. Switch to Default Mode and allow once (recommended)
+     3. No, suggest changes (esc)
+
+
+  ⠏ Waiting for user confirmation...
