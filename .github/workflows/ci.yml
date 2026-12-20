@@ -64,6 +64,12 @@ jobs:
       - name: Test that the page calls only what it defines
         run: node --test scripts/page-calls-its-own.test.mjs
 
+      # A swipe on a phone is the wheel of a full-screen program with mouse
+      # reporting on (SGR or legacy encoding, at the finger's cell), and the
+      # scrollback's otherwise: the page's touch handlers on xterm's core.
+      - name: Test that a swipe scrolls a full-screen program with mouse reporting
+        run: node --test scripts/swipe-wheel.test.mjs
+
       # A snapshot the viewer paints never leaves a hyperlink open for the
       # program's output after it (snapshotPaint, lifted from app.js).
       - name: Test that a snapshot ends the links it left open
