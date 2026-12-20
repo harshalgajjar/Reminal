@@ -40,6 +40,7 @@
 import * as page from './page.js';
 import { rules } from './rules.js';
 import { findIn } from './find.js';
+import { watchLoad, errorPageSays } from './load.js';
 
 const HOST = 'app.reminal.browser';
 
@@ -129,7 +130,9 @@ async function onHostMessage(m) {
   try {
     out = { id: m.id, ok: true, result: await handle(m) };
   } catch (e) {
-    out = { id: m.id, ok: false, error: String((e && e.message) || e) };
+    // A tab left on the browser's error page (its site down) is said so,
+    // whatever the step was.
+    out = { id: m.id, ok: false, error: errorPageSays(String((e && e.message) || e)) };
   }
   send(out);
 }
@@ -539,7 +542,18 @@ async function tabsContext(k) {
   return JSON.stringify(tabs.map((t) => ({ tabId: t.id, title: t.title, url: t.url, active: t.active, last: t.id === s.lastTab })));
 }
 
+// A page asked for that does not load (the site down) is said, as
+// browser_navigate says it (load.js): the tab is open all the same. Watched
+// from before the tab is made.
 async function tabsCreate(k, alive, name, url) {
+  const watch = url ? watchLoad(chrome.webNavigation) : null;
+  try {
+    return await openTab(k, alive, name, url, watch);
+  } finally {
+    if (watch) watch.stop();
+  }
+}
+async function openTab(k, alive, name, url, watch) {
   const href = url ? allowedURL(url) : 'about:blank';
   let s = await alive();
   await sessionTabs(s); // its group as it should be, first
@@ -562,8 +576,9 @@ async function tabsCreate(k, alive, name, url) {
   }
   await putS(k, { groupId: group, color, opened: true, lastTab: tab.id, tabs: [...new Set([...(s.tabs || []), tab.id])] });
   if (url) {
-    await loaded(tab.id);
+    const failed = watch.failure(tab.id, href, await loaded(tab.id));
     visit(name, ((await chrome.tabs.get(tab.id).catch(() => null)) || {}).url || href);
+    if (failed) throw new Error(`${failed} The tab is open (tabId ${tab.id}): browser_navigate in it to try again.`);
   }
   return JSON.stringify({ tabId: tab.id, url: href });
 }
@@ -607,18 +622,30 @@ function allowedURL(raw) {
 
 async function navigate(c, url) {
   await c.alive();
-  if (url === 'back') await chrome.tabs.goBack(c.tabId);
-  else if (url === 'forward') await chrome.tabs.goForward(c.tabId);
-  else if (url === 'reload') await chrome.tabs.reload(c.tabId);
-  else await chrome.tabs.update(c.tabId, { url: allowedURL(url) });
-  // A tab with no size is given one as its page starts to load, so the page
-  // is laid out in it from its first line (sized, below: a page already
-  // loaded in nothing is laid out again, but hears of no resize until the
-  // browser draws it).
-  await sized(c).catch(() => {});
-  await loaded(c.tabId);
+  const href = ['back', 'forward', 'reload'].includes(url) ? '' : allowedURL(url);
+  // A site that is down still "loads", as the browser's error page: its
+  // failure is watched for from before the navigation starts (load.js), and
+  // said in place of the page.
+  const watch = watchLoad(chrome.webNavigation);
+  let timedOut;
+  try {
+    if (url === 'back') await chrome.tabs.goBack(c.tabId);
+    else if (url === 'forward') await chrome.tabs.goForward(c.tabId);
+    else if (url === 'reload') await chrome.tabs.reload(c.tabId);
+    else await chrome.tabs.update(c.tabId, { url: href });
+    // A tab with no size is given one as its page starts to load, so the page
+    // is laid out in it from its first line (sized, below: a page already
+    // loaded in nothing is laid out again, but hears of no resize until the
+    // browser draws it).
+    await sized(c).catch(() => {});
+    timedOut = await loaded(c.tabId);
+  } finally {
+    watch.stop();
+  }
   const t = await chrome.tabs.get(c.tabId);
   visit(c.name, t.url);
+  const failed = watch.failure(c.tabId, href || t.url, timedOut);
+  if (failed) throw new Error(failed);
   return JSON.stringify({ tabId: c.tabId, title: t.title, url: t.url });
 }
 
@@ -635,12 +662,14 @@ async function settled(tabId) {
     await new Promise((r) => setTimeout(r, 20));
   }
 }
+// loaded: until the tab's page has loaded, or for 30 seconds at most; true
+// when it was the 30 seconds that ended the wait.
 function loaded(tabId) {
   return new Promise((resolve) => {
     let done = false;
-    const finish = () => { if (done) return; done = true; chrome.tabs.onUpdated.removeListener(on); clearTimeout(t); settled(tabId).then(resolve); };
+    const finish = (timedOut) => { if (done) return; done = true; chrome.tabs.onUpdated.removeListener(on); clearTimeout(t); settled(tabId).then(() => resolve(timedOut === true)); };
     const on = (id, info) => { if (id === tabId && info.status === 'complete') finish(); };
-    const t = setTimeout(finish, 30_000);
+    const t = setTimeout(() => finish(true), 30_000);
     chrome.tabs.onUpdated.addListener(on);
     chrome.tabs.get(tabId).then((tab) => { if (tab.status === 'complete' && !tab.pendingUrl) setTimeout(() => chrome.tabs.get(tabId).then((x) => { if (x.status === 'complete') finish(); }), 300); }).catch(finish);
   });
