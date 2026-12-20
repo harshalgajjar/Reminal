@@ -268,18 +268,28 @@ var claudeHitLimit = []string{
 // claudeRateLimit is Claude Code 2.1.341's turn ended on a 429, its retries
 // spent: "∷ API Error: Request rejected (429) · Number of request tokens has
 // exceeded your per-minute rate limit", or "· This request would exceed your
-// account's rate limit. Please try again later." — the service's words after
-// it, each only as far as its own; on the row its system glyph leads, and
-// the last of its answer. A rate limit (asRate): nothing says when to go on.
-// Which, as the service's words say: a per-minute one, or the account's —
-// and the account's too for any other it names (per-day, daily) or none:
-// one that may hold a while.
-var claudeRateLimit = append(asRate(limitRateMinute, onGlyph("∷", asLast(wholeRows(`\.?`,
+// account's rate limit. Please try again later." — the service's words
+// after it, each only as far as its own; on the row its system glyph leads,
+// and the last of its answer. Or "· This request would exceed your
+// organization's rate limit of 200,000 input tokens per minute (organization: …,
+// model: …). For details, refer to: …", which runs on in the service's words
+// over many rows (claudeRateLimitOf): read from its start (spanning), on a
+// row the system glyph alone leads. A rate limit (asRate): nothing says when
+// to go on. Which, as the service's words say: a per-minute one, or the
+// account's — and the account's too for any other it names (per-day,
+// daily, per hour) or none: one that may hold a while.
+var claudeRateLimit = append(append(asRate(limitRateMinute, append(onGlyph("∷", asLast(wholeRows(`\.?`,
 	`apierror:requestrejected\(429\)·numberof[a-z]{1,40}hasexceededyourper-minuteratelimit(?:\.pleasetryagainlater)?`,
-)))), asRate(limitRateAccount, onGlyph("∷", asLast(wholeRows(`\.?`,
-	`apierror:requestrejected\(429\)(?:·(?:numberof[a-z]{1,40}hasexceededyour(?:per-day|daily)?ratelimit`+
-		`|thisrequestwouldexceedyouraccount.?sratelimit)(?:\.pleasetryagainlater)?)?`,
-))))...)
+))), spanning("∷", claudeRateLimitOf+`perminute`)...)), asRate(limitRateAccount, spanning("∷", claudeRateLimitOf+`(?:perday|perhour)`))...),
+	asRate(limitRateAccount, onGlyph("∷", asLast(wholeRows(`\.?`,
+		`apierror:requestrejected\(429\)(?:·(?:numberof[a-z]{1,40}hasexceededyour(?:per-day|daily)?ratelimit`+
+			`|thisrequestwouldexceedyour(?:account|organization).?sratelimit(?:of[0-9,.]{1,15}[a-z]{0,24})?)(?:\.pleasetryagainlater)?)?`,
+	))))...)
+
+// claudeRateLimitOf is the start of a 429 that names its limit and what it
+// counts ("… your organization's rate limit of 200,000 input tokens"), as its
+// row reads flattened; the unit of time follows.
+const claudeRateLimitOf = `apierror:requestrejected\(429\)·thisrequestwouldexceedyour(?:organization|account).?sratelimitof[0-9,.]{1,15}[a-z]{0,24}`
 
 // claudeNoticeGlyphs lead the rows Claude Code draws a notice on: "⎿", and
 // "∷", with which 2.1.341 draws its system rows ("∷ Usage limit reached ·
