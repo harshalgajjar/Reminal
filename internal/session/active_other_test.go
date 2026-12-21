@@ -51,3 +51,24 @@ func TestTheSessionsRunAsAnotherUserAreThisMachines(t *testing.T) {
 		t.Fatalf("a session neither has: %v, want Gone", got)
 	}
 }
+
+// With no records folder of this user's own (this user has run no session
+// here), the sessions this machine runs as another user are still listed.
+func TestTheSessionsRunAsAnotherUserAreListedWithoutThisUsersFolder(t *testing.T) {
+	dir := isolateHome(t)
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("the records folder is there before the test: %v", err)
+	}
+	was := OtherActive
+	t.Cleanup(func() { OtherActive = was })
+	OtherActive = func() []Active {
+		return []Active{{ID: "OTHR2345", PID: os.Getpid(), PIN: "222222", StartedAt: time.Now()}}
+	}
+	recs, err := ReadAllActive()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 1 || recs[0].ID != "OTHR2345" || recs[0].PIN != "222222" {
+		t.Fatalf("listed %+v, want the other user's session", recs)
+	}
+}

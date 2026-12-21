@@ -524,11 +524,10 @@ func ReadAllActive() ([]Active, error) {
 	if err != nil {
 		return nil, err
 	}
+	// No folder is no session of this user's own; those run as another
+	// user are still listed below.
 	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	var out []Active
@@ -561,6 +560,71 @@ func ReadAllActive() ([]Active, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].StartedAt.Before(out[j].StartedAt) })
 	return out, nil
+}
+
+// ReadActiveStateByID is the running session id's record as ReadAllActive
+// would list it, read from that session's record alone: its id matched in
+// any case, the one started first of several, this user's own before one
+// this machine runs as another user (OtherActive). A record of it whose
+// process is gone is removed, as there. No other record is read and no
+// session is asked for its PIN, so the PIN may be empty.
+//
+// The record is found among the folder's names, never by a path made of
+// id, so an id of any case finds it on any file system, and no id reads a
+// file other than a session's record.
+func ReadActiveStateByID(id string) (Active, bool) {
+	var own []Active
+	if dir, err := activeDir(); err == nil {
+		entries, _ := os.ReadDir(dir)
+		for _, ent := range entries {
+			name := ent.Name()
+			if !strings.HasPrefix(name, "active-") || !strings.HasSuffix(name, ".json") ||
+				!strings.EqualFold(strings.TrimSuffix(strings.TrimPrefix(name, "active-"), ".json"), id) {
+				continue
+			}
+			full := filepath.Join(dir, name)
+			a, err := readActiveOpened(full)
+			if err != nil {
+				continue
+			}
+			if !pidAlive(a.PID) || a.reusedPID() {
+				if os.Remove(full) == nil {
+					logGoneWithoutAWord(a.ID, a.PID, "its record")
+				}
+				continue
+			}
+			if strings.EqualFold(a.ID, id) {
+				own = append(own, *a)
+			}
+		}
+	}
+	if a, ok := firstStarted(own); ok {
+		return a, true
+	}
+	if OtherActive == nil {
+		return Active{}, false
+	}
+	var others []Active
+	for _, o := range OtherActive() {
+		if strings.EqualFold(o.ID, id) {
+			others = append(others, o)
+		}
+	}
+	return firstStarted(others)
+}
+
+// firstStarted is the record of recs started first, if any.
+func firstStarted(recs []Active) (Active, bool) {
+	if len(recs) == 0 {
+		return Active{}, false
+	}
+	first := recs[0]
+	for _, a := range recs[1:] {
+		if a.StartedAt.Before(first.StartedAt) {
+			first = a
+		}
+	}
+	return first, true
 }
 
 // AskAtOnce is how many running sessions are asked something at the same
