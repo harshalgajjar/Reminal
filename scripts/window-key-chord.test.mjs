@@ -29,13 +29,17 @@ function fnSrc(name) {
   throw new Error('no end to ' + name);
 }
 
-const ctx = { WIN_SPECIAL_KEYS: {
-  Enter: 'return', Tab: 'tab', Escape: 'escape', Backspace: 'delete',
-  Delete: 'forwarddelete', ArrowUp: 'up', ArrowDown: 'down',
-  ArrowLeft: 'left', ArrowRight: 'right', ' ': 'space',
-  Home: 'home', End: 'end', PageUp: 'pageup', PageDown: 'pagedown',
-} };
+// app.js's own WIN_SPECIAL_KEYS object, up to its closing "};", so the keys
+// tested are the keys the page sends.
+function specialKeysSrc() {
+  const at = app.indexOf('const WIN_SPECIAL_KEYS = {');
+  assert.ok(at >= 0, 'app.js has no WIN_SPECIAL_KEYS');
+  return app.slice(at, app.indexOf('};', at) + 2).replace('const ', 'var ');
+}
+
+const ctx = {};
 vm.createContext(ctx);
+vm.runInContext(specialKeysSrc(), ctx);
 vm.runInContext(fnSrc('winKeyChord'), ctx);
 const key = (k, mods = {}) => ctx.winKeyChord({ key: k, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...mods });
 
@@ -61,4 +65,11 @@ test('shortcuts are chords as before', () => {
   assert.equal(key('T', { ctrlKey: true, shiftKey: true }), 'ctrl+shift+t');
   assert.equal(key('ArrowLeft', { metaKey: true }), 'cmd+left');
   assert.equal(key('Tab', { altKey: true, shiftKey: true }), 'alt+shift+tab');
+});
+
+test('F-keys go to the window, plain or with modifiers', () => {
+  for (let n = 1; n <= 12; n++) assert.equal(ctx.WIN_SPECIAL_KEYS['F' + n], 'f' + n);
+  assert.equal(key('F5'), '');
+  assert.equal(key('F5', { ctrlKey: true }), 'ctrl+f5');
+  assert.equal(key('F10', { shiftKey: true }), 'shift+f10');
 });
