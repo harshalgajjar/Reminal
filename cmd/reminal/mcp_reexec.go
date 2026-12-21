@@ -89,8 +89,12 @@ func maybeReexec() {
 	}
 	// The new image is told to announce the change; this one's environment
 	// is left as it is, in case the exec fails and it carries on.
-	execSelf(exe, os.Args, append(os.Environ(), reloadedEnv+"=1"))
+	mcpExec(exe, os.Args, append(os.Environ(), reloadedEnv+"=1"))
 }
+
+// mcpExec is execSelf, a variable so a test can see whether a swap happened
+// without one happening.
+var mcpExec = execSelf
 
 // mcpReadLines hands each line of a client's requests to handle, and between
 // lines — only then — lets the process swap onto a newly installed binary.
