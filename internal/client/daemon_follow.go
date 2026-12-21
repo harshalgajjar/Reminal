@@ -47,6 +47,14 @@ var (
 		return err
 	}
 	followSessions = session.ReadAllActive
+	// followRecord reads one session's record as it is now (a test's own).
+	followRecord = func(id string) (session.Active, bool) {
+		a, err := session.ReadActiveByID(id)
+		if err != nil || a == nil {
+			return session.Active{}, false
+		}
+		return *a, true
+	}
 )
 
 // follower is the daemon's record of the sessions it asked to move.
@@ -83,6 +91,7 @@ func (f *follower) pass(now time.Time, stop <-chan struct{}) {
 	if err != nil {
 		return
 	}
+	start := time.Now()
 	for i := range all {
 		a := &all[i]
 		if a.IsPort() || a.PID <= 0 || !f.behind(a) || now.Sub(a.LastInput) < followQuiet {
@@ -90,6 +99,13 @@ func (f *follower) pass(now time.Time, stop <-chan struct{}) {
 		}
 		k := followKey{a.PID, a.PidStartedAt}
 		if f.asked[k] >= followTries {
+			continue
+		}
+		// Read again just before it is asked: the list was read at the
+		// pass's start, and the k-th is asked (k-1) followGaps later. Typed
+		// in since (or gone, or another process now), it is left for a later
+		// pass: a session was restarted some 4 s into a person's typing.
+		if cur, ok := followRecord(a.ID); !ok || cur.PID != a.PID || now.Add(time.Since(start)).Sub(cur.LastInput) < followQuiet {
 			continue
 		}
 		f.asked[k]++
