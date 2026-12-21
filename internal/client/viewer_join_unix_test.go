@@ -56,11 +56,24 @@ func TestAViewerJoiningDoesNotResizeThePTY(t *testing.T) {
 			}
 		}
 	}()
-	// The PTY at the size a viewer had it, before the program listens.
+	winches := func() int {
+		b, _ := os.ReadFile(count)
+		return strings.Count(string(b), "w")
+	}
+	// The PTY put at the size a viewer had it once the program listens, and
+	// that SIGWINCH seen by it before the viewer comes: only what follows is
+	// the join's. Resized before the program listened, the setup's SIGWINCH
+	// raced the program's trap: on a loaded machine the shell set its trap
+	// first and the setup's resize was counted as the join's.
+	waitFor(t, 5*time.Second, "the program listening", func() bool { _, err := os.Stat(ready); return err == nil })
+	if c, r, err := s.Getsize(); err != nil || (c == 100 && r == 30) {
+		t.Fatalf("a new PTY at %dx%d (%v): the resize below would send no SIGWINCH", c, r, err)
+	}
 	h.a.sizeBook.setApplied(100, 30)
 	_ = s.Resize(100, 30)
 	h.a.term = s
-	waitFor(t, 5*time.Second, "the program listening", func() bool { _, err := os.Stat(ready); return err == nil })
+	waitFor(t, 5*time.Second, "the program told of the setup's size", func() bool { return winches() == 1 })
+	before := winches()
 
 	go func() { _ = h.a.runReader(h.agentConn, h.cursorCh) }()
 	relay := <-h.srvConn
@@ -71,8 +84,7 @@ func TestAViewerJoiningDoesNotResizeThePTY(t *testing.T) {
 	// Its size still told to the viewer, and nothing else done to the PTY.
 	waitFor(t, 5*time.Second, "the viewer counted", func() bool { return h.a.currentViewerCount() == 1 })
 	time.Sleep(700 * time.Millisecond)
-	got, _ := os.ReadFile(count)
-	if n := strings.Count(string(got), "w"); n != 0 {
+	if n := winches() - before; n != 0 {
 		t.Fatalf("a viewer joining at the PTY's size sent the program %d SIGWINCH, want 0", n)
 	}
 }
