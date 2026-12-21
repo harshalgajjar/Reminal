@@ -341,6 +341,15 @@ func TestAPipeInTheCopysPlaceHoldsNothingUp(t *testing.T) {
 			t.Fatalf("the hub's first socket did not answer with a pipe in the copy's place: %q", got)
 		}
 	}
+	// The hub brings the copy up to date (to this test's own binary) before
+	// it opens its socket in the snap folder: the setup below comes after
+	// that, so the copy it leaves is its own.
+	for i := 0; i < 1000; i++ {
+		if _, err := os.Lstat(filepath.Join(dir, snapSockName)); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	set := make(chan error, 1)
 	go func() { set <- SnapBrowserSetUp(home, exe) }()
 	select {
@@ -734,5 +743,47 @@ func TestStandbysAreFewAndToldOfEndedSessions(t *testing.T) {
 	line, _ := bufio.NewReader(last).ReadString('\n')
 	if !strings.Contains(line, `"ended"`) || !strings.Contains(line, "ABCD1234") {
 		t.Errorf("a bridge on standby was not told of the session that ended: %q", line)
+	}
+}
+
+// Two writes of one file in one folder by one process (the hub bringing
+// the copy up to date while a setup writes it) never take each other's
+// half-written file away: each lands whole, and the last one stays.
+func TestTwoWritesInOneProcessNeverShareATempFile(t *testing.T) {
+	home, _ := snapHome(t)
+	dir, err := openOwnDir(home, snapBrowserParts(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	const writers = 20
+	datas := make([][]byte, writers)
+	for i := range datas {
+		datas[i] = []byte(strings.Repeat(string(rune('a'+i)), 256<<10))
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, writers*10)
+	for round := 0; round < 10; round++ {
+		for i := 0; i < writers; i++ {
+			wg.Add(1)
+			go func(b []byte) { defer wg.Done(); errs <- writeIn(dir, snapHelperName, b, 0o700) }(datas[i])
+		}
+		wg.Wait()
+	}
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("a write failed beside another: %v", err)
+		}
+	}
+	got, err := os.ReadFile(filepath.Join(SnapBrowserDir(home), snapHelperName))
+	if err != nil || len(got) != 256<<10 || strings.Count(string(got), string(got[:1])) != len(got) {
+		t.Fatalf("the file is not one whole write: %d bytes, %v", len(got), err)
+	}
+	entries, _ := os.ReadDir(SnapBrowserDir(home))
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".tmp") {
+			t.Errorf("a half-written file left: %s", e.Name())
+		}
 	}
 }

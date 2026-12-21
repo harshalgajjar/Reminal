@@ -170,8 +170,14 @@ func sameIn(dir *os.File, name string, want []byte) bool {
 // over it, so a reader sees the old or the new and a link is never written
 // through.
 func writeIn(dir *os.File, name string, data []byte, mode uint32) error {
-	tmp := fmt.Sprintf(".%s.%d.tmp", name, os.Getpid())
-	_ = unix.Unlinkat(int(dir.Fd()), tmp, 0)
+	// A name of this write's own: two writes in one process (the hub
+	// bringing the copy up to date while a setup writes it) never take each
+	// other's half-written file away.
+	var b [6]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return err
+	}
+	tmp := fmt.Sprintf(".%s.%d.%s.tmp", name, os.Getpid(), hex.EncodeToString(b[:]))
 	fd, err := unix.Openat(int(dir.Fd()), tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, mode)
 	if err != nil {
 		return err
