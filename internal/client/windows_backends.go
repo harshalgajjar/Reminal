@@ -1489,6 +1489,8 @@ var linuxKeySyms = map[string]string{
 	"delete": "BackSpace", "forwarddelete": "Delete", "escape": "Escape",
 	"left": "Left", "right": "Right", "down": "Down", "up": "Up",
 	"home": "Home", "end": "End", "pageup": "Prior", "pagedown": "Next",
+	// xdotool splits its argument on "+", so the + key goes by its name.
+	"+": "plus",
 }
 
 func (linuxWindows) key(w winInfo, name string) error {
