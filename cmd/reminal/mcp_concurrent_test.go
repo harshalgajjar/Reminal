@@ -185,6 +185,22 @@ func TestALongCallWithAProgressTokenSendsProgress(t *testing.T) {
 		}
 	})
 
+	// Claude Code sends the token as a number (the request's own id), and
+	// takes progress only with exactly that token: it is sent back as it
+	// came, a number, never turned into a string.
+	t.Run("with a number for a token", func(t *testing.T) {
+		release := make(chan struct{})
+		write, lines, stop := slowToolServer(t, release)
+		defer stop()
+		write(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"slow","arguments":{},"_meta":{"claudecode/toolUseId":"toolu_x","progressToken":2}}}`)
+		m := nextLine(t, lines, 5*time.Second)
+		p, _ := m["params"].(map[string]any)
+		if m["method"] != "notifications/progress" || p["progressToken"] != float64(2) {
+			t.Fatalf("want progress with the number 2 for its token, got %v", m)
+		}
+		close(release)
+	})
+
 	t.Run("without a token", func(t *testing.T) {
 		release := make(chan struct{})
 		write, lines, stop := slowToolServer(t, release)
