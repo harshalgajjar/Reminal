@@ -477,22 +477,8 @@ func (t *Tunnel) PublicURL() string {
 // requests until the WS dies, reconnect with backoff. Always headless —
 // port-forwards never own the host terminal.
 func (t *Tunnel) Run() error {
-	// Refuse a duplicate on the same port — would race for the same DO
-	// room and confuse `reminal list`.
-	if existing, err := session.ReadActiveByPort(t.port); err == nil && existing.ID != t.sessionID {
-		return fmt.Errorf("port %d is already exposed (session %s, started %v ago)",
-			t.port, existing.ID, time.Since(existing.StartedAt).Round(time.Second))
-	}
-
-	if t.startedAt.IsZero() {
-		t.startedAt = time.Now() // a resumed forward keeps its original start time
-	}
-	// The record is the only place `reminal list`, the duplicate check, and
-	// `reminal stop <port>` can find this forward. If it cannot be written at
-	// all (an unwritable ~/.reminal) the forward would serve invisibly and
-	// outlive every one of those — so don't serve; fail and say why.
-	if err := t.recordForward(); err != nil {
-		return fmt.Errorf("port %d: could not record the forward: %w", t.port, err)
+	if err := t.claimPortAndRecord(); err != nil {
+		return err
 	}
 	defer func() { _ = session.ClearActive(t.sessionID) }()
 
@@ -625,6 +611,47 @@ func (t *Tunnel) activeRecord() session.Active {
 		Name:         t.name,
 		Version:      t.version, // marks this forward as hot-swap-capable (see Active.Version)
 	}
+}
+
+// lockPort holds a per-port lock under ~/.reminal, so the check-then-write that
+// claims a port is serialized across processes. It returns a release func, or a
+// nil release and an error when the lock could not be taken at all (an
+// unwritable home — the caller falls through, and recordForward then fails too).
+func lockPort(port int) (func(), error) {
+	f, err := lockFile(fmt.Sprintf("port-%d.lock", port))
+	if err != nil {
+		return nil, err
+	}
+	return func() { unlockFile(f) }, nil
+}
+
+// claimPortAndRecord takes the port lock, refuses the port if another session
+// already holds it, then writes this forward's record — all under the lock, so
+// two `reminal expose <same port>` racing cannot both pass the check and both
+// go live (each with its own URL and PIN, the second a stray `reminal stop`
+// can't reach). The second waits on the lock, then sees the first's record and
+// is turned away. A resumed forward (same session id) still takes its own port.
+func (t *Tunnel) claimPortAndRecord() error {
+	if unlock, err := lockPort(t.port); err == nil {
+		defer unlock()
+	}
+	// Refuse a duplicate on the same port — would race for the same DO
+	// room and confuse `reminal list`.
+	if existing, err := session.ReadActiveByPort(t.port); err == nil && existing.ID != t.sessionID {
+		return fmt.Errorf("port %d is already exposed (session %s, started %v ago)",
+			t.port, existing.ID, time.Since(existing.StartedAt).Round(time.Second))
+	}
+	if t.startedAt.IsZero() {
+		t.startedAt = time.Now() // a resumed forward keeps its original start time
+	}
+	// The record is the only place `reminal list`, the duplicate check, and
+	// `reminal stop <port>` can find this forward. If it cannot be written at
+	// all (an unwritable ~/.reminal) the forward would serve invisibly and
+	// outlive every one of those — so don't serve; fail and say why.
+	if err := t.recordForward(); err != nil {
+		return fmt.Errorf("port %d: could not record the forward: %w", t.port, err)
+	}
+	return nil
 }
 
 // recordForward writes this forward's active record. It returns an error only
