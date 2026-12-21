@@ -863,10 +863,24 @@ func (t *Tunnel) handleTunnelReq(conn *websocket.Conn, payload, bodyReqID string
 		// when this request is abandoned; bodyReqID is the key the loop used.
 		defer func() {
 			t.reqBodiesMu.Lock()
-			if t.reqBodies[bodyReqID] == bodyCh {
+			// ours is true only when this channel is still the one registered
+			// under bodyReqID — i.e. no other path (handleTunnelReqBody's final
+			// chunk, a displacing reuse of the req_id, or teardown's
+			// closeAllReqBodies) has already taken it over and closed it. Taking
+			// it out of the map under the lock makes us its sole owner.
+			ours := t.reqBodies[bodyReqID] == bodyCh
+			if ours {
 				delete(t.reqBodies, bodyReqID)
 			}
 			t.reqBodiesMu.Unlock()
+			// Once it is out of the map, handleTunnelReqBody can no longer reach
+			// it to close it on the final chunk, so a request rejected before its
+			// body finished would leave the drain below blocking forever. Close
+			// it ourselves — but only when we were the one who removed it, so we
+			// never double-close one of the paths above already closed.
+			if ours {
+				close(bodyCh)
+			}
 			for range bodyCh {
 			}
 		}()
