@@ -411,7 +411,8 @@ func TestManyStyleChangesWriteBackOnePen(t *testing.T) {
 // as many writes, not one (the agent's restoreHistory writes it in pieces of
 // 256 KiB): under a limit the pieces each stay within, the same bytes in one
 // write run past it, on the deadline itself, and fail the terminal. The
-// limit is taken from the pieces' own time on this machine, half their total
+// limit is taken from the pieces' own time on this machine (the CPU time the
+// limit itself counts, so load cannot widen it), half their total
 // (one write takes about as long as all of them), so the test holds on a
 // slow machine as on a fast one; skipped when the pieces' times are too
 // uneven for a limit between them. A piece can still be stalled past the
@@ -434,7 +435,12 @@ func TestAWriteInPiecesStaysWithinTheLimitOneWriteDoesNot(t *testing.T) {
 		return out
 	}
 	// write is the chunks into a fresh terminal: the time they took in all,
-	// the longest of them, and the first error.
+	// the longest of them, and the first error. Their time is the process's
+	// CPU time (processCPU), as the limit counts it, never the clock's: on a
+	// loaded machine a piece waits for a CPU most of the time, so the clock
+	// made the pieces' total, and the limit set from it, several times what
+	// the one write then spent, and it finished within it (a release run:
+	// "one write of 16777308 bytes under 351ms: <nil>; want the deadline").
 	write := func(chunks [][]byte) (total, longest time.Duration, err error) {
 		v, err := New(120, 40, 1000)
 		if err != nil {
@@ -442,9 +448,9 @@ func TestAWriteInPiecesStaysWithinTheLimitOneWriteDoesNot(t *testing.T) {
 		}
 		defer v.Close()
 		for _, c := range chunks {
-			start := time.Now()
+			start := processCPU()
 			_, err = v.Write(c)
-			d := time.Since(start)
+			d := processCPU() - start
 			total += d
 			longest = max(longest, d)
 			if err != nil {
