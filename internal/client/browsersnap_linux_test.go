@@ -341,6 +341,15 @@ func TestAPipeInTheCopysPlaceHoldsNothingUp(t *testing.T) {
 			t.Fatalf("the hub's first socket did not answer with a pipe in the copy's place: %q", got)
 		}
 	}
+	// The hub brings the copy up to date (to this test's own binary) before
+	// it opens its socket in the snap folder: the setup below comes after
+	// that, so the copy it leaves is its own.
+	for i := 0; i < 1000; i++ {
+		if _, err := os.Lstat(filepath.Join(dir, snapSockName)); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	set := make(chan error, 1)
 	go func() { set <- SnapBrowserSetUp(home, exe) }()
 	select {
