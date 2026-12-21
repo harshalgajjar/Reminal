@@ -43,8 +43,18 @@ func TestSessionsFollowTheDaemonOntoItsBinaryWhenNobodyTypes(t *testing.T) {
 		return nil
 	}
 	followSessions = func() ([]session.Active, error) { return recs, nil }
+	// Each read again just before it is asked: as listed.
+	oldOne := followRecord
+	followRecord = func(id string) (session.Active, bool) {
+		for _, r := range recs {
+			if r.ID == id {
+				return r, true
+			}
+		}
+		return session.Active{}, false
+	}
 	followGap = 0
-	t.Cleanup(func() { followRestart, followSessions, followGap = oldRestart, oldRead, oldGap })
+	t.Cleanup(func() { followRestart, followSessions, followRecord, followGap = oldRestart, oldRead, oldOne, oldGap })
 
 	f := newFollower("3.22.61")
 	f.pass(now, nil)
@@ -103,4 +113,44 @@ func equalInts(a, b []int) bool {
 		}
 	}
 	return true
+}
+
+// A pass reads every session's record once, at its start, and asks them one
+// at a time, followGap apart: the k-th is asked (k-1) gaps later. One read as
+// quiet that someone starts typing in before its turn is not asked: it is
+// read again just before (a real machine on 3.2.52: a session restarted about
+// 4 s into a person's typing, the 2nd of 7 in its pass).
+func TestASessionTypedInAfterThePassReadItIsNotMovedUnderTheTyping(t *testing.T) {
+	now := time.Now()
+	quiet := now.Add(-10 * time.Minute)
+	recs := []session.Active{
+		{ID: "FIRST001", PID: 401, Version: "3.22.59", LastInput: quiet},
+		{ID: "LATE0001", PID: 402, Version: "3.22.59", LastInput: quiet},
+	}
+	var asked []int
+	oldRestart, oldRead, oldOne, oldGap := followRestart, followSessions, followRecord, followGap
+	followRestart = func(pid int) error {
+		asked = append(asked, pid)
+		if pid == 401 {
+			// While the first is being moved, someone starts typing in the second.
+			recs[1].LastInput = time.Now()
+		}
+		return nil
+	}
+	followSessions = func() ([]session.Active, error) { return append([]session.Active(nil), recs...), nil }
+	followRecord = func(id string) (session.Active, bool) {
+		for _, r := range recs {
+			if r.ID == id {
+				return r, true
+			}
+		}
+		return session.Active{}, false
+	}
+	followGap = 10 * time.Millisecond
+	t.Cleanup(func() { followRestart, followSessions, followRecord, followGap = oldRestart, oldRead, oldOne, oldGap })
+
+	newFollower("3.22.61").pass(now, nil)
+	if want := []int{401}; !equalInts(asked, want) {
+		t.Fatalf("asked %v, want %v: the second was typed in after the pass read it, before its turn", asked, want)
+	}
 }
