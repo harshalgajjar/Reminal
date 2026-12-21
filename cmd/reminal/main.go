@@ -2071,7 +2071,22 @@ func parseExposeArgs(args []string) (port int, public bool, name string, err err
 
 func runExpose(port int, public bool, name string) error {
 	if existing, err := session.ReadActiveByPort(port); err == nil {
-		fmt.Printf("Port %d is already exposed: %s\n", port, existing.OpenURL)
+		// A port forward with no PIN is the public share; an empty PIN is the
+		// only thing that distinguishes it in the record.
+		existingPublic := existing.PIN == ""
+		// Refuse to hand back the public link when a PIN-guarded share was
+		// asked for: silently returning the open URL (exit 0) let a caller pass
+		// it on as protected when anyone with the link can reach the port.
+		if existingPublic && !public {
+			return fmt.Errorf("port %d is already exposed publicly, with no PIN: %s\n"+
+				"To expose it with a PIN instead, stop it first: reminal stop %d  (then re-run reminal expose %d)",
+				port, existing.OpenURL, port, port)
+		}
+		already := "exposed"
+		if existingPublic {
+			already = "exposed publicly"
+		}
+		fmt.Printf("Port %d is already %s: %s\n", port, already, existing.OpenURL)
 		fmt.Printf("To replace it: reminal stop %d  (then re-run reminal expose %d)\n", port, port)
 		return nil
 	}

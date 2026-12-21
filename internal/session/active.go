@@ -241,19 +241,32 @@ func activePath(id string) (string, error) {
 // WriteActive records the running session so `reminal info` / `reminal list`
 // can find it. One file per session — multiple agents can coexist.
 func WriteActive(a Active) error {
+	_, err := WriteActiveReport(a)
+	return err
+}
+
+// WriteActiveReport is WriteActive that also reports whether the PIN ended up
+// sealed onto disk. pinSealed is true when there was no PIN to seal or the PIN
+// was sealed; it is false only when a PIN was present but the keystore could
+// not seal it right now (ErrLocked), so the record went to disk without it. A
+// caller that must keep the PIN reachable (a port forward) can then re-write
+// the record once the keystore is available, rather than serve for its whole
+// life with no PIN in the record.
+func WriteActiveReport(a Active) (pinSealed bool, err error) {
 	p, err := activePath(a.ID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := atrest.CheckWritable(); err != nil {
-		return err // a test binary with the real HOME writes nothing here
+		return false, err // a test binary with the real HOME writes nothing here
 	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return err
+		return false, err
 	}
 	// The PIN goes on disk sealed. A keystore that will not give the key up
 	// right now leaves it out of the file rather than in the clear; `reminal
 	// info` then shows no PIN until the next write.
+	hadPIN := a.PIN != ""
 	a.PinSealed = nil
 	if a.PIN != "" {
 		if blob, err := atrest.Seal(kindActivePIN, a.ID, []byte(a.PIN)); err == nil {
@@ -263,12 +276,15 @@ func WriteActive(a Active) error {
 	}
 	data, err := json.MarshalIndent(a, "", "  ")
 	if err != nil {
-		return err
+		return false, err
 	}
 	// Replaced whole, never rewritten in place: a reader (a restore deciding
 	// whether this session is still running) must see the old record or the
 	// new, never half of one.
-	return writeFileAtomic(p, data)
+	if err := writeFileAtomic(p, data); err != nil {
+		return false, err
+	}
+	return !hadPIN || a.PinSealed != nil, nil
 }
 
 const kindActivePIN = "active-pin"

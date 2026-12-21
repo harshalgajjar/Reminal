@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -151,6 +152,12 @@ type Tunnel struct {
 	schemeMu sync.Mutex
 	scheme   string // "" (unknown), "http", or "https"
 	addr     string // "" (unknown), else the loopback host:port that answered
+
+	// pinUnsealed is set when the forward's record was written without its PIN
+	// because the keystore could not seal it at the time (see recordForward).
+	// resealIfNeeded re-writes the record with the PIN once the keystore is
+	// available, on the reconnect loop's tick.
+	pinUnsealed atomic.Bool
 
 	// connMu guards conn so the signal handler can close the live WS
 	// the moment stop fires, instead of waiting up to 60s for the read
@@ -470,17 +477,9 @@ func (t *Tunnel) PublicURL() string {
 // requests until the WS dies, reconnect with backoff. Always headless —
 // port-forwards never own the host terminal.
 func (t *Tunnel) Run() error {
-	// Refuse a duplicate on the same port — would race for the same DO
-	// room and confuse `reminal list`.
-	if existing, err := session.ReadActiveByPort(t.port); err == nil && existing.ID != t.sessionID {
-		return fmt.Errorf("port %d is already exposed (session %s, started %v ago)",
-			t.port, existing.ID, time.Since(existing.StartedAt).Round(time.Second))
+	if err := t.claimPortAndRecord(); err != nil {
+		return err
 	}
-
-	if t.startedAt.IsZero() {
-		t.startedAt = time.Now() // a resumed forward keeps its original start time
-	}
-	_ = session.WriteActive(t.activeRecord())
 	defer func() { _ = session.ClearActive(t.sessionID) }()
 
 	sigCh := make(chan os.Signal, 1)
@@ -550,6 +549,10 @@ func (t *Tunnel) Run() error {
 			return nil
 		default:
 		}
+		// If the PIN could not be sealed into the record at startup (keystore
+		// locked), try again now that another connection cycle has come round —
+		// by now the keystore is usually open.
+		t.resealIfNeeded()
 		start := time.Now()
 		err := t.runConnection(stop)
 		select {
@@ -607,6 +610,76 @@ func (t *Tunnel) activeRecord() session.Active {
 		Port:         t.port,
 		Name:         t.name,
 		Version:      t.version, // marks this forward as hot-swap-capable (see Active.Version)
+	}
+}
+
+// lockPort holds a per-port lock under ~/.reminal, so the check-then-write that
+// claims a port is serialized across processes. It returns a release func, or a
+// nil release and an error when the lock could not be taken at all (an
+// unwritable home — the caller falls through, and recordForward then fails too).
+func lockPort(port int) (func(), error) {
+	f, err := lockFile(fmt.Sprintf("port-%d.lock", port))
+	if err != nil {
+		return nil, err
+	}
+	return func() { unlockFile(f) }, nil
+}
+
+// claimPortAndRecord takes the port lock, refuses the port if another session
+// already holds it, then writes this forward's record — all under the lock, so
+// two `reminal expose <same port>` racing cannot both pass the check and both
+// go live (each with its own URL and PIN, the second a stray `reminal stop`
+// can't reach). The second waits on the lock, then sees the first's record and
+// is turned away. A resumed forward (same session id) still takes its own port.
+func (t *Tunnel) claimPortAndRecord() error {
+	if unlock, err := lockPort(t.port); err == nil {
+		defer unlock()
+	}
+	// Refuse a duplicate on the same port — would race for the same DO
+	// room and confuse `reminal list`.
+	if existing, err := session.ReadActiveByPort(t.port); err == nil && existing.ID != t.sessionID {
+		return fmt.Errorf("port %d is already exposed (session %s, started %v ago)",
+			t.port, existing.ID, time.Since(existing.StartedAt).Round(time.Second))
+	}
+	if t.startedAt.IsZero() {
+		t.startedAt = time.Now() // a resumed forward keeps its original start time
+	}
+	// The record is the only place `reminal list`, the duplicate check, and
+	// `reminal stop <port>` can find this forward. If it cannot be written at
+	// all (an unwritable ~/.reminal) the forward would serve invisibly and
+	// outlive every one of those — so don't serve; fail and say why.
+	if err := t.recordForward(); err != nil {
+		return fmt.Errorf("port %d: could not record the forward: %w", t.port, err)
+	}
+	return nil
+}
+
+// recordForward writes this forward's active record. It returns an error only
+// when the record cannot be written at all (an unwritable ~/.reminal) — the
+// forward must not serve then, since nothing could list it, de-duplicate it,
+// or stop it. A keystore that cannot seal the PIN right now is NOT an error:
+// the record goes to disk without the PIN and resealIfNeeded re-writes it once
+// the keystore is available.
+func (t *Tunnel) recordForward() error {
+	sealed, err := session.WriteActiveReport(t.activeRecord())
+	if err != nil {
+		return err
+	}
+	t.pinUnsealed.Store(t.pin != "" && !sealed)
+	return nil
+}
+
+// resealIfNeeded re-writes the record with its PIN if an earlier write could
+// not seal it (the keystore was locked at the time). Called on each tick of
+// the reconnect loop, so a forward that started while the keystore was locked
+// gets its PIN into the record as soon as the keystore opens — rather than
+// leaving the owner's open link landing on the gate with no PIN to show.
+func (t *Tunnel) resealIfNeeded() {
+	if !t.pinUnsealed.Load() {
+		return
+	}
+	if sealed, err := session.WriteActiveReport(t.activeRecord()); err == nil && sealed {
+		t.pinUnsealed.Store(false)
 	}
 }
 
@@ -863,10 +936,24 @@ func (t *Tunnel) handleTunnelReq(conn *websocket.Conn, payload, bodyReqID string
 		// when this request is abandoned; bodyReqID is the key the loop used.
 		defer func() {
 			t.reqBodiesMu.Lock()
-			if t.reqBodies[bodyReqID] == bodyCh {
+			// ours is true only when this channel is still the one registered
+			// under bodyReqID — i.e. no other path (handleTunnelReqBody's final
+			// chunk, a displacing reuse of the req_id, or teardown's
+			// closeAllReqBodies) has already taken it over and closed it. Taking
+			// it out of the map under the lock makes us its sole owner.
+			ours := t.reqBodies[bodyReqID] == bodyCh
+			if ours {
 				delete(t.reqBodies, bodyReqID)
 			}
 			t.reqBodiesMu.Unlock()
+			// Once it is out of the map, handleTunnelReqBody can no longer reach
+			// it to close it on the final chunk, so a request rejected before its
+			// body finished would leave the drain below blocking forever. Close
+			// it ourselves — but only when we were the one who removed it, so we
+			// never double-close one of the paths above already closed.
+			if ours {
+				close(bodyCh)
+			}
 			for range bodyCh {
 			}
 		}()

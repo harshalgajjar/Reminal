@@ -391,9 +391,17 @@ var harnessLimitNotices = map[string][]limitNotice{
 		// ("Fast mode disabled · Out of usage credits" is not one: fast mode
 		// goes off and the session carries on; nor is "Continue now at lower
 		// priority …", an option that keeps it going.)
-		`couldn.?tresetyour5-hourlimitwiththislogin(?:·run/login,thentryagain)?`,
-		`a5-hourlimitresetisn.?tavailablerightnow`,
+		// Claude Code 2.1.267 calls the limit reset a session limit's
+		// ("A session-limit reset isn't available right now.", "Couldn't
+		// reset your session limit right now · try again in a moment").
+		`couldn.?tresetyour(?:5-hour|session)limitwiththislogin(?:·run/login,thentryagain)?`,
+		`a(?:5-hour|session-)limitresetisn.?tavailablerightnow`,
+		`couldn.?tresetyoursessionlimitrightnow(?:·tryagaininamoment)?`,
 		`automaticcontinuestoppedafterrepeatedusagelimithits(?:·thistaskwillnotresumeonitsown\(/rate-limit-optionstotryagain\))?`,
+		// Claude Code 2.1.267: an automatic continue that will not run, the
+		// reset too far out or the setting turned off.
+		`automaticcontinuestopped·theusagelimitnowresetsmorethan24hoursout,sothistaskwillnotresumeonitsown\(/rate-limit-optionstowaitanyway\)`,
+		`automaticcontinuewasturnedoff·thistaskwillnotresumeonitsown(?:\(/rate-limit-optionstowaitanyway\))?`,
 		`paused·usagelimit`,
 		// Claude Code 2.1.326 words it "Fast limit reached, fast mode
 		// paused · resets in 2h". ("Fast mode is busy right now" is not
@@ -434,8 +442,12 @@ var harnessLimitNotices = map[string][]limitNotice{
 			`usagecreditsareoff`,
 			`yourorganization.?susagecreditcapisreachedforthisperiod(?:\.contactyouradmintoraiseit)?`,
 			// (2.1.330 words the going on "set to continue automatically",
-			// with no "esc to cancel" after it.)
-			`usagelimitreached(?:again)?(?:·continuingautomatically(?:at`+limitWhen+`|in`+limitWait+`)?·esctocancel|·settocontinueautomatically(?:at`+limitWhen+`|in`+limitWait+`)?)?`,
+			// with no "esc to cancel" after it. 2.1.267 may say "when it
+			// resets" or "shortly" for the time, "esc or type to cancel", and
+			// "again after you continued", which the setting no longer ends.)
+			`usagelimitreached(?:again(?:afteryoucontinued)?)?(?:·continuing(?:automatically(?:at`+limitWhen+`|in`+limitWait+`|whenitresets|shortly)?|shortly)`+
+				`·(?:esc(?:ortype)?tocancel|theautomatic-continuesettingnolongerendsthiswait\(escor/rate-limit-optionsstillcan\))`+
+				`|·settocontinueautomatically(?:at`+limitWhen+`|in`+limitWait+`)?)?`,
 			`(?:fable|opus|sonnet)limitreached`,
 			// Claude Code 2.1.312: extra usage, a model's own limit, and its
 			// organization's — words an answer may say too (review).
