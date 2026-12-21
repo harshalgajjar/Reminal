@@ -1480,8 +1480,36 @@ func (linuxWindows) typeText(w winInfo, text string) error {
 	if !have("xdotool") {
 		return fmt.Errorf("install xdotool for input control")
 	}
-	_, err := run("xdotool", "type", "--clearmodifiers", "--", text)
+	_, err := runTimeoutEnv(runCeiling, utf8CtypeEnv(os.Environ()), "xdotool", "type", "--clearmodifiers", "--", text)
 	return err
+}
+
+// utf8CtypeEnv is env with xdotool told to read its text as UTF-8, which Go's
+// strings always are. xdotool decodes the text in the locale it is given: a
+// host may run reminal with none, and in the C locale xdotool typed only
+// up to the first non-ASCII character ("héllo" sent "h"). A UTF-8 locale
+// already in force is left as it is.
+func utf8CtypeEnv(env []string) []string {
+	get := func(k string) string {
+		v := ""
+		for _, e := range env {
+			if strings.HasPrefix(e, k+"=") {
+				v = e[len(k)+1:]
+			}
+		}
+		return v
+	}
+	l := get("LC_ALL")
+	if l == "" {
+		l = get("LC_CTYPE")
+	}
+	if l == "" {
+		l = get("LANG")
+	}
+	if l = strings.ToLower(l); strings.Contains(l, "utf-8") || strings.Contains(l, "utf8") {
+		return env
+	}
+	return append(env[:len(env):len(env)], "LC_ALL=C.UTF-8")
 }
 
 var linuxKeySyms = map[string]string{
