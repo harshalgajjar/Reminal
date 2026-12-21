@@ -1015,6 +1015,11 @@ func splitKeyChord(name string) (mods []string, base string) {
 	if ch, ok := strings.CutPrefix(name, "ctrl-"); ok && len(ch) == 1 {
 		return []string{"ctrl"}, ch
 	}
+	// The + key is itself a base ("ctrl++", "+"): split what comes before it.
+	if plus, ok := strings.CutSuffix(name, "+"); ok && (plus == "" || strings.HasSuffix(plus, "+")) {
+		mods, _ = splitKeyChord(plus + "x")
+		return mods, "+"
+	}
 	parts := strings.Split(name, "+")
 	if len(parts) == 1 {
 		return nil, name

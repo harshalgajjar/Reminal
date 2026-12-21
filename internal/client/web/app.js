@@ -14326,7 +14326,30 @@
       Delete: 'forwarddelete', ArrowUp: 'up', ArrowDown: 'down',
       ArrowLeft: 'left', ArrowRight: 'right', ' ': 'space',
       Home: 'home', End: 'end', PageUp: 'pageup', PageDown: 'pagedown',
+      // F-keys go to the window too, rather than reloading (F5) or going full
+      // screen (F11) in the viewer's browser.
+      F1: 'f1', F2: 'f2', F3: 'f3', F4: 'f4', F5: 'f5', F6: 'f6',
+      F7: 'f7', F8: 'f8', F9: 'f9', F10: 'f10', F11: 'f11', F12: 'f12',
     };
+
+    // winKeyChord is a keydown as the chord the focused window is sent
+    // (cmd+C, ctrl+shift+T, cmd+left), or '' when the key is no chord: a
+    // plain special key, or a character typed as text. A shortcut is cmd,
+    // ctrl or alt held; Shift alone makes one only on a special key (Shift+Tab,
+    // Shift+arrows selecting text), as Shift+a is just an uppercase character.
+    // Shift on a special key used to be dropped, so Shift+Tab went forward
+    // and Shift+arrows only moved the caret.
+    function winKeyChord(e) {
+      const sp = WIN_SPECIAL_KEYS[e.key];
+      const shortcut = e.metaKey || e.ctrlKey || e.altKey;
+      if (!(shortcut && (sp || e.key.length === 1)) && !(sp && e.shiftKey)) return '';
+      const mods = [];
+      if (e.metaKey) mods.push('cmd');
+      if (e.ctrlKey) mods.push('ctrl');
+      if (e.altKey) mods.push('alt');
+      if (e.shiftKey) mods.push('shift');
+      return mods.join('+') + '+' + (sp || e.key.toLowerCase());
+    }
 
     function focusPane(id) {
       focusedPaneId = id;
@@ -17100,19 +17123,13 @@
     wkey.addEventListener('keydown', (e) => {
       if (!focusedPaneId) return;
       const sp = WIN_SPECIAL_KEYS[e.key];
-      // A shortcut (cmd/ctrl/alt held) is forwarded to the focused remote window
-      // as a chord — cmd+C, ctrl+shift+T, cmd+left — and the browser's own copy /
-      // paste / zoom is suppressed so the keystroke lands on the remote, not here.
-      // (Shift alone is not a shortcut: Shift+a is just an uppercase character.)
-      const shortcut = e.metaKey || e.ctrlKey || e.altKey;
-      if (shortcut && (sp || e.key.length === 1)) {
+      // A chord is forwarded to the focused remote window (winKeyChord), and
+      // the browser's own copy / paste / zoom is suppressed so the keystroke
+      // lands on the remote, not here.
+      const chord = winKeyChord(e);
+      if (chord) {
         e.preventDefault();
-        const mods = [];
-        if (e.metaKey) mods.push('cmd');
-        if (e.ctrlKey) mods.push('ctrl');
-        if (e.altKey) mods.push('alt');
-        if (e.shiftKey) mods.push('shift');
-        sendWin('window_input', { id: focusedPaneId, kind: 'key', special: mods.join('+') + '+' + (sp || e.key.toLowerCase()) });
+        sendWin('window_input', { id: focusedPaneId, kind: 'key', special: chord });
         return;
       }
       if (sp) { e.preventDefault(); sendWin('window_input', { id: focusedPaneId, kind: 'key', special: sp }); return; }

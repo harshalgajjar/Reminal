@@ -339,7 +339,8 @@ var harnessLoginScreens = map[string][]loginRow{
 		// Its device-code steps are its only together: the first, then the second
 		// within the next few rows (the link between them). One numbered step
 		// alone is an agent's own list.
-		loginThen(`1\.openthislinkinyourbrowserandsignin`, `2\.enterthisone-timecodeafteryouaresignedin`),
+		// 0.177 ends the second "(expires in 15 minutes)".
+		loginThen(`1\.openthislinkinyourbrowserandsignin`, `2\.enterthisone-timecodeafteryouaresignedin(?:\(expiresin[0-9]{1,3}minutes\))?`),
 		// Codex 0.170.0 signing in to a provider's gateway: its steps the
 		// same way, and its heading with the first step below it.
 		loginThen(`1\.openthislinkinabrowser`, `2\.enterthisone-timecodewhenprompted`),

@@ -655,6 +655,8 @@ var darwinKeyCodes = map[string]int{
 	"delete": 51, "forwarddelete": 117, "escape": 53,
 	"left": 123, "right": 124, "down": 125, "up": 126,
 	"home": 115, "end": 119, "pageup": 116, "pagedown": 121,
+	"f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97,
+	"f7": 98, "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111,
 }
 
 // darwinModifiers renders our neutral modifier names as an AppleScript
@@ -1480,8 +1482,36 @@ func (linuxWindows) typeText(w winInfo, text string) error {
 	if !have("xdotool") {
 		return fmt.Errorf("install xdotool for input control")
 	}
-	_, err := run("xdotool", "type", "--clearmodifiers", "--", text)
+	_, err := runTimeoutEnv(runCeiling, utf8CtypeEnv(os.Environ()), "xdotool", "type", "--clearmodifiers", "--", text)
 	return err
+}
+
+// utf8CtypeEnv is env with xdotool told to read its text as UTF-8, which Go's
+// strings always are. xdotool decodes the text in the locale it is given: a
+// host may run reminal with none, and in the C locale xdotool typed only
+// up to the first non-ASCII character ("héllo" sent "h"). A UTF-8 locale
+// already in force is left as it is.
+func utf8CtypeEnv(env []string) []string {
+	get := func(k string) string {
+		v := ""
+		for _, e := range env {
+			if strings.HasPrefix(e, k+"=") {
+				v = e[len(k)+1:]
+			}
+		}
+		return v
+	}
+	l := get("LC_ALL")
+	if l == "" {
+		l = get("LC_CTYPE")
+	}
+	if l == "" {
+		l = get("LANG")
+	}
+	if l = strings.ToLower(l); strings.Contains(l, "utf-8") || strings.Contains(l, "utf8") {
+		return env
+	}
+	return append(env[:len(env):len(env)], "LC_ALL=C.UTF-8")
 }
 
 var linuxKeySyms = map[string]string{
@@ -1489,6 +1519,10 @@ var linuxKeySyms = map[string]string{
 	"delete": "BackSpace", "forwarddelete": "Delete", "escape": "Escape",
 	"left": "Left", "right": "Right", "down": "Down", "up": "Up",
 	"home": "Home", "end": "End", "pageup": "Prior", "pagedown": "Next",
+	"f1": "F1", "f2": "F2", "f3": "F3", "f4": "F4", "f5": "F5", "f6": "F6",
+	"f7": "F7", "f8": "F8", "f9": "F9", "f10": "F10", "f11": "F11", "f12": "F12",
+	// xdotool splits its argument on "+", so the + key goes by its name.
+	"+": "plus",
 }
 
 func (linuxWindows) key(w winInfo, name string) error {
