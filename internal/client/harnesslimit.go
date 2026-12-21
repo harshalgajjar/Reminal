@@ -410,6 +410,16 @@ var harnessLimitNotices = map[string][]limitNotice{
 		// Claude Code 2.1.317: a goal paused at its limit, waiting for a
 		// message after the reset or going on by itself then.
 		`goalpaused·usagelimitreached(?:·sendamessageafteritresetstocontinue|·continuesautomaticallywhenitresets)?`,
+		// Claude Code 2.1.267: lower-priority mode ended, at the weekly
+		// limit, its allowance used, no longer available, or no room for a
+		// while: new messages wait for the usage limit. (Its "/low-priority
+		// again after <time>" is when to try the mode again, not the reset.
+		// "Extra usage is now covering your requests · lower-priority mode
+		// ended" is not one: the session goes on.)
+		`lower-prioritymodeended·youhavereachedyourweeklyusagelimit`,
+		`you.?veusedthisweek.?slower-priorityallowance·lower-prioritymodeended;itisofferedagainafteryourweeklylimitresets`,
+		`lower-prioritymodeisnolongeravailable·ithasended;newmessageswaitforyourusagelimittoreset`,
+		`noroomforlower-priorityworkforawhile·lower-prioritymodestopped;newmessageswaitforyourusagelimittoreset(?:·/low-priorityagainafter`+limitWhen+`)?`,
 		// Claude Code 2.1.317: a group's pooled budget on the Claude apps
 		// gateway, with the day and time it resets (UTC).
 		`thisrequestexceedsyourgroup.?sbudget\.askyourorganization.?sadminstoraiseit,ortryagainafteritresetson`+limitWhen,
