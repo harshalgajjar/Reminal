@@ -23,8 +23,8 @@ import (
 func TestSessionsFollowTheDaemonOntoItsBinaryWhenNobodyTypes(t *testing.T) {
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	recs := []session.Active{
-		{ID: "UNSAID01", PID: 101},                                                            // from before sessions said: behind, quiet
-		{ID: "OLDQUIET", PID: 102, Version: "3.22.59"},                                        // behind, quiet
+		{ID: "UNSAID01", PID: 101},                     // from before sessions said: behind, quiet
+		{ID: "OLDQUIET", PID: 102, Version: "3.22.59"}, // behind, quiet
 		{ID: "OLDTYPED", PID: 103, Version: "3.22.59", LastInput: now.Add(-30 * time.Second)}, // behind, typed just now
 		{ID: "SAMEVER1", PID: 104, Version: "3.22.61"},                                        // on this one
 		{ID: "NEWERVER", PID: 105, Version: "3.22.70"},                                        // on a newer one: never moved back
