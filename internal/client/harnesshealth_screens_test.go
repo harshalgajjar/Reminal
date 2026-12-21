@@ -44,6 +44,8 @@ func TestAgentsLoginScreensAsTheyDrawThem(t *testing.T) {
 		{"codex-menu", "codex", true},
 		{"codex-other", "codex", true},
 		{"codex-key", "codex", true},
+		// Codex 0.177: signing in by device code (as its TUI draws it).
+		{"codex-device", "codex", true},
 		// Gemini CLI 0.62.0: no way to sign in chosen; its Google sign-in
 		// asking for the code; its API key dialog; a key it cannot use.
 		{"gemini-first-start", "gemini", true},
