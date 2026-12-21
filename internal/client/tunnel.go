@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -151,6 +152,12 @@ type Tunnel struct {
 	schemeMu sync.Mutex
 	scheme   string // "" (unknown), "http", or "https"
 	addr     string // "" (unknown), else the loopback host:port that answered
+
+	// pinUnsealed is set when the forward's record was written without its PIN
+	// because the keystore could not seal it at the time (see recordForward).
+	// resealIfNeeded re-writes the record with the PIN once the keystore is
+	// available, on the reconnect loop's tick.
+	pinUnsealed atomic.Bool
 
 	// connMu guards conn so the signal handler can close the live WS
 	// the moment stop fires, instead of waiting up to 60s for the read
@@ -480,7 +487,13 @@ func (t *Tunnel) Run() error {
 	if t.startedAt.IsZero() {
 		t.startedAt = time.Now() // a resumed forward keeps its original start time
 	}
-	_ = session.WriteActive(t.activeRecord())
+	// The record is the only place `reminal list`, the duplicate check, and
+	// `reminal stop <port>` can find this forward. If it cannot be written at
+	// all (an unwritable ~/.reminal) the forward would serve invisibly and
+	// outlive every one of those — so don't serve; fail and say why.
+	if err := t.recordForward(); err != nil {
+		return fmt.Errorf("port %d: could not record the forward: %w", t.port, err)
+	}
 	defer func() { _ = session.ClearActive(t.sessionID) }()
 
 	sigCh := make(chan os.Signal, 1)
@@ -550,6 +563,10 @@ func (t *Tunnel) Run() error {
 			return nil
 		default:
 		}
+		// If the PIN could not be sealed into the record at startup (keystore
+		// locked), try again now that another connection cycle has come round —
+		// by now the keystore is usually open.
+		t.resealIfNeeded()
 		start := time.Now()
 		err := t.runConnection(stop)
 		select {
@@ -607,6 +624,35 @@ func (t *Tunnel) activeRecord() session.Active {
 		Port:         t.port,
 		Name:         t.name,
 		Version:      t.version, // marks this forward as hot-swap-capable (see Active.Version)
+	}
+}
+
+// recordForward writes this forward's active record. It returns an error only
+// when the record cannot be written at all (an unwritable ~/.reminal) — the
+// forward must not serve then, since nothing could list it, de-duplicate it,
+// or stop it. A keystore that cannot seal the PIN right now is NOT an error:
+// the record goes to disk without the PIN and resealIfNeeded re-writes it once
+// the keystore is available.
+func (t *Tunnel) recordForward() error {
+	sealed, err := session.WriteActiveReport(t.activeRecord())
+	if err != nil {
+		return err
+	}
+	t.pinUnsealed.Store(t.pin != "" && !sealed)
+	return nil
+}
+
+// resealIfNeeded re-writes the record with its PIN if an earlier write could
+// not seal it (the keystore was locked at the time). Called on each tick of
+// the reconnect loop, so a forward that started while the keystore was locked
+// gets its PIN into the record as soon as the keystore opens — rather than
+// leaving the owner's open link landing on the gate with no PIN to show.
+func (t *Tunnel) resealIfNeeded() {
+	if !t.pinUnsealed.Load() {
+		return
+	}
+	if sealed, err := session.WriteActiveReport(t.activeRecord()); err == nil && sealed {
+		t.pinUnsealed.Store(false)
 	}
 }
 
