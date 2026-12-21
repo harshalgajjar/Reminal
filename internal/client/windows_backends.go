@@ -655,6 +655,8 @@ var darwinKeyCodes = map[string]int{
 	"delete": 51, "forwarddelete": 117, "escape": 53,
 	"left": 123, "right": 124, "down": 125, "up": 126,
 	"home": 115, "end": 119, "pageup": 116, "pagedown": 121,
+	"f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97,
+	"f7": 98, "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111,
 }
 
 // darwinModifiers renders our neutral modifier names as an AppleScript
@@ -1517,6 +1519,8 @@ var linuxKeySyms = map[string]string{
 	"delete": "BackSpace", "forwarddelete": "Delete", "escape": "Escape",
 	"left": "Left", "right": "Right", "down": "Down", "up": "Up",
 	"home": "Home", "end": "End", "pageup": "Prior", "pagedown": "Next",
+	"f1": "F1", "f2": "F2", "f3": "F3", "f4": "F4", "f5": "F5", "f6": "F6",
+	"f7": "F7", "f8": "F8", "f9": "F9", "f10": "F10", "f11": "F11", "f12": "F12",
 	// xdotool splits its argument on "+", so the + key goes by its name.
 	"+": "plus",
 }
