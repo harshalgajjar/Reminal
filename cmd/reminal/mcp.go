@@ -43,6 +43,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"reminal/internal/client"
@@ -109,6 +110,8 @@ type mcpServer struct {
 	// because web viewers need the same list and they reach it through the
 	// reminal agent, which is a different process tree entirely.
 	notes map[uint32][]mcpNote
+	// notesMu lets one window-notes tool call run at a time (callTool).
+	notesMu sync.Mutex
 }
 
 func newMCPServer() *mcpServer {
@@ -689,6 +692,13 @@ func (s *mcpServer) callTool(name string, args map[string]any) (string, error) {
 	if runtime.GOOS != "darwin" && mcpMacOnlyTools[name] {
 		return "", errors.New("window notes are macOS-only for now")
 	}
+	// Tool calls run side by side (serveMCP). The window-notes tools change
+	// this process's notes, badge helper and reply cursor in steps that must
+	// not interleave with another's, so they take turns; no other tool waits.
+	if mcpMacOnlyTools[name] || name == "read_replies" {
+		s.notesMu.Lock()
+		defer s.notesMu.Unlock()
+	}
 	switch name {
 	case "list_windows":
 		bin, err := client.OverlayHelperPath()
@@ -900,11 +910,31 @@ func serveMCP(in *os.File, w io.Writer) error {
 	reply := func(id json.RawMessage, result any) {
 		send(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
 	}
+	// Tool calls run beside the reader (see tools/call below). calls says how
+	// many are running; callsWG lets the server wait for them as it returns.
+	var calls atomic.Int64
+	var callsWG sync.WaitGroup
+	// Answers still to come are sent before the server returns, unless the
+	// client has gone and they take too long.
+	defer func() {
+		done := make(chan struct{})
+		go func() { callsWG.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(mcpCallsStopWait):
+		}
+	}()
 	// A swap onto a new binary never happens while this process holds notes
 	// of its own: with no daemon to keep them, exec would drop them and the
 	// badge helper with them.
 	mcpIdle = func() {
 		if !srv.daemonOwned && srv.hasNotes() {
+			return
+		}
+		// Never swap with a call running: its answer would be lost with
+		// this image. Only the reader starts calls, and it is the one here,
+		// so none can start before this returns.
+		if calls.Load() > 0 {
 			return
 		}
 		// Held across the swap so the tool list watch is never part way
@@ -1000,46 +1030,18 @@ func serveMCP(in *os.File, w io.Writer) error {
 			watch.listed(toolsKey(tools))
 			reply(msg.ID, map[string]any{"tools": tools})
 		case "tools/call":
-			var p struct {
-				Name      string         `json:"name"`
-				Arguments map[string]any `json:"arguments"`
-			}
-			_ = json.Unmarshal(msg.Params, &p)
-			// The browser tools answer in content blocks of their own (a
-			// screenshot is an image).
-			var blocks []any
-			var text string
-			var err error
-			if strings.HasPrefix(p.Name, "browser_") {
-				blocks, err = mcpBrowser(p.Name, p.Arguments)
-			} else {
-				text, err = srv.callTool(p.Name, p.Arguments)
-			}
-			// A version-skew warning, when present, rides as its OWN content
-			// block — never inlined into the result text, which for some tools is
-			// JSON the agent parses.
-			warn := schemaStaleWarning()
-			if warn == "" {
-				// No provable version skew — but the client may still be working
-				// from a list an earlier process gave it.
-				warn = cacheReuseWarning()
-			}
-			content := make([]any, 0, 2)
-			if warn != "" {
-				content = append(content, map[string]any{"type": "text", "text": warn})
-			}
-			if err != nil {
-				// Tool failures are results, not protocol errors — the model
-				// should see them and be able to correct course.
-				content = append(content, map[string]any{"type": "text", "text": "Error: " + err.Error()})
-				reply(msg.ID, map[string]any{"content": content, "isError": true})
-			} else if blocks != nil {
-				content = append(content, blocks...)
-				reply(msg.ID, map[string]any{"content": content})
-			} else {
-				content = append(content, map[string]any{"type": "text", "text": text})
-				reply(msg.ID, map[string]any{"content": content})
-			}
+			// Each call runs on its own, and the loop goes on reading: one
+			// that takes minutes must not hold up a ping or another call
+			// sent after it. Counted before it starts, here on the reading
+			// side, so the idle hook above never sees none running while
+			// one is about to.
+			calls.Add(1)
+			callsWG.Add(1)
+			go func() {
+				defer callsWG.Done()
+				defer calls.Add(-1)
+				answerToolCall(srv, msg, send, reply)
+			}()
 		default:
 			if len(msg.ID) == 0 {
 				return // a notification; nothing to answer
@@ -1051,6 +1053,98 @@ func serveMCP(in *os.File, w io.Writer) error {
 		}
 	})
 	return nil
+}
+
+// mcpCallsStopWait bounds how long the server, once the client has closed
+// stdin, waits for calls still running to send their answers.
+var mcpCallsStopWait = 10 * time.Second
+
+// mcpProgressEvery is how often a running call whose request carried a
+// progress token tells the client it is still going. A client that gives up
+// on a call it has heard nothing about for a while keeps waiting on one that
+// says so. A variable so a test need not wait that long.
+var mcpProgressEvery = 30 * time.Second
+
+// mcpRunTool runs one tool and returns its answer: content blocks of its own
+// (the browser tools: a screenshot is an image) or text. A variable so a test
+// can add a tool the real list does not have.
+var mcpRunTool = func(srv *mcpServer, name string, args map[string]any) ([]any, string, error) {
+	if strings.HasPrefix(name, "browser_") {
+		blocks, err := mcpBrowser(name, args)
+		return blocks, "", err
+	}
+	text, err := srv.callTool(name, args)
+	return nil, text, err
+}
+
+// answerToolCall runs one tools/call and sends its answer. It runs beside the
+// request reader, so everything it sends goes through send and reply, the
+// one locked way out.
+func answerToolCall(srv *mcpServer, msg rpcMessage, send func(map[string]any), reply func(json.RawMessage, any)) {
+	var p struct {
+		Name      string         `json:"name"`
+		Arguments map[string]any `json:"arguments"`
+		Meta      struct {
+			ProgressToken json.RawMessage `json:"progressToken"`
+		} `json:"_meta"`
+	}
+	_ = json.Unmarshal(msg.Params, &p)
+	stopProgress := mcpSendProgress(p.Meta.ProgressToken, send)
+	blocks, text, err := mcpRunTool(srv, p.Name, p.Arguments)
+	// No progress may follow the answer.
+	stopProgress()
+	// A version-skew warning, when present, rides as its OWN content
+	// block — never inlined into the result text, which for some tools is
+	// JSON the agent parses.
+	warn := schemaStaleWarning()
+	if warn == "" {
+		// No provable version skew — but the client may still be working
+		// from a list an earlier process gave it.
+		warn = cacheReuseWarning()
+	}
+	content := make([]any, 0, 2)
+	if warn != "" {
+		content = append(content, map[string]any{"type": "text", "text": warn})
+	}
+	if err != nil {
+		// Tool failures are results, not protocol errors — the model
+		// should see them and be able to correct course.
+		content = append(content, map[string]any{"type": "text", "text": "Error: " + err.Error()})
+		reply(msg.ID, map[string]any{"content": content, "isError": true})
+	} else if blocks != nil {
+		content = append(content, blocks...)
+		reply(msg.ID, map[string]any{"content": content})
+	} else {
+		content = append(content, map[string]any{"type": "text", "text": text})
+		reply(msg.ID, map[string]any{"content": content})
+	}
+}
+
+// mcpSendProgress tells the client, every mcpProgressEvery, that the call
+// whose request carried token is still running, counting up each time. It
+// returns a stop that ends the ticks and returns only once no more can be
+// sent. A request with no token asked for none, and gets none.
+func mcpSendProgress(token json.RawMessage, send func(map[string]any)) (stop func()) {
+	if len(token) == 0 || string(token) == "null" {
+		return func() {}
+	}
+	quit, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		t := time.NewTicker(mcpProgressEvery)
+		defer t.Stop()
+		for n := 1; ; n++ {
+			select {
+			case <-quit:
+				return
+			case <-t.C:
+				send(map[string]any{"jsonrpc": "2.0", "method": "notifications/progress", "params": map[string]any{
+					"progressToken": token, "progress": n, "message": "still running",
+				}})
+			}
+		}
+	}()
+	return func() { close(quit); <-stopped }
 }
 
 // mcpParseLine reads one request line. One that is not a request is answered

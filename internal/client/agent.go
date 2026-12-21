@@ -985,15 +985,10 @@ func (a *Agent) run() error {
 	// keep the same value.
 	if !a.resumed {
 		a.startedAt = time.Now()
-	} else if a.name == "" {
-		// On Unix, hot-restart preserves the PID, so the prior record is
-		// still on disk and valid — recover the user-set name from it. On
-		// Windows the name arrives via the resume env instead (the old
-		// record's pid is dead by now, so reading it back is unreliable);
-		// that value was applied in the constructor, making this a no-op.
-		if prev, err := session.ReadActiveByID(a.sessionID); err == nil {
-			a.name = prev.Name
-		}
+	} else if !a.restoring || a.name == "" {
+		// A hot restart, or a restore that has no name: what the record of
+		// the process before says (takeOverRecord).
+		a.takeOverRecord()
 	}
 	// This session's id is this process's while it runs (restoreguard.go):
 	// nothing restores it meanwhile. Best effort — a Windows hot restart's
@@ -1781,6 +1776,39 @@ func (a *Agent) sayConnectingUntilReady(stop <-chan struct{}) {
 			return
 		case <-t.C:
 		}
+	}
+}
+
+// takeOverRecord reads back, on a hot restart, what the session's record
+// says that the restart does not hand over itself. On Unix, hot-restart
+// preserves the PID, so the prior record is still on disk and valid. On
+// Windows the name arrives via the resume env instead; that value was
+// applied in the constructor. The old record's pid may be dead there by
+// now, so it is read without the liveness pruning of ReadActiveByID: it is
+// still this session's own record. A restore's record is a dead process's
+// and is read as before, only while that process is alive.
+//
+// When the session was last active and when a person last typed come from
+// the record too: the new image starts with neither, and its first record
+// (written right after this) said idle since the session started, and
+// never typed in. A session used minutes before a restart then listed as
+// idle for weeks, and one typed into a moment before read as quiet to the
+// daemon moving sessions onto a newer binary (followQuiet).
+func (a *Agent) takeOverRecord() {
+	prev, ok := session.PeekActiveByID(a.sessionID)
+	if !ok || prev.ID != a.sessionID || (a.restoring && !prev.Alive()) {
+		return
+	}
+	a.metaMu.Lock()
+	defer a.metaMu.Unlock()
+	if a.name == "" {
+		a.name = prev.Name
+	}
+	if prev.LastActivity.After(a.lastActivity) {
+		a.lastActivity = prev.LastActivity
+	}
+	if prev.LastInput.After(a.lastInput) {
+		a.lastInput = prev.LastInput
 	}
 }
 

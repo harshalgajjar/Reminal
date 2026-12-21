@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	"reminal/internal/client"
 	"reminal/internal/session"
 )
 
@@ -297,8 +298,12 @@ func notifyType(payload []byte) string {
 // runs inside that session, or its enclosing session cannot be told. A
 // conversation id is what a session types when it is restored, so one
 // session's hook never names another's (REMINAL_SESSION set by hand to
-// another session's id).
-var convOwnSession = func(id string) bool { return convAllowed(session.Enclosing(), id) }
+// another session's id). Nor does a one-off run of an agent inside it
+// (claude -p from pi's shell tool): it fires the session's hooks, and its
+// conversation is not the session's (client.HookFromOneShot).
+var convOwnSession = func(id string) bool {
+	return convAllowed(session.Enclosing(), id) && !client.HookFromOneShot()
+}
 
 // convAllowed: a hook in session enclosing may write session id's conversation.
 func convAllowed(enclosing, id string) bool {

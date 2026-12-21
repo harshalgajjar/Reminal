@@ -74,13 +74,19 @@ func ReadAgentTranscript(pid int, timeout ...time.Duration) (string, bool, error
 }
 
 func (a *Agent) handleTranscriptControl() (string, error) {
-	text, truncated := clipTranscript(a.plaintextTranscript(), maxTranscriptBytes)
-	if scr := a.programScreenText(); scr != "" {
-		// A full-screen program — and an agent's TUI, which draws the spaces
-		// between words as cursor moves — paints with cursor moves, not
-		// lines: its stream, stripped, is fragments run together. What it
-		// shows is the screen itself.
-		text, truncated = clipTranscript(text+"\n\n--- the screen now ---\n"+scr, maxTranscriptBytes)
+	var text string
+	var truncated bool
+	if hist, screen, ok := a.terminalText(); ok {
+		// Its own copy of the terminal: what scrolled off, then the screen,
+		// as shown. A full-screen program's or an agent's screen is marked as
+		// the screen now; a shell's simply follows what scrolled off.
+		joined := hist + "\n" + screen
+		if a.programScreenText() != "" {
+			joined = hist + "\n\n--- the screen now ---\n" + screen
+		}
+		text, truncated = clipTranscript(strings.Trim(joined, "\n"), maxTranscriptBytes)
+	} else {
+		text, truncated = clipTranscript(a.plaintextTranscript(), maxTranscriptBytes)
 	}
 	body, err := json.Marshal(struct {
 		Text      string `json:"text"`
@@ -101,7 +107,11 @@ func (a *Agent) handleSearchControl(pattern string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("invalid regex: %w", err)
 	}
-	hits := transcriptHits(a.plaintextTranscript(), re)
+	text := a.plaintextTranscript()
+	if hist, screen, ok := a.terminalText(); ok {
+		text = hist + "\n" + screen
+	}
+	hits := transcriptHits(text, re)
 	body, err := json.Marshal(struct {
 		Hits []string `json:"hits"`
 	}{Hits: hits})
@@ -109,6 +119,32 @@ func (a *Agent) handleSearchControl(pattern string) (string, error) {
 		return "", err
 	}
 	return string(body), nil
+}
+
+// terminalText is the session's text as its own copy of the terminal shows
+// it: what scrolled off (a line each as the program wrote it, the rows a
+// long line wrapped onto joined) and the screen's rows, styles gone and
+// trailing blanks trimmed. Not its output stream stripped of paint: a TUI
+// moves the cursor over the blanks it leaves (Claude Code's "⏺ " row), and
+// with the moves stripped the words ran together. ok is false when the
+// session keeps no copy (then the stream is all there is).
+func (a *Agent) terminalText() (history, screen string, ok bool) {
+	if a == nil {
+		return "", "", false
+	}
+	a.screenMu.Lock()
+	defer a.screenMu.Unlock()
+	if a.screen == nil {
+		return "", "", false
+	}
+	lines := func(rows []string) string {
+		out := make([]string, len(rows))
+		for i, r := range rows {
+			out[i] = strings.TrimRight(stripANSI(r), " ")
+		}
+		return strings.TrimRight(strings.Join(out, "\n"), "\n")
+	}
+	return lines(a.screen.History()), lines(strings.Split(a.screen.Render(), "\n")), true
 }
 
 // programScreenText is what a full-screen program or an agent has on the
