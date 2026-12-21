@@ -48,7 +48,40 @@ func TestOwnConvFromWhatWasTypedAndHowItWasStarted(t *testing.T) {
 		{"continue with nothing typed: not never-sent", "claude", []string{"claude", "--continue"}, "", "", time.Time{}, 0, false, "", false},
 	}
 	for _, c := range cases {
-		conv, noTurn := ownConv(c.prog, c.args, c.matched, c.hook, c.hookAt, start, c.sent, c.hookThere)
+		conv, noTurn := ownConv(c.prog, c.args, c.matched, c.hook, c.hookAt, start, c.sent, c.hookThere, true)
+		if conv != c.conv || noTurn != c.noTurn {
+			t.Errorf("%s: got %q noTurn %v, want %q %v", c.name, conv, noTurn, c.conv, c.noTurn)
+		}
+	}
+}
+
+// An agent older than the process serving its session (it ran through a
+// hot restart: restart --all, an upgrade's move) was typed into before this
+// process could see it: "nothing typed since" is not known. Its own hook's
+// report of a stored conversation names it; else what the record had is
+// kept. Never the id it was launched with, nor "never sent anything" (on one
+// machine: Claude sessions saved on the id they were launched with though
+// since moved to another, and seven saved with none and "never sent", their
+// next cold restore a fresh Claude).
+func TestAnAgentThroughAHotRestartKeepsItsConversation(t *testing.T) {
+	start := time.Date(2026, 12, 18, 0, 10, 0, 0, time.UTC)
+	const launched, now = "accc9962-e7ce-4df4-8ea2-c59b581cce79", "c8acbd29-51cc-4030-b5db-7c8f345eb7d4"
+	cases := []struct {
+		name      string
+		args      []string
+		hook      string
+		hookThere bool
+		conv      string
+		noTurn    bool
+	}{
+		{"launched on one, now in another", []string{"claude", "--resume", launched}, now, true, now, false},
+		{"launched fresh, now in one", []string{"claude"}, now, true, now, false},
+		// No hook to say: the record's own is kept ("" and not noTurn).
+		{"launched fresh, no hook", []string{"claude"}, "", false, "", false},
+		{"launched on one, its hook's never stored", []string{"claude", "--resume", launched}, now, false, "", false},
+	}
+	for _, c := range cases {
+		conv, noTurn := ownConv("claude", c.args, "", c.hook, start.Add(time.Hour), start, 0, c.hookThere, false)
 		if conv != c.conv || noTurn != c.noTurn {
 			t.Errorf("%s: got %q noTurn %v, want %q %v", c.name, conv, noTurn, c.conv, c.noTurn)
 		}

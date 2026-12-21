@@ -38,6 +38,10 @@ func agentConv(prog string, pid int, sessionID string, sent []typedLine) string 
 	return conv
 }
 
+// processStarted is when this process began: a hot restart is a new one,
+// the agents in its sessions older (ownConvNow).
+var processStarted = time.Now()
+
 // liveProc is an agent's running process as a reader of its conversation
 // sees it: its pid, its working folder and when it started (each "" or zero
 // when it cannot be read), and the lines sent in its session since it
@@ -140,12 +144,23 @@ func agentLines(l *inputLine, start time.Time) []typedLine {
 // written). Otherwise, started into none, nothing of what was typed here is
 // stored (a start-up dialog answered, or nothing sent at all): noTurn, it
 // starts afresh. "" and not noTurn: started into one by other words
-// (--continue), its caller keeps what it had.
-func ownConv(prog string, args []string, matched, hook string, hookAt, started time.Time, sent int, hookThere bool) (conv string, noTurn bool) {
+// (--continue), its caller keeps what it had. sentKnown: sent counts every
+// line since the agent started; not so for an agent older than the process
+// serving its session (one that ran through a hot restart), whose earlier
+// lines that process never saw.
+func ownConv(prog string, args []string, matched, hook string, hookAt, started time.Time, sent int, hookThere, sentKnown bool) (conv string, noTurn bool) {
 	resumed := convInArgs(prog, args)
 	switch {
 	case matched != "":
 		return matched, false
+	case !sentKnown && sent == 0:
+		// What was typed before this process is not known: its hook's
+		// stored conversation, or what the record had; never the id it was
+		// launched with (it may have moved on) nor "never sent anything".
+		if hook != "" && !hookAt.Before(started) && hookThere {
+			return hook, false
+		}
+		return "", false
 	case sent == 0 && resumed != "":
 		return resumed, false
 	case sent > 0 && hook != "" && !hookAt.Before(started) && hookThere:
@@ -189,7 +204,10 @@ func (a *Agent) ownConvNow(prog string, args []string, pid int, sent []typedLine
 	p.started, _ = session.ProcStartTime(pid)
 	matched, _ := f(p)
 	hook, hookAt := session.ReadConvAt(a.sessionID)
-	conv, noTurn = ownConv(prog, args, matched, hook, hookAt, p.started, len(sent), hook != "" && hookStored(prog, hook, p.cwd, p.started))
+	// Started before this process served the session (whole seconds, read
+	// no later than it was): typed into before it could see.
+	sentKnown := p.started.IsZero() || !p.started.Add(time.Second).Before(processStarted)
+	conv, noTurn = ownConv(prog, args, matched, hook, hookAt, p.started, len(sent), hook != "" && hookStored(prog, hook, p.cwd, p.started), sentKnown)
 	if conv == "" && !noTurn {
 		if prev, err := session.PeekRestore(a.sessionID); err == nil && prev.Fg == prog && session.ValidConv(prev.Conv) {
 			conv = prev.Conv
