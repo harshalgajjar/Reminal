@@ -87,6 +87,22 @@ var limitScreens = []struct {
 	// Claude Code 2.1.330 words it "set to continue automatically".
 	{"claude", "  ⎿  Usage limit reached · set to continue automatically at 3pm\n❯ ", limitLA(2026, 10, 19, 15, 0)},
 	{"claude", "  ⎿  Usage limit reached again · set to continue automatically in 2h 5m\n❯ ", limitLA(2026, 10, 19, 12, 5)},
+	// Claude Code 2.1.267 (installed 2026-12-21, from its binary's strings):
+	// the session-limit reset (formerly "5-hour") that could not be used,
+	// the wait line with no time ("when it resets", "shortly"), its "esc or
+	// type to cancel" and "again after you continued" forms, and the
+	// automatic continue that will not run.
+	{"claude", "  ⎿  Couldn't reset your session limit with this login · run /login, then try again\n❯ ", time.Time{}},
+	{"claude", "  ⎿  A session-limit reset isn't available right now.\n❯ ", time.Time{}},
+	{"claude", "  ⎿  Couldn't reset your session limit right now · try again in a moment\n❯ ", time.Time{}},
+	{"claude", "  ⎿  Usage limit reached · continuing automatically when it resets · esc to cancel\n❯ ", time.Time{}},
+	{"claude", "  ⎿  Usage limit reached · continuing shortly · esc to cancel\n❯ ", time.Time{}},
+	{"claude", "  ⎿  Usage limit reached · continuing automatically at 3pm · esc or type to cancel\n❯ ", limitLA(2026, 10, 19, 15, 0)},
+	{"claude", "  ⎿  Usage limit reached · continuing automatically shortly · esc or type to cancel\n❯ ", time.Time{}},
+	{"claude", "  ⎿  Usage limit reached again after you continued · continuing automatically at 3pm · the automatic-continue setting no longer ends this wait (esc or /rate-limit-options still can)\n❯ ", limitLA(2026, 10, 19, 15, 0)},
+	{"claude", "  ⎿  Automatic continue stopped · the usage limit now resets more than 24 hours out, so this task will not resume on its own (/rate-limit-options to wait anyway)\n❯ ", time.Time{}},
+	{"claude", "  ⎿  Automatic continue was turned off · this task will not resume on its own (/rate-limit-options to wait anyway)\n❯ ", time.Time{}},
+	{"claude", "  ⎿  Automatic continue was turned off · this task will not resume on its own\n❯ ", time.Time{}},
 	// Claude Code 2.1.317–318: a goal paused at
 	// its limit, and a group's pooled budget on the Claude apps gateway,
 	// with when it resets.
@@ -415,6 +431,9 @@ func TestHarnessLimitIsNotConversation(t *testing.T) {
 		{"opencode", "┃  gpt-5 usage limit reached is what it printed earlier.", "a sentence that starts with a model's id and goes on"},
 		{"claude", "● Couldn't reset your 5-hour limit with this login · run /login, then try again, is the row it prints.", "an answer quoting the notice"},
 		{"claude", "● A 5-hour limit reset isn't available right now, so I waited.", "an answer quoting the notice"},
+		{"claude", "● Couldn't reset your session limit with this login · run /login, then try again, is the row it prints.", "an answer quoting the notice"},
+		{"claude", "● A session-limit reset isn't available right now, so I waited.", "an answer quoting the notice"},
+		{"claude", "● Automatic continue was turned off · this task will not resume on its own, it said, so I resent it.", "an answer quoting the notice"},
 		{"claude", "● Automatic continue stopped after repeated usage limit hits · This task will not resume on its own (/rate-limit-options to try again) is the new row.", "an answer quoting the notice"},
 		{"claude", "  - You've hit your session limit · resets 3pm", "a list item"},
 		{"claude", "  ## You've hit your session limit", "a heading"},
