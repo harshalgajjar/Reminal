@@ -72,6 +72,8 @@ func (a *Agent) noteSnapshotJoiner(viewer, snap string, paced bool, cursor uint6
 	a.snapPlain = true
 }
 
+func (a *Agent) noteJoinerSize(viewer string, cols, rows uint16) {}
+
 // snapshotJoinerIDs is who is owed a snapshot in parts, without taking them.
 func (a *Agent) snapshotJoinerIDs() []string {
 	a.snapMu.Lock()
