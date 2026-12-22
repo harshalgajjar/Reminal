@@ -9764,7 +9764,7 @@
     // made yet, or its link to that count unanswered.
     function mbbKeysGo() {
       const prev = mbbPrev, st = prev && prev.orig;
-      if (!prev || !prev.send || !st || !prev.key || prev.sid !== sessionId || switchingTo || viewOnly()) return null;
+      if (!prev || !prev.send || !st || !prev.key || prev.sid !== sessionId || switchingTo || (typeof viewOnly === 'function' && viewOnly())) return null;
       if (!prev.sock || prev.sock.readyState !== WebSocket.OPEN) return null;
       if (!termCapable() || !st.stream || !st.termSent || !st.termN || st.termOld || st.termSuperseded || st.acksDead) return null;
       if (termLastSt !== st || termLastSid !== sessionId || termProcWaiting()) return null;
