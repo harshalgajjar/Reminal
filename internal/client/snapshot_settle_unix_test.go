@@ -185,3 +185,62 @@ func TestAJoinersSnapshotWaitsForASlowRedrawWithNoSyncMarkers(t *testing.T) {
 		t.Fatal("the snapshot went before the program began its redraw")
 	}
 }
+
+// leave is the last viewer leaving (resetViewerSize) and the next one
+// connecting, so the sender streams to it again.
+func leave(r *pacedRig) {
+	r.a.resetViewerSize()
+	r.a.viewerSizeMu.Lock()
+	r.a.viewerCount = 1
+	r.a.viewerSizeMu.Unlock()
+}
+
+// A viewer that comes back, after the last one left, at the size the PTY
+// already has: nothing is resized, so there is no redraw to wait for and its
+// snapshot goes at once. A viewer at another size still resizes and waits.
+func TestAJoinerBackAtTheSizeThePTYHasIsNotResizedNorHeld(t *testing.T) {
+	r := settleRig(t)
+	r.a.takeResize(0, protocol.Message{Viewer: "v-gone", Cols: 120, Rows: 40})
+	if c, rows, err := r.a.term.Getsize(); err != nil || c != 120 || rows != 40 {
+		t.Fatalf("pty %dx%d (%v), want 120x40", c, rows, err)
+	}
+	// The last viewer leaves, long after its resize settled.
+	time.Sleep(settleCap + 50*time.Millisecond)
+	leave(r)
+	before := r.a.ptyResizedAt.Load()
+
+	r.a.takeResize(0, protocol.Message{Viewer: "v-test", Cols: 120, Rows: 40})
+	if r.a.ptyResizedAt.Load() != before {
+		t.Fatal("a join at the size the PTY has resized it")
+	}
+	start := time.Now()
+	r.join("v-test")
+	h, _ := r.part(t, firstPart(t, r))
+	took := time.Since(start)
+	if !h.Screen {
+		t.Fatalf("first: %+v, want the screen", h)
+	}
+	if took > 100*time.Millisecond {
+		t.Fatalf("the snapshot took %s, waiting for a redraw no resize asked for", took)
+	}
+
+	// Gone again; back at another size: resized, and its snapshot waits.
+	leave(r)
+	r.a.takeResize(0, protocol.Message{Viewer: "v-other", Cols: 100, Rows: 30})
+	if r.a.ptyResizedAt.Load() == before {
+		t.Fatal("a join at another size did not resize the PTY")
+	}
+	if c, rows, err := r.a.term.Getsize(); err != nil || c != 100 || rows != 30 {
+		t.Fatalf("pty %dx%d (%v), want 100x30", c, rows, err)
+	}
+	start = time.Now()
+	r.join("v-other")
+	h, _ = r.part(t, firstPart(t, r))
+	took = time.Since(start)
+	if !h.Screen {
+		t.Fatalf("first: %+v, want the screen", h)
+	}
+	if took < settleCap/2 {
+		t.Fatalf("the snapshot took %s, not waiting for the resize's redraw", took)
+	}
+}
