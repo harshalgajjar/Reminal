@@ -1470,9 +1470,10 @@ type wheelRest struct {
 }
 
 // linuxWheel turns the pixel deltas a viewer scrolls by into the whole wheel
-// notches X11 scrolls in, about 40 px each. A slow trackpad sends many deltas
-// far smaller than a notch; rounding each up to one scrolled several times
-// too far, so what is left over is kept per window until it makes a notch.
+// notches X11 scrolls in, one per wheelNotchPx. A slow trackpad sends many
+// deltas far smaller than a notch; rounding each up to one scrolled several
+// times too far, so what is left over is kept per window until it makes a
+// notch.
 type wheelCarry struct {
 	sync.Mutex
 	rest map[string]wheelRest
@@ -1481,8 +1482,14 @@ type wheelCarry struct {
 var linuxWheel = &wheelCarry{rest: map[string]wheelRest{}}
 
 const (
-	wheelNotchPx    = 40
-	wheelMaxNotches = 10 // so a fast flick can't fire a huge burst
+	// wheelNotchPx is how far one X wheel click scrolls Chromium, about 120
+	// px, so the content moves about as far as the window px scrolled by.
+	// Other apps scroll a click by their own amount; Chromium is the common
+	// case. A notch per 40 px scrolled Chromium about three times too far.
+	wheelNotchPx = 120
+	// wheelMaxNotches caps one scroll event at ten clicks, about 1200 px,
+	// so a fast flick can't fire a huge burst.
+	wheelMaxNotches = 10
 	wheelIdle       = time.Second
 )
 
