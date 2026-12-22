@@ -7,7 +7,7 @@ import (
 	"crypto/ed25519"
 	"fmt"
 	"strings"
-	"sync"
+	"time"
 
 	"reminal/internal/protocol"
 	"reminal/internal/session"
@@ -32,12 +32,37 @@ type FleetMachine struct {
 	// machine with no battery, and for one we have never heard a reading from
 	// — callers render nothing at all in that case.
 	Battery *BatterySnapshot
+	// NoAnswer: asked, and not answered within CollectFleetWithin's wait.
+	// Not offline: it may yet answer (Error says so).
+	NoAnswer bool
 }
 
 // CollectFleet lists every machine this device owns and the sessions on each.
 // The machine we are sitting at is always included. search, when set, is
 // forwarded to remote directory hosts (older hosts ignore it and still list).
+// It waits for every machine's answer (each bounded by DirectoryTimeout).
 func CollectFleet(search string) ([]FleetMachine, error) {
+	return collectFleet(search, 0)
+}
+
+// FleetWait is how long CollectFleetWithin's callers wait on the remote
+// machines. A machine that answers at all answers well inside it; one that
+// has not by then is listed as not answering (FleetMachine.NoAnswer) rather
+// than holding up the whole listing for DirectoryTimeout, or longer while
+// it keeps saying busy. Its answer is still taken when it comes, and the
+// next listing gets it (fleetAskFresh).
+const FleetWait = 2 * time.Second
+
+// CollectFleetWithin is CollectFleet that waits at most wait on the remote
+// machines: this machine is listed at once, the remotes are asked together,
+// and any that have not answered by then come back with NoAnswer set.
+func CollectFleetWithin(search string, wait time.Duration) ([]FleetMachine, error) {
+	return collectFleet(search, wait)
+}
+
+// collectFleet is CollectFleet (wait 0: wait for every machine) and
+// CollectFleetWithin.
+func collectFleet(search string, wait time.Duration) ([]FleetMachine, error) {
 	machines, err := ListOwnedMachines()
 	if err != nil {
 		return nil, err
@@ -53,31 +78,61 @@ func CollectFleet(search string) ([]FleetMachine, error) {
 		remote = append(remote, m)
 	}
 
-	type remRes struct {
-		m    OwnedMachine
-		resp protocol.DirResponse
-		err  error
-	}
-	remoteResults := make([]remRes, len(remote))
-	var wg sync.WaitGroup
+	asks := make([]*fleetAsk, len(remote))
 	for i, m := range remote {
-		wg.Add(1)
-		go func(i int, m OwnedMachine) {
-			defer wg.Done()
-			resp, qerr := queryDirectory(m.Key, DirectoryTimeout, dirQueryReq{Pattern: search})
-			remoteResults[i] = remRes{m: m, resp: resp, err: qerr}
-		}(i, m)
+		asks[i] = askFleetMachine(m.Key, search)
 	}
-	wg.Wait()
 
 	var out []FleetMachine
 	if localKey != nil {
 		out = append(out, fleetFrom(localOM, LocalDirectory(), nil, true))
 	}
-	for _, r := range remoteResults {
-		out = append(out, fleetFrom(r.m, r.resp, r.err, false))
+
+	var expired <-chan time.Time
+	if wait > 0 {
+		t := time.NewTimer(wait)
+		defer t.Stop()
+		expired = t.C
+	}
+	timedOut := false
+	for i, m := range remote {
+		if !timedOut {
+			select {
+			case <-asks[i].done:
+			case <-expired:
+				timedOut = true
+			}
+		}
+		select {
+		case <-asks[i].done:
+			out = append(out, fleetFrom(m, asks[i].answer(), asks[i].err, false))
+		default:
+			fm := fleetFrom(m, protocol.DirResponse{}, fmt.Errorf("no answer within %s; asked again by the next listing", wait), false)
+			fm.NoAnswer = true
+			out = append(out, fm)
+		}
 	}
 	return out, nil
+}
+
+// LocalFleetMachine is this machine as CollectFleet lists it, read from the
+// local registry alone: no machine is asked anything. ok is false when this
+// device has no machine identity.
+func LocalFleetMachine() (FleetMachine, bool) {
+	localKey, _ := MachinePub()
+	if localKey == nil {
+		return FleetMachine{}, false
+	}
+	localOM := OwnedMachine{Key: localKey}
+	if machines, err := ListOwnedMachines(); err == nil {
+		for _, m := range machines {
+			if m.Key.Equal(localKey) {
+				localOM = m
+				break
+			}
+		}
+	}
+	return fleetFrom(localOM, LocalDirectory(), nil, true), true
 }
 
 func fleetFrom(m OwnedMachine, resp protocol.DirResponse, err error, local bool) FleetMachine {
