@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"time"
 )
@@ -86,18 +87,7 @@ func deletableUpload(path string) bool {
 // an error: the record is a convenience for the sweeper, never the thing that
 // decides whether uploading works.
 func readUploadTTLs() []uploadTTLEntry {
-	p, err := uploadTTLPath()
-	if err != nil {
-		return nil
-	}
-	raw, err := os.ReadFile(p)
-	if err != nil {
-		return nil
-	}
-	var out []uploadTTLEntry
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil
-	}
+	out, _ := readUploadTTLsClean()
 	return out
 }
 
@@ -132,12 +122,62 @@ func writeUploadTTLs(entries []uploadTTLEntry) error {
 // withUploadTTLs runs fn against the current record and saves what it returns,
 // with the lock held so two sessions finishing an upload at once cannot lose
 // one another's entry. A lock that cannot be taken is not fatal: the worst
-// case is a lost entry, and refusing to record anything would be worse.
+// case is a lost entry, and refusing to record anything would be worse. A
+// list that did not change is not written again (the daemon sweeps every
+// uploadSweepEvery, and almost every sweep finds nothing due).
 func withUploadTTLs(fn func([]uploadTTLEntry) []uploadTTLEntry) error {
 	if lock, held, err := tryLockFile(uploadTTLLock); err == nil && held {
 		defer unlockFile(lock)
 	}
-	return writeUploadTTLs(fn(readUploadTTLs()))
+	cur, clean := readUploadTTLsClean()
+	before := slices.Clone(cur)
+	out := fn(cur)
+	if clean && sameUploadTTLs(before, out) {
+		return nil
+	}
+	return writeUploadTTLs(out)
+}
+
+// readUploadTTLsClean is readUploadTTLs, and whether the file holds exactly
+// that list (none, or one that parsed): one that did not parse is written
+// over even when the list stays empty.
+func readUploadTTLsClean() ([]uploadTTLEntry, bool) {
+	p, err := uploadTTLPath()
+	if err != nil {
+		return nil, false
+	}
+	raw, err := os.ReadFile(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, true
+	}
+	if err != nil {
+		return nil, false
+	}
+	var out []uploadTTLEntry
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, false
+	}
+	return out, true
+}
+
+// sameUploadTTLs says a and b hold the same entries, in any order.
+func sameUploadTTLs(a, b []uploadTTLEntry) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	key := func(e uploadTTLEntry) string { return e.Path + "\x00" + e.DeleteAt.UTC().Format(time.RFC3339Nano) }
+	n := make(map[string]int, len(a))
+	for _, e := range a {
+		n[key(e)]++
+	}
+	for _, e := range b {
+		k := key(e)
+		if n[k] == 0 {
+			return false
+		}
+		n[k]--
+	}
+	return true
 }
 
 // rememberUploadTTL writes down that this file should be gone by then.

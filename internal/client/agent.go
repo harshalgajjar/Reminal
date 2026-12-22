@@ -6,6 +6,7 @@ package client
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -196,6 +197,13 @@ type Agent struct {
 	// save is about to forget one (session.LogRestore). Under restoreMu.
 	savedFg, savedConv string
 	savedFgKnown       bool
+	// restoreWrittenSum, restoreWrittenAt and restoreWrittenStamp are the
+	// record this process last wrote: what it held (restoreSum), when, and
+	// its file. A timed save of the same is left out (restoreUnchanged).
+	// Under restoreMu.
+	restoreWrittenSum   [sha256.Size]byte
+	restoreWrittenAt    time.Time
+	restoreWrittenStamp restoreFileStamp
 
 	// screen is a headless terminal emulator fed the same plaintext output
 	// that goes to viewers. On a fresh attach we serialize its current state

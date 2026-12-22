@@ -43,7 +43,11 @@ type sessionScreen struct {
 	history               []string
 	historyKey            string
 	historyGen, renderGen uint64
-	render                string
+	// historyStamp is historyStampLocked as of history: a change that left
+	// the scrollback as it was (the screen below it redrawn, a clock, a
+	// spinner) formats none of it again.
+	historyStamp historyStamp
+	render       string
 	// mainHistory is the history as of the main screen, held while a
 	// program is on the alternate screen: the terminal formats only the
 	// screen it is on, and the alternate one has no scrollback, so a join
@@ -312,6 +316,12 @@ func (s *sessionScreen) historyLocked() []string {
 	if s.historyGen == s.gen+1 {
 		return s.history
 	}
+	stamp := s.historyStampLocked()
+	if s.historyGen != 0 && stamp.ok && stamp == s.historyStamp {
+		s.historyGen = s.gen + 1
+		return s.history
+	}
+	s.historyStamp = stamp
 	out, err := s.t.History()
 	if err != nil {
 		out = ""
@@ -330,6 +340,34 @@ func (s *sessionScreen) historyLocked() []string {
 	s.historyKey = strconv.Itoa(len(s.history)) + ":" + strconv.FormatUint(h.Sum64(), 16)
 	s.mainHistory, s.mainHistoryKey = s.history, s.historyKey
 	return s.history
+}
+
+// historyStamp tells, without formatting the whole scrollback, that it is
+// the one History was last made from: rows that scrolled off are never
+// written again, so what changes it is rows scrolling off (more of them, or
+// the oldest let go at its budget: its first rows), a clear (fewer), a
+// re-wrap (its width) or its bound. Its first and last rows are read, a few
+// each, and how many there are.
+type historyStamp struct {
+	ok              bool
+	rows, cols, max int
+	head, tail      string
+}
+
+// historyStampRows is how many rows at each end historyStamp reads.
+const historyStampRows = 8
+
+func (s *sessionScreen) historyStampLocked() historyStamp {
+	cols, _ := s.t.Size()
+	st := historyStamp{ok: true, rows: s.t.ScrollbackRows(), cols: cols, max: s.maxLines}
+	if st.rows == 0 {
+		return st
+	}
+	var herr, terr error
+	st.head, herr = s.t.HistoryRows(0, min(historyStampRows, st.rows)-1)
+	st.tail, terr = s.t.HistoryRows(max(0, st.rows-historyStampRows), st.rows-1)
+	st.ok = herr == nil && terr == nil
+	return st
 }
 
 // HistoryKey names History's content: the same while what scrolled off is

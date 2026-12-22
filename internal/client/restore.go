@@ -4,6 +4,7 @@
 package client
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -69,8 +70,63 @@ func restoreBanner(woke bool) string {
 }
 
 // saveRestore writes this session's restore record, and its scrollback when
-// there is new output. Called on a timer; a failure costs only freshness.
-func (a *Agent) saveRestore() {
+// there is new output, now: what waits for a save (sleep, the restore-save
+// control) reads a SavedAt from it. A failure costs only freshness.
+func (a *Agent) saveRestore() { a.saveRestoreIf(true) }
+
+// saveRestoreTick is restoreLoop's save, every restoreSaveEvery: the record
+// is written only when what a restore brings back changed (restoreSum), the
+// file is not the one this process last wrote, or restoreForceEvery passed.
+// A quiet session's record was otherwise sealed, written, synced and read
+// back every 15 s for nothing but its SavedAt.
+func (a *Agent) saveRestoreTick() { a.saveRestoreIf(false) }
+
+// restoreForceEvery is the longest a timed save leaves an unchanged record
+// (its SavedAt, "last seen" in `reminal restore`) unwritten.
+const restoreForceEvery = 10 * time.Minute
+
+// restoreSum is what a restore record holds apart from when it was saved.
+func restoreSum(r session.Restore) [sha256.Size]byte {
+	r.SavedAt = time.Time{}
+	b, err := json.Marshal(r)
+	if err != nil {
+		return [sha256.Size]byte{} // never equal to a written one: written
+	}
+	return sha256.Sum256(b)
+}
+
+// restoreFileStamp is the record file as stat says, to tell it was written
+// or removed by something other than this process since its last save.
+type restoreFileStamp struct {
+	size int64
+	mod  time.Time
+}
+
+func restoreRecordStamp(id string) (restoreFileStamp, bool) {
+	p, err := session.RestoreRecordPath(id)
+	if err != nil {
+		return restoreFileStamp{}, false
+	}
+	st, err := os.Stat(p)
+	if err != nil {
+		return restoreFileStamp{}, false
+	}
+	return restoreFileStamp{st.Size(), st.ModTime()}, true
+}
+
+// restoreUnchanged says a timed save of r can be left out. Under restoreMu.
+func (a *Agent) restoreUnchanged(r session.Restore, now time.Time) bool {
+	if a.restoreWrittenAt.IsZero() || now.Sub(a.restoreWrittenAt) >= restoreForceEvery {
+		return false
+	}
+	if restoreSum(r) != a.restoreWrittenSum {
+		return false
+	}
+	st, ok := restoreRecordStamp(r.ID)
+	return ok && st == a.restoreWrittenStamp
+}
+
+func (a *Agent) saveRestoreIf(force bool) {
 	if a == nil || a.term == nil || a.paused.Load() || a.sessionID == "" {
 		return
 	}
@@ -181,12 +237,16 @@ func (a *Agent) saveRestore() {
 		session.LogRestore(a.sessionID, "record no longer names %s (conv %q), saved by %s: in front %q (pid %d), at its prompt %v, typed since %v, agent last seen %s, restoring %v (agent seen %v), up %s",
 			prevFg, prevConv, who, prog, pid, atPrompt, typed, seen, a.restoring, a.restoreAgentSeen, time.Since(a.startedAt).Round(time.Second))
 	}
-	if err := session.WriteRestore(r); err != nil {
-		if errors.Is(err, atrest.ErrCurrentKeyMissing) && !a.saveStalled {
-			a.saveStalled = true
-			agentNotify("  reminal: this session is not being saved — the key its saved details are protected with is missing; run `reminal doctor --repair-key`\n")
+	if force || !a.restoreUnchanged(r, now) {
+		if err := session.WriteRestore(r); err != nil {
+			if errors.Is(err, atrest.ErrCurrentKeyMissing) && !a.saveStalled {
+				a.saveStalled = true
+				agentNotify("  reminal: this session is not being saved — the key its saved details are protected with is missing; run `reminal doctor --repair-key`\n")
+			}
+			return // the keystore will not give the key up yet: try next tick
 		}
-		return // the keystore will not give the key up yet: try next tick
+		a.restoreWrittenSum, a.restoreWrittenAt = restoreSum(r), now
+		a.restoreWrittenStamp, _ = restoreRecordStamp(r.ID)
 	}
 	a.saveStalled = false
 	a.savedFg, a.savedConv, a.savedFgKnown = r.Fg, r.Conv, true
@@ -425,6 +485,8 @@ func isResumer(prog string) bool {
 
 // saveRestoreIfNoConv saves the restore record when it names no
 // conversation yet: an agent just started, which its first hook says.
+// Written only when that changed what it holds (saveRestoreTick): every
+// hook of an agent whose conversation is not read says so again.
 func (a *Agent) saveRestoreIfNoConv() {
 	if a == nil {
 		return
@@ -433,20 +495,20 @@ func (a *Agent) saveRestoreIfNoConv() {
 	none := a.restoreConv == ""
 	a.restoreMu.Unlock()
 	if none {
-		a.saveRestore()
+		a.saveRestoreTick()
 	}
 }
 
 func (a *Agent) restoreLoop(stop <-chan struct{}) {
 	t := time.NewTicker(restoreSaveEvery)
 	defer t.Stop()
-	a.saveRestore()
+	a.saveRestoreTick()
 	for {
 		select {
 		case <-stop:
 			return
 		case <-t.C:
-			a.saveRestore()
+			a.saveRestoreTick()
 		}
 	}
 }
