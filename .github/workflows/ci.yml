@@ -162,6 +162,13 @@ jobs:
       - name: Test the own-this-machine question
         run: node --test scripts/own-machine-ask.test.mjs
 
+      # The host-clipboard paste button lives on the key bar (icon only, left
+      # of the mic, shown only while a window pane holds the keyboard) and
+      # still presses the host's paste key for the focused pane (app.js's own
+      # functions against a stand-in key bar): plain Node.
+      - name: Test the key bar host-clipboard paste button
+        run: node --test scripts/window-paste-keybar.test.mjs
+
       # internal/client runs in the client job's shards, both ways.
       - name: Test (every package but internal/client)
         run: go test $(go list ./... | grep -vx 'reminal/internal/client')
