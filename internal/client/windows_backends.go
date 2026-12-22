@@ -1441,41 +1441,86 @@ func (linuxWindows) scroll(w winInfo, fx, fy, dx, dy float64, _ string) error {
 	x := w.X + int(fx*float64(w.W))
 	y := w.Y + int(fy*float64(w.H))
 	// X11 has no smooth scroll: wheel is buttons 4 (up) / 5 (down) / 6 (left) /
-	// 7 (right), one notch per click. Convert the pixel-ish delta to notches
-	// (~40px each), capped so a fast flick can't fire a huge burst.
-	notches := func(d float64) int {
-		n := int(d)
-		if n < 0 {
-			n = -n
-		}
-		n /= 40
-		if d != 0 && n == 0 {
-			n = 1
-		}
-		if n > 10 {
-			n = 10
-		}
-		return n
-	}
+	// 7 (right), one notch per click.
+	nx, ny := linuxWheel.notches(w.ID, dx, dy, time.Now())
 	args := []string{"mousemove", strconv.Itoa(x), strconv.Itoa(y)}
-	vb, hb := "5", "7"
-	if dy < 0 {
-		vb = "4"
+	click := func(n int, back, forth string) {
+		btn := forth
+		if n < 0 {
+			n, btn = -n, back
+		}
+		if n > 0 {
+			args = append(args, "click", "--repeat", strconv.Itoa(n), "--delay", xdoNotchGapMs, btn)
+		}
 	}
-	if dx < 0 {
-		hb = "6"
-	}
-	if n := notches(dy); n > 0 {
-		args = append(args, "click", "--repeat", strconv.Itoa(n), "--delay", xdoNotchGapMs, vb)
-	}
-	if n := notches(dx); n > 0 {
-		args = append(args, "click", "--repeat", strconv.Itoa(n), "--delay", xdoNotchGapMs, hb)
-	}
+	click(ny, "4", "5")
+	click(nx, "6", "7")
 	if len(args) == 3 { // only the mousemove — nothing to scroll
 		return nil
 	}
 	_, err := run("xdotool", args...)
 	return err
+}
+
+// wheelRest is the scroll a window of a Linux host has been sent that has
+// not yet made up a whole wheel notch, per axis, and when it last grew.
+type wheelRest struct {
+	dx, dy float64
+	at     time.Time
+}
+
+// linuxWheel turns the pixel deltas a viewer scrolls by into the whole wheel
+// notches X11 scrolls in, about 40 px each. A slow trackpad sends many deltas
+// far smaller than a notch; rounding each up to one scrolled several times
+// too far, so what is left over is kept per window until it makes a notch.
+type wheelCarry struct {
+	sync.Mutex
+	rest map[string]wheelRest
+}
+
+var linuxWheel = &wheelCarry{rest: map[string]wheelRest{}}
+
+const (
+	wheelNotchPx    = 40
+	wheelMaxNotches = 10 // so a fast flick can't fire a huge burst
+	wheelIdle       = time.Second
+)
+
+// notches adds a scroll of dx, dy to window id's leftover and returns the
+// whole notches to send on each axis, signed like the deltas. The leftover
+// is dropped after a second of no scrolling and on an axis that turns round,
+// so neither an old nudge nor the other direction adds to a new scroll.
+func (wh *wheelCarry) notches(id string, dx, dy float64, now time.Time) (nx, ny int) {
+	wh.Lock()
+	defer wh.Unlock()
+	r := wh.rest[id]
+	if now.Sub(r.at) > wheelIdle {
+		r = wheelRest{}
+	}
+	axis := func(rest *float64, d float64) int {
+		if d == 0 {
+			return 0
+		}
+		if *rest*d < 0 {
+			*rest = 0
+		}
+		total := *rest + d
+		n := int(total / wheelNotchPx)
+		*rest = total - float64(n*wheelNotchPx)
+		if n > wheelMaxNotches || n < -wheelMaxNotches {
+			n = max(-wheelMaxNotches, min(n, wheelMaxNotches))
+			*rest = 0
+		}
+		return n
+	}
+	nx, ny = axis(&r.dx, dx), axis(&r.dy, dy)
+	r.at = now
+	if r.dx == 0 && r.dy == 0 {
+		delete(wh.rest, id)
+	} else {
+		wh.rest[id] = r
+	}
+	return nx, ny
 }
 
 func (linuxWindows) typeText(w winInfo, text string) error {
