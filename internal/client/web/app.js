@@ -7728,7 +7728,7 @@
       // nothing is said of it: a note for a break nobody saw is noise, and
       // teaches people to pass over the one that matters.
       const seamless = !!mbbPrev;
-      mbbDrop(); // live with its key and its machine: a socket kept by a redial goes
+      mbbLive(); // live with its key and its machine: a socket kept by a redial goes (kept for keys only while its link is unanswered)
       settleUploadWaiters(true); // an upload waiting for this link goes now
       // A different machine answered and it is not yet seen: the machine
       // warning is said now, as the key has just come, on this page's first
@@ -9681,12 +9681,22 @@
     // resume's hold, resumeHoldTake); everything else on it is ignored. It
     // is closed once the new one has its key and its machine
     // (startSessionFlow), after MBB_KEEP_MS, or by any other dial or switch.
-    // Keys typed meanwhile are held, as on any connect, and go once, in
-    // order, on the new one: the old one was judged silent, and a key put on
-    // it could reach the machine after keys on the new one (two streams,
-    // counted apart). Only output, and only of this session, is taken from it.
+    // Only output, and only of this session, is taken from it.
+    // Keys typed meanwhile keep going on it (mbbTypeKey), never held for a
+    // round trip, when its handshake numbers input for a machine that links
+    // streams: sealed on its own stream and numbered next on its count, as
+    // they went before the swap, and kept with that count's pieces. The new
+    // stream is linked to that count (term_link) and, once linked, its
+    // unacked pieces go again on it with their numbers (termLinkOk). The
+    // machine types each number once and in order (termOrder: at or under
+    // the last typed is dropped; past a gap, held until it fills), so a key
+    // the kept socket delivered is typed at once, one it lost after the link.
+    // So the socket is kept, for keys only, until the link is answered
+    // (mbbLive, mbbLinkAnswered). Otherwise (offline, closed, nothing
+    // numbered, no link) keys are held, as on any connect, and go once, in
+    // order, on the new one.
     const MBB_KEEP_MS = 5000;
-    let mbbPrev = null; // { sock, sid, key, st, open, chain, timer }
+    let mbbPrev = null; // { sock, sid, key, st, orig, send, keysOnly, open, chain, timer }
     function mbbKeep(sock) {
       if (!cryptoKey || !(lastSeq > 0) || switchingTo || sock.readyState !== WebSocket.OPEN) {
         try { sock.close(); } catch (_) {}
@@ -9694,9 +9704,14 @@
       }
       // Its own copy of the handshake's opening state: what it opens here
       // never moves the state the lost socket's keys are judged by (liveLost).
-      const prev = { sock, sid: sessionId, key: cryptoKey, st: sealState ? Object.assign({}, sealState) : null, chain: Promise.resolve(), timer: 0 };
+      // orig is that state itself: keys typed meanwhile are numbered, sealed
+      // and kept on it, the one object liveLost's group and the link
+      // (termLastSt, linkPending.prev) read; never on the copy, whose count
+      // and frame counter nobody else would see.
+      const prev = { sock, sid: sessionId, key: cryptoKey, orig: sealState, st: sealState ? Object.assign({}, sealState) : null, chain: Promise.resolve(), timer: 0, keysOnly: false, send: null };
       const sealer = makeSealer(() => prev.st, () => prev.key);
       prev.open = (m) => sealer.open(m);
+      if (sealState && sock.sendRaw) prev.send = (text) => sealer.send(sock.sendRaw, text, prev.orig);
       sock.onopen = null;
       sock.onerror = null;
       sock.onclose = () => { if (mbbPrev === prev) { clearTimeout(prev.timer); mbbPrev = null; } };
@@ -9721,10 +9736,81 @@
       const sock = prev.sock;
       try { sock.onopen = null; sock.onmessage = null; sock.onclose = null; sock.onerror = null; sock.close(); } catch (_) {}
     }
+    // The new connection live (startSessionFlow): the kept socket goes, as
+    // it always did, unless the new stream's link to its count is still
+    // unanswered and keys go on it: then it is kept for keys only (its output
+    // no longer drawn) until the answer (mbbLinkAnswered) or MBB_KEEP_MS.
+    function mbbLive() {
+      const prev = mbbPrev;
+      if (!prev) return;
+      const lp = sealState && sealState.linkPending;
+      if (!prev.send || !lp || lp.draining || lp.answered || lp.prev !== prev.orig) { mbbDrop(); return; }
+      prev.keysOnly = true;
+    }
+    // The new stream's link answered (ok or not): from now on keys go on the
+    // new stream. A socket kept for keys only goes.
+    function mbbLinkAnswered() {
+      if (mbbPrev && mbbPrev.keysOnly) mbbDrop();
+    }
+    // mbbKeysGo: the kept socket a key typed now goes on, or null (held as
+    // on any connect). Open, of this session, with no switch; its handshake
+    // numbering input (a stream, a count) for a machine that links streams,
+    // that count the one the new stream links to (termLastSt) and not given
+    // up; nothing held or waiting ahead of the key; and the new stream not
+    // made yet, or its link to that count unanswered.
+    function mbbKeysGo() {
+      const prev = mbbPrev, st = prev && prev.orig;
+      if (!prev || !prev.send || !st || !prev.key || prev.sid !== sessionId || switchingTo || viewOnly()) return null;
+      if (!prev.sock || prev.sock.readyState !== WebSocket.OPEN) return null;
+      if (!termCapable() || !st.stream || !st.termSent || !st.termN || st.termOld || st.termSuperseded || st.acksDead) return null;
+      if (termLastSt !== st || termLastSid !== sessionId || termProcWaiting()) return null;
+      if (heldInput.length || heldOverflow || undeliveredWaitsHere()) return null;
+      const cur = sealState;
+      if (cur) {
+        const lp = cur.linkPending;
+        if (cur === st || !lp || lp.draining || lp.answered || lp.prev !== st) return null;
+      }
+      return prev;
+    }
+    // A key typed during a swap, on the kept socket at once: sealed on its
+    // stream, numbered next on its count, kept with that count's pieces
+    // (termRemember) and with its lost group (liveLost's), as it would have
+    // been before the swap. True: sent. False: the usual way (held).
+    async function mbbTypeKey(data) {
+      const prev = mbbKeysGo();
+      if (!prev) return false;
+      const bytes = new TextEncoder().encode(data);
+      let binary = '';
+      bytes.forEach(b => binary += String.fromCharCode(b));
+      const plain = btoa(binary), key = prev.key;
+      const enc = await encrypt(key, bytes);
+      // Numbered only now, with nothing awaited after: the link answered
+      // meanwhile copies the count (termLinkOk, termContinue), and a number
+      // taken after that would be taken twice.
+      if (mbbKeysGo() !== prev) return false;
+      const st = prev.orig;
+      const n = ++st.termN;
+      termRemember(st, n, enc, plain, key);
+      const piece = st.termSent[st.termSent.length - 1];
+      const g = liveOrphans.find((x) => x.st === st);
+      if (!g) liveLost(st);
+      else if (!g.pieces.includes(piece)) {
+        g.pieces.push(piece);
+        if (g.unconf) g.unconf.push(piece);
+        if (g.state === 'resent') g.state = 'pending'; // its earlier pieces were all acked: this one is not
+      }
+      prev.send(JSON.stringify({ type: 'data', data: enc, seq: n }));
+      // Its channel copy, as termNumber would: the machine types it only when next.
+      const direct = !st.relayFirst && !!(rtcTerm && rtcTerm.readyState === 'open');
+      st.relayFirst = false;
+      if (direct) { try { rtcTerm.send(JSON.stringify({ s: st.stream, n, data: enc })); } catch (_) {} }
+      bytesSent += bytes.byteLength;
+      return true;
+    }
     // An output entry on the kept socket: drawn past what is drawn, in order
     // with a replay owed on the new one. Nothing else on it is acted on.
     async function mbbOnMessage(prev, m) {
-      if (mbbPrev !== prev || prev.sid !== sessionId) return;
+      if (mbbPrev !== prev || prev.sid !== sessionId || prev.keysOnly) return;
       if (m.type === 'sealed') {
         if (!prev.st) return;
         m = await prev.open(m);
@@ -11705,6 +11791,9 @@
         // Behind keys that wait for the person (undelivered): queued behind
         // them, so none overtakes them.
         if (undeliveredWaitsHere()) { queueBehindUndelivered(data, n); return; }
+        // A swap under way (make before break): on the kept socket at once,
+        // numbered on its count, never held for the new one (mbbTypeKey).
+        if (await mbbTypeKey(data)) return;
         // Behind a key held again (its frame did not go out): held too, so
         // none overtakes it.
         if (!inputLive() || heldInput.length) { holdInput(data, n); return; }
@@ -15733,6 +15822,10 @@
         return;
       }
       if (!o || !st || !st.linkPending || st.linkPending.draining || Number(o.stream) !== st.stream || !termEpochOK(o.e)) return;
+      // Answered: no key goes on a socket kept by the swap any more (mbbKeysGo),
+      // so none is numbered on the old count after it is read below.
+      st.linkPending.answered = true;
+      mbbLinkAnswered();
       if (o.ok === true && Number(o.from) === st.linkPending.prev.stream) {
         // Under this handshake's key before they go again (termRekey); what is
         // typed meanwhile waits behind the link (termLinkHold).
@@ -15769,6 +15862,7 @@
       if (!lp || lp.draining) return;
       clearTimeout(lp.timer);
       lp.draining = true;
+      mbbLinkAnswered(); // keys go on the new stream from here: a socket kept for them goes
       lp.timer = setTimeout(() => termLinkRelease(st, true), TERM_LINK_DRAIN_MS);
       termLinkRelease(st);
     }

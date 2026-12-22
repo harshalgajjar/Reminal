@@ -117,6 +117,9 @@ function page(sid = 'AAAA1111') {
   for (const n of ['termCapable', 'termAcking', 'termRunResendable']) glue += line(n).replace(/^const /, 'var ') + '\n';
   for (const n of FUNCS) glue += need(n) + '\n';
   glue += 'function agentOnline(msg) {\n' + onlineSrc + '\n}\n';
+  // A swap's kept socket (make before break): none here.
+  glue += 'var mbbPrev = null;\n';
+  for (const n of ['mbbKeysGo', 'mbbTypeKey', 'mbbLinkAnswered']) glue += fnSrc(app, n) + '\n';
   vm.runInNewContext(glue, ctx);
 
   const text = (data) => { try { return new TextDecoder().decode(ctx.base64ToU8(data.slice(7))); } catch (_) { return '?'; } };

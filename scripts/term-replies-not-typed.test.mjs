@@ -92,6 +92,9 @@ function page(sid = 'AAAA1111') {
     assert.ok(m, 'app.js wires term.onData');
     glue += 'term.onData(' + m[1] + ');\n';
   }
+  // A swap's kept socket (make before break): none here.
+  glue += 'var mbbPrev = null;\n';
+  for (const n of ['mbbKeysGo', 'mbbTypeKey', 'mbbLinkAnswered']) glue += fnSrc(app, n) + '\n';
   glue += 'this.lostRestarted = () => liveLost(sealState, true);\n';
   for (const n of ['typedLedger', 'typedLedgerTake', 'undeliveredChars', 'keepHeldFor', 'flushHeldInput']) glue += 'this.' + n + ' = ' + n + ';\n';
   let onData = null, onUser = null;

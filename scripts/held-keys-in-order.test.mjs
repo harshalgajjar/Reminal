@@ -69,6 +69,9 @@ function page(sid = 'AAAA1111') {
   let glue = 'function inputLive() { return live; }\n' + line('heldChars').replace(/^const /, 'var ') + '\n';
   for (const n of FUNCS) glue += need(n) + '\n';
   for (const n of OPTIONAL) glue += fnSrc(app, n) + '\n';
+  // A swap's kept socket (make before break): none here.
+  glue += 'var mbbPrev = null;\n';
+  for (const n of ['mbbKeysGo', 'mbbTypeKey', 'mbbLinkAnswered']) glue += fnSrc(app, n) + '\n';
   vm.runInNewContext(glue, ctx);
   const type = async (s) => { for (const ch of s) await ctx.deliverInput(ch, 0); };
   return { ctx, sent, type, later: (ms) => { clock += ms; } };
