@@ -76,6 +76,11 @@ func restorePath(id, suffix string) (string, error) {
 // sealed (see SealScrollback).
 func RestoreScrollbackPath(id string) (string, error) { return restorePath(id, ".scrollback.sealed") }
 
+// RestoreRecordPath is where a session's sealed restore record is kept.
+func RestoreRecordPath(id string) (string, error) {
+	return restorePath(strings.ToUpper(id), ".sealed")
+}
+
 // LegacyScrollbackPath is where versions before sealing kept it, in the clear.
 func LegacyScrollbackPath(id string) (string, error) { return restorePath(id, ".scrollback.json") }
 

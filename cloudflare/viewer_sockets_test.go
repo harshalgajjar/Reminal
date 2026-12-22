@@ -260,3 +260,64 @@ console.log(out.join("\n"));
 		}
 	}
 }
+
+// A Durable Object holds every message it sends behind each storage write
+// it has not yet confirmed (its output gate), so a write on the way to a
+// viewer's auth_ok, or to the handshake it passes on, costs a viewer that
+// write's round trip before it sees anything. Neither waits on one; the
+// handshake count is still written, and still paces an address.
+func TestAViewersAuthAndHandshakeWaitOnNoStorageWrite(t *testing.T) {
+	got := runWorkerTS(t, roomRig+`
+// Writes the output gate would hold the next message behind: all but those
+// marked allowUnconfirmed.
+const gating = [];
+const spyRoom = (list) => {
+  sockets = list;
+  const put = async (k, v, o) => {
+    const many = typeof k === "object";
+    if (many) { o = v; for (const [a, b] of Object.entries(k)) store.set(a, b); } else store.set(k, v);
+    if (!o?.allowUnconfirmed) gating.push("put " + (many ? Object.keys(k).join("+") : k));
+  };
+  const state = { setWebSocketAutoResponse() {}, getWebSockets: () => sockets.filter((s) => s.readyState === WebSocket.OPEN),
+    acceptWebSocket(s) { sockets.push(s); },
+    storage: { put, get: async (k) => Array.isArray(k) ? new Map(k.filter((x) => store.has(x)).map((x) => [x, store.get(x)])) : store.get(k),
+      delete: async (k, o) => { if (!o?.allowUnconfirmed) gating.push("delete"); return store.delete(k); },
+      list: async ({ prefix }) => new Map([...store].filter(([k]) => k.startsWith(prefix))),
+      getAlarm: async () => null, setAlarm: async () => { gating.push("alarm"); } } };
+  return new SessionRoom(state, {});
+};
+// The occasional sweep of refilled counts is not what this measures; and the
+// room's salt is made once, by its first viewer ever.
+Math.random = () => 1;
+store.set("hsSalt", "00".repeat(16));
+const agent = sock({ role: "agent", authed: true });
+const r = spyRoom([agent]);
+const code = await accept(r);
+const viewer = made.at(-1);
+await r.webSocketMessage(viewer, JSON.stringify({ type: "auth" }));
+console.log("auth: upgrade " + code + " told " + JSON.stringify(types(viewer)) + " held behind " + JSON.stringify(gating));
+gating.length = 0;
+await r.webSocketMessage(viewer, JSON.stringify({ type: "pake_init", ex_id: "e1", data: "x" }));
+console.log("handshake: reached " + types(agent).filter((t) => t === "pake_init").length + " held behind " + JSON.stringify(gating) + " left " + store.get("hs:" + viewer.att.src)?.t);
+for (let i = 2; i <= 11; i++) await r.webSocketMessage(viewer, JSON.stringify({ type: "pake_init", ex_id: "e" + i, data: "x" }));
+console.log("paced: reached " + types(agent).filter((t) => t === "pake_init").length + " busy " + types(viewer).filter((t) => t === "pake_busy").length);
+// The room evicted (its memory gone, its storage kept) and woken by the same
+// address: the count is still spent, so the next handshake is still paced.
+const woken = spyRoom(sockets);
+viewer.sent = [];
+await woken.webSocketMessage(viewer, JSON.stringify({ type: "pake_init", ex_id: "e12", data: "x" }));
+console.log("after eviction: reached " + types(agent).filter((t) => t === "pake_init").length + " busy " + types(viewer).filter((t) => t === "pake_busy").length);
+`)
+	for _, want := range []string{
+		`auth: upgrade 101 told ["auth_ok","connected"] held behind []`,
+		`handshake: reached 1 held behind [] left 9`,
+		// The control: ten an address, then pake_busy, as before.
+		`paced: reached 10 busy 1`,
+		// And across the room's eviction: the count is kept in storage.
+		`after eviction: reached 10 busy 1`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("want %q in:\n%s", want, got)
+		}
+	}
+}

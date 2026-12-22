@@ -16,3 +16,6 @@
   Content-Security-Policy: default-src 'none'; frame-ancestors 'self'; base-uri 'none'; object-src 'none'; form-action 'none'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'unsafe-inline'; connect-src 'self' blob:; worker-src 'self' blob:; img-src 'self' data:
   X-Frame-Options: SAMEORIGIN
   Cache-Control: no-cache
+/vendor/*
+  ! Cache-Control
+  Cache-Control: no-cache

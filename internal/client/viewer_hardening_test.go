@@ -114,6 +114,35 @@ func TestViewerHeaders(t *testing.T) {
 	}
 }
 
+// The hosted viewer's libraries (/vendor: xterm, its stylesheet, the fonts,
+// the handshake's ristretto255) are a few hundred kilobytes a visit when
+// never stored. They are stored and revalidated instead (no-cache: a 304 when
+// unchanged), never kept for a while unasked: ristretto255.js has no version
+// in its name, and the page's script, named by its content, pins its hash,
+// so a copy kept past a deploy that changed it would fail that hash and no
+// PIN handshake would run.
+func TestHostedVendorFilesAreRevalidatedNotRefetched(t *testing.T) {
+	rules := map[string][]string{}
+	var at string
+	for _, line := range strings.Split(string(readHosted(t, "_headers")), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if line[0] != ' ' && line[0] != '\t' {
+			at = strings.TrimSpace(line)
+			continue
+		}
+		rules[at] = append(rules[at], strings.TrimSpace(line))
+	}
+	vendor := strings.Join(rules["/vendor/*"], "\n")
+	if !strings.Contains(vendor, "! Cache-Control") || !strings.Contains(vendor, "Cache-Control: no-cache") {
+		t.Errorf("cloudflare/public/_headers serves /vendor/* with /*'s Cache-Control (no-store), fetched afresh on every visit; want it detached and no-cache:\n%s", vendor)
+	}
+	if strings.Contains(vendor, "max-age") || strings.Contains(vendor, "immutable") {
+		t.Errorf("/vendor/* is kept without asking, past a deploy that changes an unversioned file:\n%s", vendor)
+	}
+}
+
 // cspDirectives is the policy as a browser reads it: each directive and the
 // sources it names, in order.
 func cspDirectives(t *testing.T, policy string) map[string][]string {

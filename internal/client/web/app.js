@@ -6698,7 +6698,7 @@
       if (stale) {
         main = 'was ' + b.pct + '%';
         est = ' \u00b7 ' + battWhen(b.at).replace(/^at /, '');
-        title = 'Last reading before this machine stopped answering'
+        title = 'Last reading before this computer stopped answering'
           + (dur && b.state === 'discharging' ? ' \u2014 about ' + dur + ' left at that point' : '');
       } else if (b.state === 'charging') {
         // The meter is green and filling, so "charging" is reinforcement, not
@@ -9158,7 +9158,86 @@
       // The lowest seq this socket asked to be replayed from: what comes back
       // above it is our own replay (frameSeqRestart).
       if (ws.__resumedFrom == null || lastSeq < ws.__resumedFrom) ws.__resumedFrom = lastSeq;
+      resumeHoldStart(ws, lastSeq);
       ws.send(JSON.stringify({ type: 'resume', from_seq: lastSeq, ...snap }));
+    }
+    // ---- A resume's replay is drawn before the output that overtook it ----
+    // A page that dials again asks to resume from the last entry it drew,
+    // and the machine sends every entry after it. But the machine has one
+    // stream to the relay for every viewer: output it sent before the resume
+    // reached it (to the socket that was given up, or to another viewer)
+    // also comes on the new socket, ahead of the replay. Drawn as it came, it
+    // moved the page's last seq past the replay, which was then dropped as
+    // already drawn: what came in between never reached the screen. So
+    // while the replay is owed, an entry with a gap before it is held, and
+    // drawn once the entries before it are; the replay sends it again, and
+    // the copy that comes second is the one dropped. A paint of the whole
+    // screen (the machine no longer had them) covers what was held. Held no
+    // longer than RESUME_HOLD_MS: a resume that is never answered leaves the
+    // output as it was before (drawn as it came).
+    const RESUME_HOLD_MS = 8000;
+    let resumeHold = null; // { sock, frames: Map seq -> bytes (null: an entry with nothing to draw), timer }
+    function resumeHoldStart(sock, from) {
+      if (resumeHold && resumeHold.sock === sock) return; // a second resume on it: the same replay
+      resumeHoldEnd();
+      if (!(from > 0)) return; // from nothing: the whole screen comes
+      resumeHold = { sock, frames: new Map(), timer: setTimeout(() => { if (resumeHold && resumeHold.sock === sock) resumeHoldRelease(); }, RESUME_HOLD_MS) };
+    }
+    function resumeHoldEnd() {
+      if (!resumeHold) return;
+      clearTimeout(resumeHold.timer);
+      resumeHold = null;
+    }
+    // resumeHoldTake: whether an entry that came on sock is taken here (held,
+    // or drawn with what it lets go); false: the caller draws it as ever.
+    function resumeHoldTake(sock, seq, bytes) {
+      const h = resumeHold;
+      if (!h || h.sock !== sock || typeof seq !== 'number') return false;
+      if (!lastSeq || awaitingSnapshotUntil) { resumeHoldEnd(); return false; } // a count started again, or a paint owed: not a replay
+      if (bytes && hasWipeSignature(bytes)) {
+        // The whole screen: it covers every entry up to its seq.
+        drawEntry(seq, bytes);
+        resumeHoldRelease();
+        return true;
+      }
+      if (seq > lastSeq + 1) { h.frames.set(seq, bytes); return true; }
+      if (seq !== lastSeq + 1) return false;
+      if (bytes) drawEntry(seq, bytes); else lastSeq = seq;
+      while (h.frames.size && h.frames.has(lastSeq + 1)) {
+        const s = lastSeq + 1, b = h.frames.get(s);
+        h.frames.delete(s);
+        if (b) drawEntry(s, b); else lastSeq = s;
+      }
+      // Caught up with what overtook it: the replay goes on in order.
+      if (!h.frames.size) resumeHoldEnd();
+      return true;
+    }
+    // drawEntry draws one output entry from the relay and takes its seq.
+    function drawEntry(seq, bytes) {
+      if (typeof seq === 'number' && seq > lastSeq) lastSeq = seq;
+      if (snapLive && typeof seq === 'number') keepForSnapshot(seq, bytes);
+      // Batch into the per-frame write queue instead of writing
+      // each chunk immediately. On refresh the agent dumps the
+      // entire 2 MiB scrollback as ~500 separate TypeData frames;
+      // calling term.write() once per frame made xterm.js render
+      // between each one, producing the multi-second "scrolling
+      // through every line" effect. enqueueData coalesces all
+      // chunks received within an animation frame into a single
+      // term.write() call. A snapshot (one frame, its wipe first) ends
+      // any link it left open (snapshotPaint).
+      enqueueData(hasWipeSignature(bytes) ? snapshotPaint(bytes) : bytes);
+      bytesReceived += bytes.byteLength;
+    }
+    // resumeHoldRelease draws what is held, in order, past what is drawn.
+    function resumeHoldRelease() {
+      const h = resumeHold;
+      if (!h) return;
+      resumeHoldEnd();
+      for (const s of [...h.frames.keys()].sort((x, y) => x - y)) {
+        if (s <= lastSeq) continue;
+        const b = h.frames.get(s);
+        if (b) drawEntry(s, b); else lastSeq = s;
+      }
     }
     // frameSeqRestart: whether a frame's seq says the agent started counting
     // again (a hot restart): seq 1, or far behind the page's last. Never a
@@ -9436,19 +9515,104 @@
     // back on it (smoothed, as TCP keeps it), not the typing prediction's,
     // which is off and never fed it.
     let wsRtt = 0;
-    function probeDeadline() { return Math.max(1500, 2 * (wsRtt || 0) + 1000); }
+    // When a socket a key got nothing back on is given up: judged by the
+    // link itself. A phone's link often stalls for a few seconds (a
+    // handover, its radio waking) with its socket alive; given up after 3 s,
+    // it was dialled again, its screen sent whole down the same slow link,
+    // while the person typed ("Reconnecting", "the last character you typed
+    // may not have reached the session"), at every stall. A desk's steady
+    // link has no such stalls, and a dead one there is noticed soon.
+    //   What the link is: its last LINK_SAMPLES round trips (a ping to its
+    // answer, a key to anything back; a late one counted, at most
+    // LINK_SAMPLE_CAP_MS), and how long its silences lasted that came back.
+    //   While a key gets nothing back, light pings go on a ladder (1, 2, 4 s,
+    // then every 4 s). It is given up only once LINK_PINGS_UNANSWERED of them
+    // went unanswered AND the silence is past linkDeadAfter: the larger of a
+    // floor (LINK_FLOOR_STABLE_MS on a link shown steady, LINK_FLOOR_MOBILE_MS
+    // otherwise), LINK_RTT_K times its slowest round trips (p99), and its
+    // longest silence that came back, LINK_STALL_MARGIN times; at most
+    // LINK_DEAD_MAX_MS. Anything back ends the silence.
+    const LINK_SAMPLES = 32, LINK_SAMPLE_CAP_MS = 10000;
+    const LINK_FLOOR_STABLE_MS = 3000, LINK_FLOOR_MOBILE_MS = 8000, LINK_DEAD_MAX_MS = 30000;
+    const LINK_RTT_K = 3, LINK_STALL_MARGIN = 1.5, LINK_PINGS_UNANSWERED = 3;
+    const LINK_PING_LADDER = [1000, 2000, 4000], LINK_PING_EVERY_MS = 4000;
+    let linkRtts = [], linkStalls = [];
+    let silence = null; // { sock, since, pings, lastPing }: a key out, nothing back since
+    function linkNote(list, ms) {
+      list.push(Math.min(Math.max(0, ms), LINK_SAMPLE_CAP_MS));
+      if (list.length > LINK_SAMPLES) list.shift();
+    }
+    function linkP99() {
+      if (!linkRtts.length) return 0;
+      const s = linkRtts.slice().sort((a, b) => a - b);
+      return s[Math.min(s.length - 1, Math.floor(s.length * 0.99))];
+    }
+    // Steady: enough round trips seen, all quick, and no silence of note.
+    function linkStable() { return linkRtts.length >= 8 && linkP99() <= 500 && !linkStalls.some(s => s > 1000); }
+    function linkDeadAfter() {
+      const floor = linkStable() ? LINK_FLOOR_STABLE_MS : LINK_FLOOR_MOBILE_MS;
+      return Math.min(LINK_DEAD_MAX_MS, Math.max(floor, linkP99() * LINK_RTT_K, Math.max(0, ...linkStalls) * LINK_STALL_MARGIN));
+    }
+    // The network back or the page shown again (fast: it may well be dead,
+    // and a new one is dialled soon); else the link's own judgement.
+    function probeDeadline(fast) { return fast ? Math.max(1500, 2 * (wsRtt || 0) + 1000) : linkDeadAfter(); }
+    // One step of a key's silence: a ping when the ladder says, and the
+    // socket given up once the link says it is dead.
+    function silenceStep() {
+      echoWatch = 0;
+      const s = silence;
+      if (!s || ws !== s.sock || manualClose || fatal) return;
+      const now = Date.now(), quiet = now - s.since, dead = linkDeadAfter();
+      if (s.pings >= LINK_PINGS_UNANSWERED && quiet >= dead && !(directCarries() && quiet < RELAY_SILENT_MAX)) {
+        silence = null;
+        socketDead('no echo', quiet);
+        return;
+      }
+      const due = () => s.pings < LINK_PING_LADDER.length ? LINK_PING_LADDER[s.pings] : s.lastPing - s.since + LINK_PING_EVERY_MS;
+      if (quiet >= due()) {
+        try { s.sock.send(JSON.stringify({ type: 'ping' })); } catch (_) {}
+        s.pings++; s.lastPing = now;
+      }
+      const wait = Math.min(due(), Math.max(dead, quiet + 1)) - quiet;
+      echoWatch = setTimeout(silenceStep, Math.max(50, wait));
+    }
+    // The browser's own word: offline, the socket is given up at once; back
+    // online, or on another kind of network (wifi to cell), dialled again at
+    // once. A change of speed alone is not a new network.
+    let linkType = (navigator.connection || {}).type || '';
+    function linkOffline() {
+      if (manualClose || fatal || !helloShown) return;
+      if (ws && ws.readyState === WebSocket.OPEN) socketDead('offline', 0);
+    }
+    function linkNewNetwork() {
+      if (manualClose || fatal || !helloShown) return;
+      if (ws && ws.readyState === WebSocket.OPEN) { socketDead('network changed', 0); return; }
+      fastReconnect();
+    }
     function noteInbound(sock) {
       if (sock !== ws) return;
       if (sealState) sealState.inAt = Date.now();
       if (notShownTimer) chipRefreshThrottled(); // the echo clears "not shown yet" (throttled to <=1/250ms)
       unechoed = 0;
+      // A key's silence over: how long it took is a round trip of the link;
+      // one long enough to have been a stall, a silence that came back.
       if (echoWatch) { clearTimeout(echoWatch); echoWatch = 0; }
+      if (silence && silence.sock === sock) {
+        const took = Date.now() - silence.since;
+        linkNote(linkRtts, took);
+        if (took > 1500) linkNote(linkStalls, took);
+      }
+      silence = null;
       if (probe) {
         clearTimeout(probe.timer);
-        // Only an answer within the deadline is a round trip; one that came
-        // after a freeze measured the freeze, and would stretch the next.
+        // A late answer is a round trip too: the link it came over is that
+        // slow, and the next wait learns it (capped, LINK_SAMPLE_CAP_MS).
         const rtt = Date.now() - probe.at;
-        if (rtt > 0 && rtt < probeDeadline()) wsRtt = wsRtt ? Math.round(wsRtt * 0.75 + rtt * 0.25) : rtt;
+        if (rtt > 0) {
+          linkNote(linkRtts, rtt);
+          const r = Math.min(rtt, LINK_SAMPLE_CAP_MS);
+          wsRtt = wsRtt ? Math.round(wsRtt * 0.75 + r * 0.25) : r;
+        }
         probe = null;
       }
     }
@@ -9469,22 +9633,32 @@
       const sock = ws;
       try { sock.send(JSON.stringify({ type: 'ping' })); } catch (_) {}
       const at = Date.now();
+      // The page shown again (or a nudge to the same session): asked, and
+      // given up fast if silent. A key with nothing back is judged by the
+      // link instead (silenceStep).
+      const fast = why === 'back';
       const check = () => {
         if (ws !== sock || !probe || probe.sock !== sock) return;
-        if (directCarries() && Date.now() - at < RELAY_SILENT_MAX) { probe.timer = setTimeout(check, probeDeadline()); return; }
+        if (directCarries() && Date.now() - at < RELAY_SILENT_MAX) { probe.timer = setTimeout(check, probeDeadline(fast)); return; }
         probe = null;
-        socketDead(why);
+        socketDead(why, probeDeadline(fast));
       };
-      probe = { sock, at, timer: setTimeout(check, probeDeadline()) };
+      probe = { sock, at, timer: setTimeout(check, probeDeadline(fast)) };
     }
     function noteKeySent(n) {
       unechoed += n;
-      if (!echoWatch && !probe) echoWatch = setTimeout(() => { echoWatch = 0; probeSocket('no echo'); }, probeDeadline());
+      // The first key with nothing back starts its silence: the pings'
+      // ladder, and the link's judgement (silenceStep).
+      if (!echoWatch && ws) {
+        silence = { sock: ws, since: Date.now(), pings: 0, lastPing: 0 };
+        echoWatch = setTimeout(silenceStep, LINK_PING_LADDER[0]);
+      }
     }
-    function socketDead(why) {
+    function socketDead(why, waited) {
       liveLost(sealState);
-      dbg('socket silent past ' + probeDeadline() + 'ms (' + why + ') — dialling again');
+      dbg('socket given up after ' + (waited || 0) + 'ms (' + why + ') — dialling again');
       if (echoWatch) { clearTimeout(echoWatch); echoWatch = 0; }
+      silence = null;
       const lost = unechoed;
       unechoed = 0;
       if (lost) viewerNote('The connection dropped: the last ' + lost + ' character' + (lost === 1 ? '' : 's') + ' you typed may not have reached the session.');
@@ -9506,7 +9680,15 @@
       cancelReconnect();
       openSocket();
     }
-    window.addEventListener('online', fastReconnect);
+    window.addEventListener('online', linkNewNetwork);
+    window.addEventListener('offline', linkOffline);
+    try {
+      const nc = navigator.connection;
+      if (nc && nc.addEventListener) nc.addEventListener('change', () => {
+        const t = nc.type || '';
+        if (t && linkType && t !== linkType) { linkType = t; linkNewNetwork(); } else if (t) linkType = t;
+      });
+    } catch (_) {}
 
     function scheduleReconnect() {
       cancelReconnect();
@@ -9667,6 +9849,7 @@
       if (snapAsm) { clearTimeout(snapAsm.timer); snapAsm = null; }
       snapLive = null;
       snapPartsOff = false;
+      resumeHoldEnd(); // so is a replay owed: the new socket's resume asks again
       kexAttempts.clear(); kexExID = ''; kexInFlight = false;
       ownerAttempts.clear();
       if (ownerTimer) { clearTimeout(ownerTimer); ownerTimer = 0; }
@@ -9851,6 +10034,7 @@
       if (snapAsm) { clearTimeout(snapAsm.timer); snapAsm = null; }
       snapLive = null;
       snapPartsOff = false;
+      resumeHoldEnd(); // so is a replay owed: the new socket's resume asks again
       kexAttempts.clear();
       kexExID = '';
       kexInFlight = false;
@@ -10588,6 +10772,9 @@
           // The relay's copy of this entry is being opened from here: the
           // term channel's copy of it is no longer the first (onTermData).
           if (typeof msg.seq === 'number' && msg.seq > wsDataStarted) wsDataStarted = msg.seq;
+          // An entry with nothing to draw (a resize the machine records in
+          // its output) still takes its seq: a replay owed waits on it.
+          if (!msg.data && !snapAsm && resumeHoldTake(msgSock, msg.seq, null)) break;
           try {
             const bytes = await decrypt(cryptoKey, msg.data);
             // A snapshot in parts is being gathered: what comes meanwhile
@@ -10597,19 +10784,10 @@
               if (hasWipeSignature(bytes)) awaitingSnapshotUntil = 0; // the owed paint arrived
               else if (staleTagged) break; // stale and not the snapshot — a true duplicate
             }
-            if (typeof msg.seq === 'number' && msg.seq > lastSeq) lastSeq = msg.seq;
-            if (snapLive && typeof msg.seq === 'number') keepForSnapshot(msg.seq, bytes);
-            // Batch into the per-frame write queue instead of writing
-            // each chunk immediately. On refresh the agent dumps the
-            // entire 2 MiB scrollback as ~500 separate TypeData frames;
-            // calling term.write() once per frame made xterm.js render
-            // between each one, producing the multi-second "scrolling
-            // through every line" effect. enqueueData coalesces all
-            // chunks received within an animation frame into a single
-            // term.write() call. A snapshot (one frame, its wipe first) ends
-            // any link it left open (snapshotPaint).
-            enqueueData(hasWipeSignature(bytes) ? snapshotPaint(bytes) : bytes);
-            bytesReceived += bytes.byteLength;
+            // The replay its resume asked for, owed on this socket: drawn
+            // in order (resumeHoldTake).
+            if (resumeHoldTake(msgSock, msg.seq, bytes)) break;
+            drawEntry(msg.seq, bytes);
           } catch (_) { /* decrypt failure: skip */ }
           break;
         }

@@ -165,3 +165,51 @@ func TestForgetDropsTheEntry(t *testing.T) {
 		t.Fatalf("record = %+v, want empty", left)
 	}
 }
+
+// A sweep that finds nothing to do leaves the record as it is: the daemon
+// sweeps every minute, and a list that did not change is not written again.
+func TestASweepWithNothingToDoDoesNotRewriteTheRecord(t *testing.T) {
+	dir := uploadHome(t)
+	rememberUploadTTL(uploadedFile(t, dir, "later.bin"), time.Now().Add(time.Hour))
+	p, err := uploadTTLPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		sweepUploadTTLs(time.Now())
+	}
+	after, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, after) {
+		t.Errorf("5 sweeps with nothing due rewrote %s", p)
+	}
+	if left := readUploadTTLs(); len(left) != 1 {
+		t.Errorf("record after the sweeps = %+v, want the one entry", left)
+	}
+}
+
+// A record that does not parse is still cleared by a sweep, though the list
+// it reads as (none) does not change.
+func TestASweepClearsARecordThatDoesNotParse(t *testing.T) {
+	uploadHome(t)
+	p, err := uploadTTLPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sweepUploadTTLs(time.Now())
+	if _, err := os.Stat(p); !os.IsNotExist(err) {
+		t.Errorf("a record that does not parse is still there after a sweep: %v", err)
+	}
+}

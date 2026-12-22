@@ -14,13 +14,14 @@ import (
 	"time"
 )
 
-// A client that never calls a tool still gets the new build: the reader's
-// wait lapses, the server sees it holds nothing, and the idle hook runs. A
-// half-written request is never counted as idle, and arrives whole.
+// A client that never calls a tool still gets the new build: the reader,
+// asleep with no deadline while no swap waits, is woken by one, sees it holds
+// nothing, and the idle hook runs. A half-written request is never counted
+// as idle, and arrives whole.
 func TestAnIdleReaderSwapsAndAHalfLineIsNotIdle(t *testing.T) {
 	old := mcpIdleWait
 	mcpIdleWait = 30 * time.Millisecond
-	defer func() { mcpIdleWait = old; mcpIdle = maybeReexec }()
+	defer func() { mcpIdleWait = old; mcpIdle = maybeReexec; binarySwapped.Store(false) }()
 
 	var idle atomic.Int32
 	mcpIdle = func() { idle.Add(1) }
@@ -42,8 +43,15 @@ func TestAnIdleReaderSwapsAndAHalfLineIsNotIdle(t *testing.T) {
 	go func() { mcpReadLines(r, func(l string) { lines <- l }); close(done) }()
 
 	time.Sleep(120 * time.Millisecond)
-	if idle.Load() == 0 {
-		t.Fatal("a quiet client never let the server go idle")
+	if n := idle.Load(); n != 0 {
+		t.Fatalf("an idle reader with no swap waiting woke %d times", n)
+	}
+	// A new binary: the reader is woken, and goes idle at once.
+	noteBinarySwapped()
+	for end := time.Now().Add(time.Second); idle.Load() == 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("a quiet client never let the server go idle for a new binary")
+		}
 	}
 
 	// A request split across the deadline: not idle while it is held, whole
@@ -83,7 +91,7 @@ func TestAnIdleReaderSwapsAndAHalfLineIsNotIdle(t *testing.T) {
 func TestAnAlreadyPolledStdinKeepsServing(t *testing.T) {
 	old := mcpIdleWait
 	mcpIdleWait = 30 * time.Millisecond
-	defer func() { mcpIdleWait = old; mcpIdle = maybeReexec }()
+	defer func() { mcpIdleWait = old; mcpIdle = maybeReexec; binarySwapped.Store(false) }()
 	var idle atomic.Int32
 	mcpIdle = func() { idle.Add(1) }
 
@@ -108,6 +116,7 @@ func TestAnAlreadyPolledStdinKeepsServing(t *testing.T) {
 		}
 	}
 	n := idle.Load()
+	noteBinarySwapped() // a new binary waits: the reader is woken for it
 	time.Sleep(120 * time.Millisecond)
 	if idle.Load() <= n {
 		t.Fatal("stopped going idle after serving requests")
@@ -121,7 +130,7 @@ func TestAnAlreadyPolledStdinKeepsServing(t *testing.T) {
 func TestALastLineWithoutNewlineIsStillARequest(t *testing.T) {
 	old := mcpIdleWait
 	mcpIdleWait = 30 * time.Millisecond
-	defer func() { mcpIdleWait = old; mcpIdle = maybeReexec }()
+	defer func() { mcpIdleWait = old; mcpIdle = maybeReexec; binarySwapped.Store(false) }()
 	mcpIdle = func() {}
 	r, w, err := os.Pipe()
 	if err != nil {

@@ -1784,8 +1784,15 @@ func runRestart(arg string) error {
 		fmt.Printf("  restarted %s (port %d)\n", a.ID, a.Port)
 		return nil
 	}
-	if _, err := sendControl(a.PID, "restart"); err != nil {
+	wait, err := sendControl(a.PID, "restart")
+	if err != nil {
 		return fmt.Errorf("ask agent to restart: %w", err)
+	}
+	if wait != "" {
+		// Held by background work in the session: it restarts on its own
+		// once that is over (an older session answers a bare "ok").
+		fmt.Printf("Session %s: %s.\n", a.ID, wait)
+		return nil
 	}
 	fmt.Printf("Asked reminal (PID %d, session %s) to hot-restart. Viewers will briefly disconnect.\n", a.PID, a.ID)
 	return nil
@@ -1946,15 +1953,21 @@ func runRestartAll() error {
 	// session is done first.
 	current := strings.ToUpper(strings.TrimSpace(os.Getenv("REMINAL_SESSION")))
 	var self *session.Active
-	var ok, skipped, failed int
+	var ok, skipped, failed, waiting int
 	restart := func(a *session.Active) {
 		label := a.ID
 		if a.Name != "" {
 			label = fmt.Sprintf("%s (%s)", a.Name, a.ID)
 		}
-		if _, err := sendControl(a.PID, "restart"); err != nil {
+		wait, err := sendControl(a.PID, "restart")
+		if err != nil {
 			fmt.Fprintf(os.Stderr, "  %-24s failed: %v\n", label, err)
 			failed++
+			return
+		}
+		if wait != "" {
+			fmt.Printf("  %s: %s\n", label, wait)
+			waiting++
 			return
 		}
 		fmt.Printf("  restarted %s\n", label)
@@ -2000,8 +2013,14 @@ func runRestartAll() error {
 		}
 		fmt.Println(msg + ". Viewers briefly disconnect.")
 	}
+	if waiting > 0 {
+		fmt.Printf("%d session(s) wait for background jobs to finish and restart by themselves after.\n", waiting)
+	}
 	if self != nil {
-		_, _ = sendControl(self.PID, "restart")
+		// Held by background work, this one answers instead of restarting.
+		if wait, _ := sendControl(self.PID, "restart"); wait != "" {
+			fmt.Printf("  %s (this session): %s\n", self.ID, wait)
+		}
 	}
 	if failed > 0 {
 		return fmt.Errorf("%d session(s) could not be restarted", failed)

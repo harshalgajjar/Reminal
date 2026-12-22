@@ -16,19 +16,36 @@ import (
 // new image knows to tell the client its tool list has changed.
 const reloadedEnv = "REMINAL_MCP_RELOADED"
 
-// binaryWatchInterval polls our own binary for the atomic rename an upgrade
-// performs. One stat, and an upgrade is rare — the goal is to be current within
-// seconds, not milliseconds.
-var binaryWatchInterval = 5 * time.Second
+// mcpIdleWait bounds the request reader's wait while a newly installed
+// binary waits to be swapped in and the swap was held off (a tool call
+// running, notes of our own): the reader looks again this often until it
+// can. With no swap waiting, the reader just waits for the next line.
+var mcpIdleWait = 5 * time.Second
 
-// mcpIdleWait is how long the request reader waits for a line before it
-// counts the process idle (mcpReadLines). The same order as the binary
-// watch: a swap can never be noticed sooner than that anyway.
-var mcpIdleWait = binaryWatchInterval
+// mcpIdleLapses counts the reader's waits that lapsed with no line: each one
+// is a wake of an idle server. Read by the idle budget test.
+var mcpIdleLapses atomic.Int64
+
+// mcpStatSelf is os.Stat for the binary watch; a test counts the looks and
+// stands a different file in for a newly installed binary.
+var mcpStatSelf = os.Stat
 
 var binarySwapped atomic.Bool
 
-// mcpWatchBinary notices when our own on-disk binary is replaced — reminal
+// mcpReader is the request reader's file while it reads (mcpReadLines), so a
+// swap noticed elsewhere can cut its wait short.
+var mcpReader atomic.Pointer[os.File]
+
+// noteBinarySwapped raises binarySwapped and wakes the request reader, which
+// swaps at once if the process is idle (mcpIdle).
+func noteBinarySwapped() {
+	binarySwapped.Store(true)
+	if f := mcpReader.Load(); f != nil {
+		_ = f.SetReadDeadline(time.Now())
+	}
+}
+
+// mcpSelfWatch notices when our own on-disk binary is replaced — reminal
 // upgrading itself underneath us — and raises a flag the main loop acts on
 // between requests, never mid-call.
 //
@@ -36,32 +53,33 @@ var binarySwapped atomic.Bool
 // (watchBinaryAndExit). An MCP server has no service manager: it is a stdio
 // child of the client, and if it exits the client may not bring it back, which
 // is worse than serving a stale tool list. So we re-exec in place instead.
-// mcpWatchBinary raises binarySwapped once the binary on disk is not the one
-// this process started from, then returns; mcpIdle acts on it.
-func mcpWatchBinary(stop <-chan struct{}) {
+//
+// It returns one look: a stat of the binary, compared with the one this
+// process started from. The server's one watch makes it on each idle tick and
+// on a request (toolsWatch.look); once the binary has changed it looks no
+// more, and mcpIdle acts on the flag. No binary to look at: a look that does
+// nothing.
+func mcpSelfWatch() func() {
 	exe, err := os.Executable()
 	if err != nil {
-		return
+		return func() {}
 	}
-	base, err := os.Stat(exe)
+	base, err := mcpStatSelf(exe)
 	if err != nil {
-		return
+		return func() {}
 	}
-	t := time.NewTicker(binaryWatchInterval)
-	defer t.Stop()
-	for {
-		select {
-		case <-stop:
+	var seen atomic.Bool
+	return func() {
+		if seen.Load() {
 			return
-		case <-t.C:
-			fi, err := os.Stat(exe)
-			if err != nil {
-				continue // caught mid-rename; look again next tick
-			}
-			if !fi.ModTime().Equal(base.ModTime()) || fi.Size() != base.Size() {
-				binarySwapped.Store(true)
-				return
-			}
+		}
+		fi, err := mcpStatSelf(exe)
+		if err != nil {
+			return // caught mid-rename; look again next time
+		}
+		if !fi.ModTime().Equal(base.ModTime()) || fi.Size() != base.Size() {
+			seen.Store(true)
+			noteBinarySwapped()
 		}
 	}
 }
@@ -102,13 +120,18 @@ var mcpExec = execSelf
 // Waiting on a line blocks, and a client that never calls a reminal tool
 // never sends one: an agent started before reminal was upgraded kept the
 // old build's tools for as long as it ran, whatever the new build added.
-// So the wait has a deadline. When it lapses with nothing read and nothing
-// buffered, the process is provably idle: anything the client has written
-// since is still in the kernel's pipe, and survives exec for the new image
-// to read. A partial line read before the deadline is kept and completed
-// first; exec never happens while one is held.
+// So a swap noticed while the reader waits cuts the wait short
+// (noteBinarySwapped), and while one is waiting the wait has a deadline.
+// When it lapses with nothing read and nothing buffered, the process is
+// provably idle: anything the client has written since is still in the
+// kernel's pipe, and survives exec for the new image to read. A partial line
+// read before the deadline is kept and completed first; exec never happens
+// while one is held. With no swap waiting there is no deadline: an idle
+// server's reader sleeps until the client writes.
 func mcpReadLines(in *os.File, handle func(line string)) {
 	f := mcpPollable(in)
+	mcpReader.Store(f)
+	defer mcpReader.CompareAndSwap(f, nil)
 	rd := bufio.NewReaderSize(f, 64<<10) // a line longer than this is gathered in partial
 	var partial []byte
 	for {
@@ -116,12 +139,18 @@ func mcpReadLines(in *os.File, handle func(line string)) {
 		// read: a deadline is a bound on one wait, and one left in the past
 		// makes every read after it fail at once — the server then never
 		// reads again (a re-exec'd image inherits an already-pollable stdin
-		// and did exactly that after its first request).
-		_ = f.SetReadDeadline(time.Now().Add(mcpIdleWait))
+		// and did exactly that after its first request). Cleared first and
+		// the flag read after: a swap noticed in between sets its own
+		// deadline after this one is cleared, so it is never lost.
+		_ = f.SetReadDeadline(time.Time{})
+		if binarySwapped.Load() {
+			_ = f.SetReadDeadline(time.Now().Add(mcpIdleWait))
+		}
 		chunk, err := rd.ReadString('\n')
 		partial = append(partial, chunk...)
 		if err != nil {
 			if errors.Is(err, os.ErrDeadlineExceeded) {
+				mcpIdleLapses.Add(1)
 				// On a lapsed wait bufio has handed back all it held, so
 				// partial alone says whether a request is half read.
 				if len(partial) == 0 {

@@ -20,9 +20,13 @@ import (
 // get now is not the one it was last given.
 //
 // The server only acts when a request line arrives, and a change like this
-// arrives with no request at all, so the check runs on a timer of its own.
-// That makes two writers to stdout, which is why every message out goes
-// through mcpOut.
+// arrives with no request at all, so the check also runs on a timer of its
+// own. That makes two writers to stdout, which is why every message out goes
+// through mcpOut. The timer is the server's only one: each tick is one look
+// at everything that can change under it, the tool list and its own binary
+// (mcp_reexec.go), and a request brings a look of its own when the last is
+// a few seconds old, so a busy agent hears of a change as soon as before and
+// an idle one is woken twice a minute, not three times every five seconds.
 
 // mcpOut is the one way out to the client. A reply and a notification can be
 // written at the same moment from two goroutines; the lock keeps each JSON
@@ -44,10 +48,17 @@ func (o *mcpOut) send(m map[string]any) {
 // can turn it without a browser.
 var toolsHere = browserToolsHere
 
-// toolsWatchInterval is how often the list is compared with the one the
-// client has. A change comes from a person running a command, so seconds are
-// soon enough, and one look costs a few file stats.
-var toolsWatchInterval = 5 * time.Second
+// toolsWatchInterval is how often an idle server looks: the list compared
+// with the one the client has, and its own binary. A look reads the browser
+// manifests (six on macOS) and stats a few files, and every agent's server
+// makes them; a client that is not calling tools has no use for the news
+// sooner, and one that is gets it on its next call (mcpBusyLook).
+var toolsWatchInterval = 30 * time.Second
+
+// mcpBusyLook is how old the last look may be when a request arrives before
+// the request brings one of its own: the freshness a working agent had when
+// every look was on a 5 s timer.
+var mcpBusyLook = 5 * time.Second
 
 // mcpToolsTicks gives the times at which the list is looked at, and a way to
 // stop them. A variable so a test can say when.
@@ -123,6 +134,11 @@ type toolsWatch struct {
 	key   func() string // the list a client would get now
 	ready bool          // the client is past initialize
 	told  string        // the list the client has, or has been told to fetch
+	// also is looked at with the list on every look: the server's own
+	// binary (mcpSelfWatch). Nil in a test of the list alone.
+	also     func()
+	lookMu   sync.Mutex
+	lastLook time.Time // the last look's start (lookIfStale)
 }
 
 // clientReady marks the client as past initialize. Nothing is sent before
@@ -168,6 +184,30 @@ func (w *toolsWatch) check() {
 	w.send(map[string]any{"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
 }
 
+// look is one look at everything that can change under the server: its own
+// binary (also, when set) and the list.
+func (w *toolsWatch) look() {
+	w.lookMu.Lock()
+	w.lastLook = time.Now()
+	w.lookMu.Unlock()
+	if w.also != nil {
+		w.also()
+	}
+	w.check()
+}
+
+// lookIfStale is the look a request brings, when the last one is older than
+// mcpBusyLook: an agent at work hears of a change within seconds, on its
+// next call, without an idle one paying for a look every few seconds.
+func (w *toolsWatch) lookIfStale() {
+	w.lookMu.Lock()
+	stale := time.Since(w.lastLook) >= mcpBusyLook
+	w.lookMu.Unlock()
+	if stale {
+		w.look()
+	}
+}
+
 // run looks at each tick until stop is closed.
 func (w *toolsWatch) run(stop <-chan struct{}, ticks <-chan time.Time) {
 	for {
@@ -181,7 +221,7 @@ func (w *toolsWatch) run(stop <-chan struct{}, ticks <-chan time.Time) {
 				return
 			default:
 			}
-			w.check()
+			w.look()
 		}
 	}
 }

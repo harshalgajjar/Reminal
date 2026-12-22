@@ -549,9 +549,6 @@ export class SessionRoom {
       await armAlarm(this.state, "SessionRoom", Date.now() + this.orphanTTL);
     } else if (attachment.role === "viewer") {
       const remaining = this.getSockets("viewer").filter(v => v !== ws);
-      if (remaining.length === 0) {
-        await this.state.storage.put("viewerAuthed", false);
-      }
       const agent = this.authedAgent();
       // A parked socket was no viewer to the agent: its going changes nothing there.
       if (agent && !attachment.parked) {
@@ -786,7 +783,6 @@ export class SessionRoom {
     // older viewer is ignored (still accepted, for backward compatibility).
     const agentAuthed = (await this.state.storage.get<boolean>("agentAuthed")) ?? false;
     if (!agentAuthed) return "session not ready";
-    await this.state.storage.put("viewerAuthed", true);
     ws.serializeAttachment({ role: "viewer", authed: true, src: attachment.src,
       ...(attachment.at ? { at: attachment.at } : {}) } satisfies Attachment);
     // A viewer is told where its OWN socket came in, which it could find out
@@ -1890,11 +1886,15 @@ export class SessionRoom {
     if (!stored && Math.random() < 0.05) await this.pruneHandshakes(now);
     const b = stored ?? { t: burst, at: now };
     const tokens = Math.min(burst, b.t + (now - b.at) / refillMs);
+    // Written unconfirmed: the room's cache has the new count at once, so the
+    // next message is counted against it, and the handshake goes on without
+    // waiting for the write's confirmation (the output gate). A write that
+    // failed would reset the room, losing one count at most.
     if (tokens < 1) {
-      await this.state.storage.put(key, { t: tokens, at: now });
+      await this.state.storage.put(key, { t: tokens, at: now }, { allowUnconfirmed: true });
       return Math.ceil((1 - tokens) * refillMs);
     }
-    await this.state.storage.put(key, { t: tokens - 1, at: now });
+    await this.state.storage.put(key, { t: tokens - 1, at: now }, { allowUnconfirmed: true });
     return 0;
   }
 
@@ -2007,12 +2007,12 @@ export class SessionRoom {
     return null;
   }
 
+  // Whether a viewer is in the room is not kept: the authed viewer sockets
+  // say so (getSockets), and a write on the way to auth_ok would hold it
+  // behind the write's confirmation.
   private async loadMeta() {
-    const [agentAuthed, viewerAuthed] = await Promise.all([
-      this.state.storage.get<boolean>("agentAuthed"),
-      this.state.storage.get<boolean>("viewerAuthed"),
-    ]);
-    return { agentAuthed: !!agentAuthed, viewerAuthed: !!viewerAuthed };
+    const agentAuthed = await this.state.storage.get<boolean>("agentAuthed");
+    return { agentAuthed: !!agentAuthed };
   }
 
   // visitorAuthed reports whether request carries a cookie that lets its

@@ -19,14 +19,71 @@ import (
 // that subscribed, and pushes when one of that phone's rules trips. It runs
 // whether or not anyone is viewing — which is the point: the alert matters
 // most when nobody is looking — and costs nothing on a machine with no
-// subscribers, because it only samples when some phone asked for something.
+// subscribers, because it only samples when some phone asked for something:
+// with none it has no tick at all, and push.json is read again only when it
+// changed.
 
-// pushTick is how often the watcher samples. Every alert should land within
-// seconds of its rule tripping, so this is short; the CPU reading behind it
-// is a stream on macOS (pushCPU), not a fresh `top` each time. Power does not
-// even wait for the tick: a plug or unplug wakes the watcher straight away
-// (see watchPowerChanges).
-const pushTick = 2 * time.Second
+// pushTick is how often the watcher samples, while some phone asked for
+// something. Every alert should land within seconds of its rule tripping, so
+// this is short; the CPU reading behind it is a stream on macOS (pushCPU), not
+// a fresh `top` each time. Power does not even wait for the tick: a plug or
+// unplug wakes the watcher straight away (see watchPowerChanges).
+var pushTick = 2 * time.Second
+
+// pushIdleLook is how often a watcher with no phone to watch for stats
+// push.json for one subscribed by another process. One in this process wakes
+// it at once (pushSubsSaved). A stat, not a read.
+var pushIdleLook = 30 * time.Second
+
+// pushSubsRead reads push.json for the watcher; a test counts the reads.
+var pushSubsRead = loadPushSubs
+
+// pushSubsSaved wakes the watcher when this process has written push.json.
+var pushSubsSaved = make(chan struct{}, 1)
+
+// pushSubsCache is push.json's subscriptions as the watcher last read them,
+// read again only when the file's stat changed: it is written whole by rename
+// (atomicfile), so a write is a new file, and a new mtime or size.
+type pushSubsCache struct {
+	read bool
+	fi   os.FileInfo // nil: no file when last looked
+	subs []pushEntry
+	err  error
+}
+
+func (c *pushSubsCache) get() ([]pushEntry, error) {
+	path, err := pushStorePath()
+	if err != nil {
+		return nil, err
+	}
+	// Stat first: a write landing between the stat and the read is read now
+	// and read again next look, never missed.
+	fi, err := os.Stat(path)
+	if err != nil {
+		fi = nil
+	}
+	if c.read && sameFileStamp(c.fi, fi) {
+		return c.subs, c.err
+	}
+	c.read, c.fi = true, fi
+	if fi == nil {
+		c.subs, c.err = nil, nil // no file: no phones
+		return nil, nil
+	}
+	pushStoreMu.Lock()
+	c.subs, c.err = pushSubsRead()
+	pushStoreMu.Unlock()
+	// One that could not be read is read again next look, as it always was.
+	c.read = c.err == nil
+	return c.subs, c.err
+}
+
+func sameFileStamp(a, b os.FileInfo) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+}
 
 // pushBatteryRefresh is how old the battery reading may get between power
 // changes. On macOS a reading is a pmset fork, and every change that matters
@@ -248,8 +305,29 @@ func pushSessionURL(all []session.Active) string {
 // runPushWatcher is the daemon's alert loop.
 func runPushWatcher(stop <-chan struct{}) {
 	states := map[string]*pushState{}
-	t := time.NewTicker(pushTick)
-	defer t.Stop()
+	// The sampling tick runs only while some phone asked for something;
+	// otherwise the watcher waits for push.json to change (pushSubsSaved, or
+	// the pushIdleLook stat for another process's write) or power to move.
+	var t *time.Ticker
+	var tick <-chan time.Time
+	defer func() {
+		if t != nil {
+			t.Stop()
+		}
+	}()
+	sampling := func(on bool) {
+		switch {
+		case on && t == nil:
+			t = time.NewTicker(pushTick)
+			tick = t.C
+		case !on && t != nil:
+			t.Stop()
+			t, tick = nil, nil
+		}
+	}
+	look := time.NewTimer(0) // the first look at once
+	defer look.Stop()
+	var subsNow pushSubsCache
 	power := make(chan struct{}, 1)
 	go watchPowerChanges(stop, power)
 	// recheck confirms a power change once it has had pushChargerSettle to
@@ -263,18 +341,20 @@ func runPushWatcher(stop <-chan struct{}) {
 		select {
 		case <-stop:
 			return
-		case <-t.C:
+		case <-tick:
+		case <-pushSubsSaved:
+		case <-look.C:
+			look.Reset(pushIdleLook)
 		case <-power:
 			fresh = true
 			recheck.Reset(pushChargerSettle + 200*time.Millisecond)
 		case <-recheck.C:
 			fresh = true
 		}
-		pushStoreMu.Lock()
-		subs, err := loadPushSubs()
-		pushStoreMu.Unlock()
+		subs, err := subsNow.get()
 		if err != nil || len(subs) == 0 {
 			clear(states)
+			sampling(false)
 			continue
 		}
 		wantCPU, wantAny := false, false
@@ -282,6 +362,7 @@ func runPushWatcher(stop <-chan struct{}) {
 			wantCPU = wantCPU || e.Rules.CPU
 			wantAny = wantAny || e.Rules.any()
 		}
+		sampling(wantAny)
 		if !wantAny {
 			continue
 		}

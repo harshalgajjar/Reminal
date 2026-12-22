@@ -547,17 +547,19 @@ func ReadAllActive() ([]Active, error) {
 		return nil, err
 	}
 	var out []Active
+	now, seen := time.Now(), map[string]activeRec{}
 	for _, ent := range entries {
 		name := ent.Name()
 		if !strings.HasPrefix(name, "active-") || !strings.HasSuffix(name, ".json") {
 			continue
 		}
 		full := filepath.Join(dir, name)
-		a, err := readActiveOpened(full)
+		a, err := readActiveListed(dir, full, ent, now, seen)
 		if err != nil {
 			continue // skip corrupt entries silently — best-effort enumeration
 		}
 		if !pidAlive(a.PID) || a.reusedPID() {
+			delete(seen, full)
 			// The one that removes the record says so, once.
 			if os.Remove(full) == nil {
 				logGoneWithoutAWord(a.ID, a.PID, "its record")
@@ -566,6 +568,7 @@ func ReadAllActive() ([]Active, error) {
 		}
 		out = append(out, *a)
 	}
+	keepActiveRecs(dir, seen)
 	askPINs(out)
 	// And the sessions this machine runs as another user (OtherActive): one
 	// of the same id as this user's own is this user's.

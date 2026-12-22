@@ -525,11 +525,15 @@ func mcpToolList() []map[string]any {
 			"description": "Read one reminal session's live terminal as plain text (ANSI stripped). " +
 				"Owned sessions: pass session id from list_sessions. Any other reminal: pass session + pin " +
 				"(or a join URL) — the read counterpart to send_keys, so with an id and PIN you can both " +
-				"read and write a session this device does not own. Long history is truncated to the newest tail.",
+				"read and write a session this device does not own. Returns the newest tail: by default up to 32 KB; " +
+				"pass lines for just the last N lines (lines:20 to check a command landed), max_bytes for more. " +
+				"\"cut\" says when older output was left out.",
 			"inputSchema": obj(map[string]any{
-				"session": str("Session id from list_sessions (a unique session name), or a join URL like https://live.reminal.app/?s=ID#p=PIN."),
-				"pin":     str("Session PIN. Needed only for a reminal this device does not own (list_sessions), unless the URL already has #p=."),
-				"machine": str("Optional machine name or id when the session id exists on more than one owned box."),
+				"session":   str("Session id from list_sessions (a unique session name), or a join URL like https://live.reminal.app/?s=ID#p=PIN."),
+				"pin":       str("Session PIN. Needed only for a reminal this device does not own (list_sessions), unless the URL already has #p=."),
+				"machine":   str("Optional machine name or id when the session id exists on more than one owned box."),
+				"lines":     map[string]any{"type": "integer", "description": "Only the last N lines of the terminal (the newest). Leave out for the newest 32 KB."},
+				"max_bytes": map[string]any{"type": "integer", "description": "Most bytes of text to return (default 32768; the session keeps up to 196608)."},
 			}, "session"),
 		},
 		{
@@ -676,6 +680,7 @@ func (s *mcpServer) callTool(name string, args map[string]any) (string, error) {
 			argStr(args, "session", argStr(args, "id", "")),
 			argStr(args, "machine", ""),
 			argStr(args, "pin", argStr(args, "PIN", "")),
+			transcriptViewArgs(args),
 		)
 	case "send_keys":
 		return mcpSendKeys(
@@ -898,10 +903,9 @@ func serveMCP(in *os.File, w io.Writer) error {
 
 	// Watch for reminal replacing our own binary (a self-update) so we can swap
 	// onto it between requests instead of serving a stale tool list until the
-	// client happens to restart us.
-	stopWatch := make(chan struct{})
-	defer close(stopWatch)
-	go mcpWatchBinary(stopWatch)
+	// client happens to restart us. Looked at with the tool list, on the one
+	// watch below.
+	selfWatch := mcpSelfWatch()
 
 	out := newMCPOut(w)
 	// Every message out goes through send: one path to stdout, safe to use
@@ -945,9 +949,9 @@ func serveMCP(in *os.File, w io.Writer) error {
 	}
 
 	// Tell the client when the tools it would be listed now are not the ones
-	// it has (mcp_toolschanged.go). Stops with this function, which returns
-	// when the client closes stdin.
-	watch := &toolsWatch{send: send, key: mcpWatchKey()}
+	// it has (mcp_toolschanged.go), and look at our own binary with it. Stops
+	// with this function, which returns when the client closes stdin.
+	watch := &toolsWatch{send: send, key: mcpWatchKey(), also: selfWatch}
 	ticks, stopTicks := mcpToolsTicks()
 	defer stopTicks()
 	watchDone := mcpToolsWatchDone
@@ -991,6 +995,9 @@ func serveMCP(in *os.File, w io.Writer) error {
 	// One request per line. Between lines, and only then, the process may
 	// swap itself onto a newly installed binary (mcpReadLines).
 	mcpReadLines(in, func(line string) {
+		// A request is a client at work: it hears of a change within
+		// seconds, and a swap found here happens as this one is answered.
+		watch.lookIfStale()
 		msg, ok := mcpParseLine(line, send)
 		if !ok {
 			return

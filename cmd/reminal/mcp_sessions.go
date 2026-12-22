@@ -301,7 +301,9 @@ func localTranscriptHits(pattern string) map[string][]string {
 	return out
 }
 
-func mcpReadTranscript(sessionSel, machineSel, pin string) (string, error) {
+// mcpReadTranscript reads a session's transcript, as much of it as v asks
+// (transcriptView{}: the newest defaultTranscriptBytes).
+func mcpReadTranscript(sessionSel, machineSel, pin string, v transcriptView) (string, error) {
 	sessionSel = strings.TrimSpace(sessionSel)
 	machineSel = strings.TrimSpace(machineSel)
 	pin = strings.TrimSpace(pin)
@@ -324,7 +326,7 @@ func mcpReadTranscript(sessionSel, machineSel, pin string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return formatTranscriptJSON(transcriptMeta{ID: id, Machine: "remote (PIN)", Truncated: truncated}, text), nil
+		return formatTranscriptJSON(transcriptMeta{ID: id, Machine: "remote (PIN)", Truncated: truncated}, text, v), nil
 	}
 
 	refs, err := findSessionRefs(sessionSel, machineSel)
@@ -336,14 +338,14 @@ func mcpReadTranscript(sessionSel, machineSel, pin string) (string, error) {
 		// Local-only shortcut: session may exist here even if fleet lookup missed.
 		if machineSel == "" || machineLooksLocal(machineSel) {
 			if text, meta, err := readLocalTranscript(sessionSel); err == nil {
-				return formatTranscriptJSON(meta, text), nil
+				return formatTranscriptJSON(meta, text, v), nil
 			} else if !errors.Is(err, errNotLocal) {
 				return "", err
 			}
 		}
 		return "", fmt.Errorf("no session matching %q — run list_sessions", sessionSel)
 	case 1:
-		return readOneTranscript(refs[0])
+		return readOneTranscript(refs[0], v)
 	default:
 		return "", ambiguousSession(sessionSel, refs)
 	}
@@ -713,7 +715,7 @@ func readLocalTranscript(sessionSel string) (string, transcriptMeta, error) {
 	return text, meta, nil
 }
 
-func readOneTranscript(h transcriptRef) (string, error) {
+func readOneTranscript(h transcriptRef, v transcriptView) (string, error) {
 	if h.s.Kind == "port" {
 		return "", fmt.Errorf("session %s is a port forward — no terminal transcript", h.s.ID)
 	}
@@ -727,7 +729,7 @@ func readOneTranscript(h transcriptRef) (string, error) {
 			return "", err
 		}
 		meta.Truncated = truncated
-		return formatTranscriptJSON(meta, text), nil
+		return formatTranscriptJSON(meta, text, v), nil
 	}
 	text, truncated, ok, err := client.ReadRemoteTranscript(h.m.Key, h.s.ID)
 	if err != nil {
@@ -737,10 +739,13 @@ func readOneTranscript(h transcriptRef) (string, error) {
 		return "", fmt.Errorf("session %s is on %s, but that reminal is too old to dump scrollback — upgrade it", h.s.ID, h.m.Name)
 	}
 	meta.Truncated = truncated
-	return formatTranscriptJSON(meta, text), nil
+	return formatTranscriptJSON(meta, text, v), nil
 }
 
-func formatTranscriptJSON(meta transcriptMeta, text string) string {
+// formatTranscriptJSON is the part of a transcript v asks for, with who it
+// is from and, under "cut", what was left out.
+func formatTranscriptJSON(meta transcriptMeta, text string, v transcriptView) string {
+	text, cut := v.shape(text)
 	row := map[string]any{
 		"session": meta.ID,
 		"machine": meta.Machine,
@@ -755,7 +760,10 @@ func formatTranscriptJSON(meta transcriptMeta, text string) string {
 	if meta.Title != "" {
 		row["title"] = meta.Title
 	}
-	if meta.Truncated {
+	if cut != "" {
+		row["cut"] = cut
+	}
+	if meta.Truncated || cut != "" {
 		row["truncated"] = true
 	}
 	if meta.Attn != "" {
