@@ -218,6 +218,36 @@ func TestOnlyThePageNamesABuild(t *testing.T) {
 	}
 }
 
+// A script the page asks for early (a preload marker in its head) is asked
+// for by the same name and SRI its tag loads, so the browser uses the early
+// fetch; a script with no preload marker is not preloaded, and one with two
+// is refused.
+func TestAPreloadMarkerIsStampedWithItsScriptsName(t *testing.T) {
+	s := spec(t)
+	first := s.Scripts[0]
+	head := "<!doctype html><head><link data-build-preload=\"" + first + "\"></head>\n"
+	src := sources(s, "console.log('early')\n")
+	p, err := Render(s, []byte(pageOf(s, head, "\n")), src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := src[first]
+	preload := `<link rel="preload" as="script" href="/assets/` + Name(first, js) + `" integrity="` + SRI(js) + `" crossorigin="anonymous">`
+	if strings.Count(string(p.HTML), preload) != 1 {
+		t.Fatalf("the page does not carry %s once:\n%s", preload, p.HTML)
+	}
+	if strings.Contains(string(p.HTML), "data-build") {
+		t.Fatalf("a marker was left in the page:\n%s", p.HTML)
+	}
+	if strings.Count(string(p.HTML), `rel="preload"`) != 1 {
+		t.Fatalf("a script without a preload marker was preloaded:\n%s", p.HTML)
+	}
+	twice := "<link data-build-preload=\"" + first + "\">" + head
+	if _, err := Render(s, []byte(pageOf(s, twice, "\n")), src); err == nil {
+		t.Fatal("rendered a page with two preload markers for one script")
+	}
+}
+
 // The page is stamped as the bytes it is, whatever they are: what is not
 // UTF-8, a BOM or CRLFs, and a script with $& in it, come out as they went in.
 func TestThePageIsStampedAsItsBytes(t *testing.T) {
