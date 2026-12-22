@@ -29,9 +29,11 @@ import (
 // returns. Sleep, the other half of the problem, is handled by the settings
 // page toggling `pmset disablesleep` — an agent can't do that without root.
 
-// vdisplayPoll is the census cadence. Each poll is one ~100ms osascript; slow
-// enough to be invisible, fast enough that a yanked monitor grows a virtual
-// replacement within seconds.
+// vdisplayPoll is the loop's tick: the census lease is claimed again, the
+// settings read, the dimmer and the display minded. The census itself (one
+// ~100ms osascript and an ioreg) runs on a tick only when censusGate says so:
+// on every one when no display watcher is up, as it always did, so a yanked
+// monitor grows a virtual replacement within seconds either way.
 var vdisplayPoll = 12 * time.Second
 
 // censusLeaseTTL is how long a census claim stands without being refreshed.
@@ -117,6 +119,26 @@ func forcedVDisplay() bool {
 	return strings.TrimSpace(string(b)) == "1"
 }
 
+// censusHookStamp is what the census's test hooks' files hold, so a test
+// that flips one is looked at on the next tick, as when every tick censused.
+// Empty, and no file read, outside a test.
+func censusHookStamp() string {
+	var b strings.Builder
+	for _, env := range []string{"REMINAL_FORCE_VDISPLAY", "REMINAL_FAKE_LID"} {
+		v := os.Getenv(env)
+		if v == "" {
+			continue
+		}
+		b.WriteString(env + "=" + v)
+		if v != "1" { // REMINAL_FORCE_VDISPLAY=1 names no file
+			c, _ := os.ReadFile(v)
+			b.WriteString(":" + strings.TrimSpace(string(c)))
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
 // vdisplayLoop keeps the closed-lid promise: while settings.ClosedLid is on
 // and no real display is attached, a virtual display exists. Settings are
 // re-read every poll (a settings-page toggle needs no push channel), and the
@@ -165,10 +187,25 @@ func vdisplayLoop(stop <-chan struct{}, isDaemon bool) {
 			dim.yield()
 		}
 	}()
+	// The census runs when something it reads may have changed (censusGate),
+	// told by the helper's display watcher; the tick still claims the lease,
+	// reads the settings and minds the dimmer and the display, none of which
+	// starts a process.
+	gate := newCensusGate()
+	watch := newDisplayWatch()
+	defer watch.stop()
+	heldElsewhere := false
 
 	for {
-		if sleepOrStop(stop, vdisplayPoll) {
+		t := time.NewTimer(vdisplayPoll)
+		select {
+		case <-stop:
+			t.Stop()
 			return
+		case <-t.C:
+		case <-watch.events:
+			t.Stop()
+			gate.changed() // looked at now, not at the next tick
 		}
 
 		// Someone else is already doing this. A deferring session spawns
@@ -184,6 +221,8 @@ func vdisplayLoop(stop <-chan struct{}, isDaemon bool) {
 			// restoring it from here would light the screen every tick.
 			owner = false
 			reap()
+			watch.stop()
+			gate.reset()
 			// The owner claims the census, then starts its dimmer: a dimmer of
 			// ours is kept one more tick if the owner's has not shown up yet,
 			// so ours hands off to it rather than lighting the screen as it
@@ -202,29 +241,44 @@ func vdisplayLoop(stop <-chan struct{}, isDaemon bool) {
 		if !config.LoadSettings().ClosedLid {
 			reap()
 			dim.stop()
+			watch.stop()
+			gate.reset()
 			continue
 		}
 		dim.ensure()
+		watch.ensure()
 		// A child that died on its own (interface change, manual kill) must not
 		// look like coverage.
 		if child != nil {
 			select {
 			case <-childDone:
 				reap()
+				gate.changed()
 			default:
 			}
 		}
 		// Someone else already provides the display: nothing to decide, and no
 		// reason to pay for an osascript to find that out. Only safe while we
 		// hold no child of our own — if we do, the census is how we learn a
-		// real display came back and we should stand down.
-		if child == nil && vdisplayHeldByOther() {
+		// real display came back and we should stand down. Theirs coming or
+		// going is a change of its own.
+		held := child == nil && vdisplayHeldByOther()
+		if held != heldElsewhere {
+			heldElsewhere = held
+			gate.changed()
+		}
+		if held {
+			continue
+		}
+		now := time.Now()
+		if !gate.due(now, watch.up(), censusHookStamp()) {
 			continue
 		}
 		real, w, h, err := displayCensus()
 		if err != nil {
 			continue // census is best-effort; try again next tick
 		}
+		gate.ran(now)
 		if forcedVDisplay() {
 			real = 0 // test hook: behave headless with a monitor attached
 		}
@@ -255,10 +309,12 @@ func vdisplayLoop(stop <-chan struct{}, isDaemon bool) {
 		cmd := helperCommand(helper, "vdisplay", strconv.Itoa(lastW), strconv.Itoa(lastH))
 		stdin, err := cmd.StdinPipe() // lifeline
 		if err != nil {
+			gate.changed() // tried again next tick
 			continue
 		}
 		if err := cmd.Start(); err != nil {
 			_ = stdin.Close()
+			gate.changed()
 			continue
 		}
 		done := make(chan struct{})

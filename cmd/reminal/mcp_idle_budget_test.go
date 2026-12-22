@@ -106,3 +106,72 @@ func TestAnIdleServerLooksRarely(t *testing.T) {
 		t.Errorf("the request reader woke %d times (%d a day) with nothing to do", gotWakes, perDay(gotWakes))
 	}
 }
+
+// swapRig stands a second file in for a newly installed binary: the binary
+// watch sees the first until swap is called. It counts the swaps the server
+// makes (with none made) and gives the server ticks only when the test says.
+func swapRig(t *testing.T) (swap func(), execs *atomic.Int32, ticks chan time.Time) {
+	t.Helper()
+	dir := t.TempDir()
+	before, after := dir+"/before", dir+"/after"
+	if err := os.WriteFile(before, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(after, []byte("the new build"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var swapped atomic.Bool
+	execs = &atomic.Int32{}
+	ticks = make(chan time.Time)
+	oldStat, oldExec, oldTicks := mcpStatSelf, mcpExec, mcpToolsTicks
+	t.Cleanup(func() { mcpStatSelf, mcpExec, mcpToolsTicks = oldStat, oldExec, oldTicks })
+	mcpStatSelf = func(string) (os.FileInfo, error) {
+		if swapped.Load() {
+			return os.Stat(after)
+		}
+		return os.Stat(before)
+	}
+	mcpExec = func(string, []string, []string) { execs.Add(1) }
+	mcpToolsTicks = func() (<-chan time.Time, func()) { return ticks, func() {} }
+	return func() { swapped.Store(true) }, execs, ticks
+}
+
+func waitSwaps(t *testing.T, execs *atomic.Int32, what string) {
+	t.Helper()
+	for end := time.Now().Add(2 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		if execs.Load() > 0 {
+			return
+		}
+	}
+	t.Fatal(what)
+}
+
+// A binary installed while the agent works is found on its next request,
+// without waiting for the idle tick, and swapped onto once that request is
+// answered.
+func TestASwapIsFoundOnTheNextRequest(t *testing.T) {
+	swap, execs, _ := swapRig(t)
+	old := mcpBusyLook
+	mcpBusyLook = 0
+	t.Cleanup(func() { mcpBusyLook = old })
+	ask, stop := idleServer(t)
+	defer stop()
+	swap()
+	ask(2, "ping")
+	waitSwaps(t, execs, "a request did not find the new binary")
+}
+
+// A binary installed while the agent sits idle is found on the idle tick,
+// and the reader, asleep with no deadline, is woken to swap at once.
+func TestAnIdleServerSwapsOnItsTick(t *testing.T) {
+	swap, execs, ticks := swapRig(t)
+	_, stop := idleServer(t)
+	defer stop()
+	swap()
+	select {
+	case ticks <- time.Time{}:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the watch is not taking ticks")
+	}
+	waitSwaps(t, execs, "an idle server did not swap after its tick found the new binary")
+}

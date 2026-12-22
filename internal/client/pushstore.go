@@ -271,7 +271,15 @@ func savePushSubs(subs []pushEntry) error {
 	if err != nil {
 		return err
 	}
-	return atomicfile.Write(path, b, 0o600)
+	if err := atomicfile.Write(path, b, 0o600); err != nil {
+		return err
+	}
+	// The alert watcher, if this process runs it, looks at once.
+	select {
+	case pushSubsSaved <- struct{}{}:
+	default:
+	}
+	return nil
 }
 
 // updatePushSubs applies fn to the stored list under the lock and saves it.

@@ -330,6 +330,12 @@ if args.count >= 2, args[1] == "auto-check" {
 // cannot capture, reaches the liddim subcommand's check.
 var liddimCheck: (() -> Void)?
 
+// displaywatchSay and displaywatchLid are how the display reconfiguration
+// and IOKit interest callbacks, C function pointers that cannot capture,
+// reach the displaywatch subcommand.
+var displaywatchSay: ((String) -> Void)?
+var displaywatchLid: (() -> Void)?
+
 func die(_ msg: String) -> Never {
     FileHandle.standardError.write(Data((msg + "\n").utf8))
     exit(1)
@@ -597,6 +603,72 @@ if args.count >= 2, args[1] == "liddim" {
     tick.resume()
     say("liddim up")
     withExtendedLifetime(enders) { dispatchMain() }
+}
+
+// Display watch subcommand: `reminal-capture displaywatch`, run by the
+// agent's census owner while closed-lid mode is on. The census (which real
+// displays are attached, and the lid) used to run every 12 s, an osascript
+// and an ioreg each time; this says when there is something new to count,
+// so the census runs then. One line on stdout per change: "displays" once a
+// display reconfiguration ends (a monitor plugged or unplugged, a display of
+// ours made or gone), "lid" when AppleClamshellState changes. "displaywatch
+// up" once it watches: an agent that never sees it (an older helper, which
+// prints usage and exits) goes on censusing every tick.
+//
+// The lid is read on every power-management interest message, which carries
+// clamshell changes, and every 12 s as a backstop; a Mac with no lid skips
+// both. Stdin is the agent's lifeline: EOF ends it.
+if args.count >= 2, args[1] == "displaywatch" {
+    func say(_ s: String) {
+        print(s)
+        fflush(stdout)
+    }
+    displaywatchSay = say
+    DispatchQueue.global(qos: .utility).async {
+        while !FileHandle.standardInput.availableData.isEmpty {}
+        exit(0) // EOF: the agent is gone or closed-lid mode is off
+    }
+    _ = CGDisplayRegisterReconfigurationCallback({ _, flags, _ in
+        // Each display reports twice: as the change begins, and as it ends.
+        if flags.contains(.beginConfigurationFlag) { return }
+        displaywatchSay?("displays")
+    }, nil)
+
+    let rootDomain = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+    func lidShut() -> Bool? {
+        guard rootDomain != 0,
+              let v = IORegistryEntryCreateCFProperty(rootDomain, "AppleClamshellState" as CFString, kCFAllocatorDefault, 0)?
+                  .takeRetainedValue() as? Bool
+        else { return nil }
+        return v
+    }
+    var wasShut = lidShut()
+    func checkLid() {
+        let shut = lidShut()
+        if shut != wasShut {
+            wasShut = shut
+            say("lid")
+        }
+    }
+    var lidTick: DispatchSourceTimer?
+    if wasShut != nil {
+        displaywatchLid = { checkLid() }
+        if let port = IONotificationPortCreate(kIOMainPortDefault) {
+            IONotificationPortSetDispatchQueue(port, DispatchQueue.main)
+            var note: io_object_t = 0
+            IOServiceAddInterestNotification(port, rootDomain, kIOGeneralInterest, { _, _, _, _ in
+                displaywatchLid?()
+            }, nil, &note)
+        }
+        let tick = DispatchSource.makeTimerSource(queue: DispatchQueue.main)
+        tick.schedule(deadline: .now() + .seconds(12), repeating: .seconds(12))
+        tick.setEventHandler { checkLid() }
+        tick.resume()
+        lidTick = tick
+    }
+    say("displaywatch up")
+    withExtendedLifetime(lidTick) { CFRunLoopRun() }
+    exit(0)
 }
 
 // Multi-stream server subcommand: `reminal-capture serve` hosts EVERY capture

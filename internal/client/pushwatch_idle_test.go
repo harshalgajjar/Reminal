@@ -87,3 +87,25 @@ func TestPushWatcherIdleWithNoSubscribers(t *testing.T) {
 	}
 	waitFor(t, 5*time.Second, "a phone subscribing here never woke the watcher", func() bool { return reads.Load() >= 1 })
 }
+
+// A phone subscribed through another process (a session answering for the
+// machine) is found by the idle look's stat, with no word to this one.
+func TestPushWatcherFindsAnotherProcessesSubscriber(t *testing.T) {
+	home := isolateHome(t)
+	old := pushIdleLook
+	pushIdleLook = 20 * time.Millisecond
+	t.Cleanup(func() { pushIdleLook = old })
+	reads, stop := pushWatchRig(t)
+	defer stop()
+
+	time.Sleep(100 * time.Millisecond)
+	if n := reads.Load(); n != 0 {
+		t.Fatalf("push.json read %d times before it existed", n)
+	}
+	writePushFile(t, home, "https://push.example/a")
+	waitFor(t, 5*time.Second, "another process's subscriber was never read", func() bool { return reads.Load() >= 1 })
+	time.Sleep(100 * time.Millisecond) // five idle looks and twenty ticks
+	if n := reads.Load(); n != 1 {
+		t.Errorf("push.json read %d times while unchanged, want 1", n)
+	}
+}

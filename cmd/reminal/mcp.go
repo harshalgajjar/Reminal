@@ -903,10 +903,9 @@ func serveMCP(in *os.File, w io.Writer) error {
 
 	// Watch for reminal replacing our own binary (a self-update) so we can swap
 	// onto it between requests instead of serving a stale tool list until the
-	// client happens to restart us.
-	stopWatch := make(chan struct{})
-	defer close(stopWatch)
-	go mcpWatchBinary(stopWatch)
+	// client happens to restart us. Looked at with the tool list, on the one
+	// watch below.
+	selfWatch := mcpSelfWatch()
 
 	out := newMCPOut(w)
 	// Every message out goes through send: one path to stdout, safe to use
@@ -950,9 +949,9 @@ func serveMCP(in *os.File, w io.Writer) error {
 	}
 
 	// Tell the client when the tools it would be listed now are not the ones
-	// it has (mcp_toolschanged.go). Stops with this function, which returns
-	// when the client closes stdin.
-	watch := &toolsWatch{send: send, key: mcpWatchKey()}
+	// it has (mcp_toolschanged.go), and look at our own binary with it. Stops
+	// with this function, which returns when the client closes stdin.
+	watch := &toolsWatch{send: send, key: mcpWatchKey(), also: selfWatch}
 	ticks, stopTicks := mcpToolsTicks()
 	defer stopTicks()
 	watchDone := mcpToolsWatchDone
@@ -996,6 +995,9 @@ func serveMCP(in *os.File, w io.Writer) error {
 	// One request per line. Between lines, and only then, the process may
 	// swap itself onto a newly installed binary (mcpReadLines).
 	mcpReadLines(in, func(line string) {
+		// A request is a client at work: it hears of a change within
+		// seconds, and a swap found here happens as this one is answered.
+		watch.lookIfStale()
 		msg, ok := mcpParseLine(line, send)
 		if !ok {
 			return

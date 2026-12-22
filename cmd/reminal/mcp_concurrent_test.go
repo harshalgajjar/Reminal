@@ -231,7 +231,7 @@ func TestNoSwapWhileAToolCallIsRunning(t *testing.T) {
 	write, lines, stop := slowToolServer(t, release)
 	defer stop()
 	write(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"slow","arguments":{}}}`)
-	binarySwapped.Store(true)
+	noteBinarySwapped()
 	time.Sleep(15 * mcpIdleWait)
 	if n := execs.Load(); n != 0 {
 		t.Fatalf("swapped onto the new binary %d time(s) with a call running", n)
