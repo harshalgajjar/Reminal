@@ -172,6 +172,89 @@ test('the key bar follows every change of where the keys go', () => {
   assert.match(app, /wkey\.addEventListener\('blur', \(\) => \{[^\n]*syncWinPasteKey\(\)/, 'the window keyboard closing');
 });
 
+// index.html's CSS rules (selector and body) whose selector names sel.
+function cssRules(sel) {
+  const style = html.slice(html.indexOf('<style'), html.indexOf('</style>'));
+  return [...style.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .filter((m) => m[1].includes(sel)).map((m) => ({ sel: m[1].trim(), body: m[2].trim() }));
+}
+
+test('it looks exactly like its key-bar neighbours: the bar\'s own grey key, the old pane button\'s icon', () => {
+  const { ctx, bar } = page({ kbdOpen: true, paneId: 'w1' });
+  ctx.syncWinPasteKey();
+  const btn = bar.children.find((b) => b.id === 'win-paste-btn');
+  // No class and no inline style: its colours, border, size and font are the
+  // "#keybar button" rule's, the same as the settings and Upload keys beside it.
+  assert.equal(btn.className || '', '', 'no class of its own');
+  assert.equal(btn.getAttribute('style'), null, 'no inline style');
+  for (const id of ['#settings-btn', '#upload-btn']) {
+    for (const r of cssRules(id)) assert.match(r.sel, /\.on\b/, id + ' is grey by "#keybar button" alone, but for its on state: ' + r.sel);
+  }
+  const own = cssRules('#win-paste-btn');
+  assert.ok(own.length > 0);
+  for (const r of own) {
+    for (const decl of r.body.split(';').map((d) => d.trim()).filter(Boolean)) {
+      const prop = decl.split(':')[0].trim();
+      assert.ok(['display', 'align-items', 'justify-content'].includes(prop), 'only centres its icon, never restyles it: ' + r.sel + ' { ' + decl + ' }');
+    }
+  }
+  const keybar = cssRules('#keybar button').find((r) => r.sel === '#keybar button');
+  assert.match(keybar.body, /background: #21262d;/, 'the bar\'s grey key');
+  assert.equal(btn.innerHTML, vm.runInContext('ICON_PASTE', ctx).replace('width="14" height="14"', 'width="16" height="16"'), 'the old pane button\'s icon, at the mic\'s size');
+});
+
+test('its words are the designer\'s, with a typographic apostrophe', () => {
+  assert.equal(TITLE.includes('’'), true);
+  assert.equal(TITLE.includes("'"), false);
+  const { ctx, bar } = page({ kbdOpen: true, paneId: 'w1' });
+  ctx.syncWinPasteKey();
+  const btn = bar.children.find((b) => b.id === 'win-paste-btn');
+  assert.equal(btn.title, 'Paste what was last copied on that computer into this window, not what’s copied on this device');
+  assert.equal(btn.getAttribute('aria-label'), btn.title);
+});
+
+test('coming and going, it moves neither the pinned mic, ✂ and ≡ nor the bar\'s scroll', () => {
+  // The pinned three hold their place by CSS (sticky to the bar's right
+  // edge); the paste button is not pinned, so it scrolls with the keys.
+  const rights = ['#keybar-toggle', '#snip-btn', '#voice-btn'].map((id) => {
+    const r = cssRules(id).find((x) => x.sel === id && /position: sticky;/.test(x.body));
+    assert.ok(r, id + ' pinned');
+    return parseFloat(/right: ([\d.]+)(px)?;/.exec(r.body)[1]);
+  });
+  assert.ok(rights[0] < rights[1] && rights[1] < rights[2], '≡, ✂ and the mic pinned right to left: ' + rights);
+  assert.ok(!cssRules('#win-paste-btn').some((r) => /position/.test(r.body)), 'the paste button is not pinned');
+  // A stand-in bar that scrolls like a browser's: 52px a key (44 + the 4px
+  // gap), 300px wide, scrollLeft clamped to its max; anything scrolling a
+  // key into view would move it.
+  const { ctx, bar, classes } = page({ kbdOpen: true, paneId: 'w1' });
+  let left = 0;
+  bar.clientWidth = 300;
+  Object.defineProperty(bar, 'scrollWidth', { get: () => bar.children.length * 52 });
+  Object.defineProperty(bar, 'scrollLeft', {
+    get: () => Math.min(left, bar.scrollWidth - bar.clientWidth),
+    set: (v) => { left = Math.max(0, Math.min(v, bar.scrollWidth - bar.clientWidth)); },
+  });
+  El.prototype.scrollIntoView = function () { bar.scrollLeft = bar.children.indexOf(this) * 52; };
+  try {
+    for (const at of [0, 400, 'max']) {
+      bar.scrollLeft = at === 'max' ? 1e9 : at;
+      const was = bar.scrollLeft;
+      classes.add('wkbd-open');
+      ctx.syncWinPasteKey();
+      assert.ok(names(bar).includes('win-paste-btn'));
+      assert.equal(bar.scrollLeft, was, 'added at ' + at);
+      bar.scrollLeft = at === 'max' ? 1e9 : at;
+      const before = bar.scrollLeft;
+      classes.delete('wkbd-open');
+      ctx.syncWinPasteKey();
+      assert.ok(!names(bar).includes('win-paste-btn'));
+      assert.equal(bar.scrollLeft, Math.min(before, bar.scrollWidth - bar.clientWidth), 'removed at ' + at + ': as it was, clamped to the new max');
+    }
+  } finally {
+    delete El.prototype.scrollIntoView;
+  }
+});
+
 test('the window pane\'s title bar no longer has the paste button', () => {
   const view = fnSrc('openWinView');
   assert.ok(!view.includes('wpane-paste-remote'), 'no paste button built in the title bar');
