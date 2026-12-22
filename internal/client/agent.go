@@ -1590,6 +1590,17 @@ func (a *Agent) applyEffectiveSize() {
 		sizeLog("skip pty already %dx%d", cols, rows)
 		return
 	}
+	// The applied size is forgotten when the last viewer leaves, so one
+	// coming back at the size the terminal still has lands here too. That is
+	// no resize: the program does not redraw, and stamping ptyResizedAt
+	// would hold the joiner's snapshot for a redraw that never comes. It is
+	// still told the size. Windows resizes as before: ConPTY's echo of a
+	// resize and the screen's re-anchoring go together there.
+	if runtime.GOOS != "windows" && a.ptyAndScreenAt(cols, rows) {
+		sizeLog("skip pty and screen already %dx%d", cols, rows)
+		a.broadcastSize(cols, rows)
+		return
+	}
 	// Bottom-anchor the emulator and mark WriteClearScreen on the pipe as
 	// ConPTY echoing this Resize — BEFORE the PTY hears the new size. If
 	// that opcode lands first, ED2 undoes the screen we just re-anchored.
@@ -1604,6 +1615,17 @@ func (a *Agent) applyEffectiveSize() {
 	// wrong column and the display goes garbled. Broadcasting keeps
 	// every screen in sync with what the shell actually thinks.
 	a.broadcastSize(cols, rows)
+}
+
+// ptyAndScreenAt says whether the PTY and the copy of its screen are both
+// already cols by rows.
+func (a *Agent) ptyAndScreenAt(cols, rows uint16) bool {
+	if c, r, err := a.term.Getsize(); err != nil || c != cols || r != rows {
+		return false
+	}
+	a.screenMu.Lock()
+	defer a.screenMu.Unlock()
+	return a.screen == nil || (a.screen.Width() == int(cols) && a.screen.Height() == int(rows))
 }
 
 // viewerJoined re-publishes the PTY size so a freshly-joined viewer can size
