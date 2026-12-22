@@ -362,13 +362,15 @@ func (a *Agent) handleControlConn(conn net.Conn) {
 		// Hot-restart: ack the CLI first (so it doesn't see the WS
 		// vanish before getting a response), then schedule the Exec
 		// in a goroutine so this handler can return cleanly.
-		_, _ = fmt.Fprintln(conn, "ok")
-		_ = conn.Close()
-		go func() {
+		restart := func() {
 			// Tiny delay so the CLI's "ok" line is flushed to the
 			// pipe before we replace our process image.
 			time.Sleep(50 * time.Millisecond)
-			if err := a.executeRestart(); err != nil {
+			execRestart := a.restartFn
+			if execRestart == nil {
+				execRestart = a.executeRestart
+			}
+			if err := execRestart(); err != nil {
 				// Exec failed, so this process is still here — but the
 				// tear-down before it already closed the control socket,
 				// to free the path for a successor that never arrived.
@@ -383,7 +385,17 @@ func (a *Agent) handleControlConn(conn net.Conn) {
 				a.broadcastNotice("restart failed (" + err.Error() +
 					") — still running the previous version; try again")
 			}
-		}()
+		}
+		// Background work in this process would end with its image: the
+		// restart waits for it, said so, and runs by itself once it is
+		// over (restart_hold.go).
+		if wait := restartHeld(restart); wait != "" {
+			_, _ = fmt.Fprintln(conn, "ok", wait)
+			return
+		}
+		_, _ = fmt.Fprintln(conn, "ok")
+		_ = conn.Close()
+		go restart()
 		return
 	case line == "atrest-key":
 		// `reminal doctor --repair-key`: the at-rest key this process saves
