@@ -856,7 +856,13 @@ func OpenIn(dir, kind, id string, blob []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return open(k, kind, id, blob)
+	pt, err := open(k, kind, id, blob)
+	if errors.Is(err, ErrCorrupt) {
+		keyMu.Lock()
+		recheckAfterFailedOpen(dir, bid)
+		keyMu.Unlock()
+	}
+	return pt, err
 }
 
 // NewKey returns a fresh one-time key, for a hand-off between two processes
@@ -1005,7 +1011,7 @@ func PruneQuarantine(dir string) int {
 func ResetCacheForTest() {
 	keyMu.Lock()
 	keys, current, lockedUntil, fellBack, healed = map[string]map[[idLen]byte][]byte{}, map[string][idLen]byte{}, time.Time{}, false, false
-	lastConfirm = map[string]time.Time{}
+	lastConfirm, confirmedStamp, recheck = map[string]time.Time{}, map[string]string{}, map[string]bool{}
 	keyMu.Unlock()
 }
 

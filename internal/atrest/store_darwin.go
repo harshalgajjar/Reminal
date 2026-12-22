@@ -6,6 +6,8 @@ package atrest
 import (
 	"encoding/hex"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -24,6 +26,18 @@ func osStore(dir, account string) store { return keychainStore{account: account}
 
 func (keychainStore) name() string { return "keychain" }
 func (keychainStore) source() byte { return srcKeychain }
+
+// changeStamp is the login keychain file's stamp: adding, changing or
+// deleting an item in it rewrites that file, so an unchanged stamp means the
+// key that was there is still there, with no fork of `security` to ask.
+// "" (no stamp: the one-minute lookup) when the file cannot be read.
+func (keychainStore) changeStamp() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return fileStamp(filepath.Join(home, "Library", "Keychains", "login.keychain-db"))
+}
 
 // errSecItemNotFound, as `security` reports it in its exit status.
 const secItemNotFound = 44
