@@ -1536,10 +1536,15 @@ func (linuxWindows) key(w winInfo, name string) error {
 	} else if !(len(base) == 1 && base[0] > ' ') {
 		return fmt.Errorf("unknown key %q", name)
 	}
-	names := map[string]string{"cmd": "super", "ctrl": "ctrl", "alt": "alt", "shift": "shift"}
+	// Cmd presses Ctrl: a Mac viewer copies, pastes and opens tabs with Cmd,
+	// and the apps of a Linux host do those with Ctrl. Cmd and Ctrl held
+	// together press Ctrl once.
+	names := map[string]string{"cmd": "ctrl", "ctrl": "ctrl", "alt": "alt", "shift": "shift"}
 	prefix := ""
+	held := map[string]bool{}
 	for _, m := range mods {
-		if v := names[m]; v != "" {
+		if v := names[m]; v != "" && !held[v] {
+			held[v] = true
 			prefix += v + "+"
 		}
 	}
