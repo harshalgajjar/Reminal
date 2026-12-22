@@ -67,6 +67,9 @@ type mcpMachineRow struct {
 	Local    bool   `json:"local,omitempty"`
 	Online   bool   `json:"online"`
 	Error    string `json:"error,omitempty"`
+	// NoAnswer: asked, and not answered in time to be listed (it may still be
+	// online; the next list_sessions takes its answer).
+	NoAnswer bool `json:"no_answer,omitempty"`
 	// Battery is omitted entirely for machines that have no battery, so an
 	// agent can read its presence as "this is a laptop" and its absence as
 	// "this is a desktop or a server" without a second field to consult.
@@ -126,8 +129,11 @@ type mcpSearchHit struct {
 	Snippets []string `json:"snippets,omitempty"`
 }
 
+// mcpListSessions lists the fleet without waiting on a slow machine: this
+// machine at once, the others as far as they answer within client.FleetWait,
+// and the ones that did not named under machines_not_answered.
 func mcpListSessions() (string, error) {
-	fleet, err := client.CollectFleet("")
+	fleet, err := client.CollectFleetWithin("", client.FleetWait)
 	if err != nil {
 		return "", err
 	}
@@ -139,20 +145,28 @@ func mcpListSessions() (string, error) {
 	}
 	rows := make([]mcpMachineRow, 0, len(fleet))
 	online, sessions := 0, 0
+	var silent []string
 	for _, m := range fleet {
 		row := fleetMachineRow(m, current)
 		if row.Online {
 			online++
 		}
+		if row.NoAnswer {
+			silent = append(silent, row.Name)
+		}
 		sessions += len(row.Sessions)
 		rows = append(rows, row)
 	}
-	body, err := json.MarshalIndent(map[string]any{
+	out := map[string]any{
 		"machines":        rows,
 		"machines_online": online,
 		"machines_total":  len(rows),
 		"sessions":        sessions,
-	}, "", "  ")
+	}
+	if len(silent) > 0 {
+		out["machines_not_answered"] = silent
+	}
+	body, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
 		return "", err
 	}
@@ -207,6 +221,7 @@ func fleetMachineRow(m client.FleetMachine, currentID string) mcpMachineRow {
 		Local:    m.Local,
 		Online:   m.Online,
 		Error:    m.Error,
+		NoAnswer: m.NoAnswer,
 		Battery:  mcpBatteryOf(m.Battery),
 		Sessions: make([]mcpSessionRow, 0, len(m.Sessions)),
 	}
@@ -329,6 +344,11 @@ func mcpReadTranscript(sessionSel, machineSel, pin string, v transcriptView) (st
 		return formatTranscriptJSON(transcriptMeta{ID: id, Machine: "remote (PIN)", Truncated: truncated}, text, v), nil
 	}
 
+	// A session here named by its id is read at once: no other machine is
+	// asked, so a slow one never holds up a read of this machine's session.
+	if ref, ok := localSessionByID(sessionSel, machineSel); ok {
+		return readOneTranscript(ref, v)
+	}
 	refs, err := findSessionRefs(sessionSel, machineSel)
 	if err != nil {
 		return "", err
@@ -351,23 +371,66 @@ func mcpReadTranscript(sessionSel, machineSel, pin string, v transcriptView) (st
 	}
 }
 
+// findSessionRefs is every session sessionSel names (by id, or by name) on
+// the machines machineSel names (every machine when ""). It waits on the
+// other machines only as long as it must: client.FleetWait, and the rest of
+// their time only when one still silent could change the answer. That is
+// every case but one session found by its id: ids are eight random
+// characters, not repeated across a fleet, while a name may be on two
+// machines and two or more found is listed whole in the ambiguity error.
 func findSessionRefs(sessionSel, machineSel string) ([]transcriptRef, error) {
-	fleet, err := client.CollectFleet("")
+	fleet, err := client.CollectFleetWithin("", client.FleetWait)
 	if err != nil {
 		return nil, err
 	}
-	var hits []transcriptRef
+	hits, silent := matchSessionRefs(fleet, sessionSel, machineSel)
+	if silent && !(len(hits) == 1 && strings.EqualFold(hits[0].s.ID, sessionSel)) {
+		if fleet, err = client.CollectFleet(""); err != nil {
+			return nil, err
+		}
+		hits, _ = matchSessionRefs(fleet, sessionSel, machineSel)
+	}
+	return hits, nil
+}
+
+// matchSessionRefs is findSessionRefs over one listing; silent is whether a
+// machine machineSel names had not answered it.
+func matchSessionRefs(fleet []client.FleetMachine, sessionSel, machineSel string) (hits []transcriptRef, silent bool) {
 	for _, m := range fleet {
 		if !machineMatches(m, machineSel) {
 			continue
 		}
+		silent = silent || m.NoAnswer
 		for _, s := range m.Sessions {
 			if sessionMatches(s, sessionSel) {
 				hits = append(hits, transcriptRef{m: m, s: s})
 			}
 		}
 	}
-	return hits, nil
+	return hits, silent
+}
+
+// localSessionByID is the session on this machine whose id is sessionSel,
+// found from the local registry without asking any other machine: ids are
+// not repeated across a fleet, so no other machine's answer could add to it.
+// ok is false for a name (another machine may have it too), when machineSel
+// names another machine, and when a session here also has sessionSel as its
+// name (the fleet path calls that ambiguous, as it always has).
+func localSessionByID(sessionSel, machineSel string) (transcriptRef, bool) {
+	m, ok := client.LocalFleetMachine()
+	if !ok || !machineMatches(m, machineSel) {
+		return transcriptRef{}, false
+	}
+	var hits []transcriptRef
+	for _, s := range m.Sessions {
+		if sessionMatches(s, sessionSel) {
+			hits = append(hits, transcriptRef{m: m, s: s})
+		}
+	}
+	if len(hits) != 1 || !strings.EqualFold(hits[0].s.ID, sessionSel) {
+		return transcriptRef{}, false
+	}
+	return hits[0], true
 }
 
 func ambiguousSession(sessionSel string, hits []transcriptRef) error {
