@@ -22,6 +22,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/tetratelabs/wazero"
@@ -150,8 +151,8 @@ type Terminal struct {
 	// size) is read from the instance once.
 	data [16]uint64
 	have uint32
-	// mark is a GhosttyTrackedGridRef (Mark; zero, none yet).
-	mark uint32
+	// mark and pin are GhosttyTrackedGridRefs (Mark, Pin; zero, none yet).
+	mark, pin uint32
 	// fmts are the formatters made, by kind (formatter).
 	fmts map[fmtKind]uint64
 	// maxLines and maxBytes bound its scrollback, as it was made with them
@@ -161,6 +162,9 @@ type Terminal struct {
 	// changes counts what changed it (changed, Mark): a copy of it made
 	// while it is let go (Renew) is taken only if none did meanwhile.
 	changes uint64
+	// formatted counts the rows formatted (RowsFormatted), copies of it
+	// (snapshot) counted with it.
+	formatted *atomic.Uint64
 }
 
 // scratch's layout: the value an option or a read is passed in, the pointer
@@ -198,7 +202,7 @@ func newTerminal(cols, rows, maxLines int, maxBytes uint64) (*Terminal, error) {
 	if err != nil {
 		return nil, err
 	}
-	v := &Terminal{ctx: ctx, mod: mod, fns: map[string]api.Function{}, fmts: map[fmtKind]uint64{}, maxLines: maxLines, maxBytes: maxBytes}
+	v := &Terminal{ctx: ctx, mod: mod, fns: map[string]api.Function{}, fmts: map[fmtKind]uint64{}, maxLines: maxLines, maxBytes: maxBytes, formatted: new(atomic.Uint64)}
 	if v.scratch, err = v.alloc(scratchSize); err != nil {
 		mod.Close(ctx)
 		return nil, fmt.Errorf("vtwasm: no memory for the terminal: %w", err)
@@ -256,8 +260,11 @@ func (v *Terminal) Close() {
 		for _, f := range v.fmts {
 			v.call("ghostty_formatter_free", f)
 		}
-		if v.mark != 0 {
-			v.call("ghostty_tracked_grid_ref_free", uint64(v.mark))
+		for _, ref := range []uint32{v.mark, v.pin} {
+			if ref == 0 {
+				continue
+			}
+			v.call("ghostty_tracked_grid_ref_free", uint64(ref))
 		}
 		v.call("ghostty_terminal_free", v.t)
 	}
@@ -395,7 +402,7 @@ func (v *Terminal) ScrollbackRows() int {
 // rows a long line wrapped onto joined again, with its colours and styles
 // as VT sequences. A terminal of any width wraps them anew.
 func (v *Terminal) History() (string, error) {
-	return v.rows(tagHistory, dataScrollbackRows, 0, math.MaxInt)
+	return v.rows(tagHistory, dataScrollbackRows, 0, math.MaxInt, extrasShown)
 }
 
 // HistoryRows is History for its rows y0 to y1 (0 the oldest, inclusive):
@@ -403,25 +410,113 @@ func (v *Terminal) History() (string, error) {
 // it. Reading only the rows that changed is how a count of the history's
 // lines is kept without formatting all of it.
 func (v *Terminal) HistoryRows(y0, y1 int) (string, error) {
-	return v.rows(tagHistory, dataScrollbackRows, y0, y1)
+	return v.rows(tagHistory, dataScrollbackRows, y0, y1, extrasShown)
 }
+
+// HistoryPart is HistoryRows without what the history ends with past its
+// cells (the pen and link the terminal is in): for any row b a part may
+// start on (LastPartStart), History is HistoryPart(0, b-1) and
+// HistoryRows(b, its last row) with a line break between, byte for byte,
+// as formatRows puts it together from its parts. Rows already formatted
+// before b, which nothing but a clear, a reset, a re-wrap or the oldest
+// rows let go changes (Pinned), need not be formatted again.
+func (v *Terminal) HistoryPart(y0, y1 int) (string, error) {
+	return v.rows(tagHistory, dataScrollbackRows, y0, y1, 0)
+}
+
+// LastPartStart is the last row of the history from lo to hi (and at least
+// 1) that a part of it may start on (partStart): one that starts a line of
+// its own with something written in its first cell. -1 when none does.
+func (v *Terminal) LastPartStart(lo, hi int) (int, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.err != nil {
+		return -1, v.err
+	}
+	cols, _ := v.size()
+	for y := min(hi, int(v.get32(dataScrollbackRows))-1); y >= max(lo, 1); y-- {
+		ok, err := v.startsPart(tagHistory, cols, y)
+		if err != nil {
+			return -1, err
+		}
+		if ok {
+			return y, nil
+		}
+	}
+	return -1, nil
+}
+
+// Pin keeps the first cell of the history's row y and follows it through
+// what the terminal does from then on (Pinned), as Mark does the screen's
+// top left: a clear, a reset or the oldest rows let go move it.
+func (v *Terminal) Pin(y int) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.err != nil {
+		return v.err
+	}
+	pt, err := v.point(tagHistory, 0, y)
+	if err != nil {
+		return err
+	}
+	if v.pin == 0 {
+		out := v.scratch + scratchOut
+		if rc := v.call("ghostty_terminal_grid_ref_track", v.t, uint64(pt), uint64(out)); rc != 0 || v.err != nil {
+			return fmt.Errorf("vtwasm: pin: %d %v", int32(rc), v.err)
+		}
+		pin, ok := v.mod.Memory().ReadUint32Le(out)
+		if !ok {
+			return errRange
+		}
+		v.pin = pin
+		return nil
+	}
+	if rc := v.call("ghostty_tracked_grid_ref_set", uint64(v.pin), v.t, uint64(pt)); rc != 0 || v.err != nil {
+		return fmt.Errorf("vtwasm: pin: %d %v", int32(rc), v.err)
+	}
+	return nil
+}
+
+// Pinned is where the cell Pin kept is now: its column, and its row in the
+// rows of scrollback and screen together (0 the oldest, as the history's);
+// false when there is none (none kept, or the terminal made again: Renew),
+// or its row was let go.
+func (v *Terminal) Pinned() (x, y int, ok bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.pin == 0 || v.err != nil {
+		return 0, 0, false
+	}
+	out := v.scratch + scratchOut
+	if rc := v.call("ghostty_tracked_grid_ref_point", uint64(v.pin), tagScreen, uint64(out)); rc != 0 || v.err != nil {
+		return 0, 0, false
+	}
+	mem := v.mod.Memory()
+	px, ok1 := mem.ReadUint16Le(out)
+	py, ok2 := mem.ReadUint32Le(out + 4)
+	return int(px), int(py), ok1 && ok2
+}
+
+// RowsFormatted is how many rows it has formatted, all reads together: what
+// a read of it costs, for a test.
+func (v *Terminal) RowsFormatted() uint64 { return v.formatted.Load() }
 
 // Rows is HistoryRows for the rows of scrollback and screen together (0 the
 // oldest), where a mark is (Marked).
 func (v *Terminal) Rows(y0, y1 int) (string, error) {
-	return v.rows(tagScreen, dataTotalRows, y0, y1)
+	return v.rows(tagScreen, dataTotalRows, y0, y1, extrasShown)
 }
 
 // rows formats rows y0 to y1 of tag's rows, of which there are data's count.
 // More than a part of them are read from a copy of the terminal (rowsCopied),
 // the terminal let go meanwhile.
-func (v *Terminal) rows(tag uint32, data, y0, y1 int) (string, error) {
-	if s, ok, err := v.rowsCopied(tag, data, y0, y1); ok {
+func (v *Terminal) rows(tag uint32, data, y0, y1 int, extras uint32) (string, error) {
+	if s, ok, err := v.rowsCopied(tag, data, y0, y1, extras); ok {
 		return s, err
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	return v.rowsHeld(tag, data, y0, y1)
+	return v.rowsHeld(tag, data, y0, y1, extras)
 }
 
 // rowsCopied is rows read from a copy of the terminal (snapshot), made
@@ -431,7 +526,7 @@ func (v *Terminal) rows(tag uint32, data, y0, y1 int) (string, error) {
 // waiting all along. The copy is the terminal as it was, read the same, and
 // what reading it grows is freed with it. ok is false when the rows are a
 // part at most, or no copy could be made: then they are read held.
-func (v *Terminal) rowsCopied(tag uint32, data, y0, y1 int) (s string, ok bool, err error) {
+func (v *Terminal) rowsCopied(tag uint32, data, y0, y1 int, extras uint32) (s string, ok bool, err error) {
 	v.mu.Lock()
 	big := false
 	var size uint32
@@ -462,12 +557,12 @@ func (v *Terminal) rowsCopied(tag uint32, data, y0, y1 int) (s string, ok bool, 
 	defer c.Close()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	s, err = c.rowsHeld(tag, data, y0, y1)
+	s, err = c.rowsHeld(tag, data, y0, y1, extras)
 	return s, true, err
 }
 
 // rowsHeld is rows, read as they are. Caller holds mu.
-func (v *Terminal) rowsHeld(tag uint32, data, y0, y1 int) (string, error) {
+func (v *Terminal) rowsHeld(tag uint32, data, y0, y1 int, extras uint32) (string, error) {
 	if v.err != nil {
 		return "", v.err
 	}
@@ -477,7 +572,7 @@ func (v *Terminal) rowsHeld(tag uint32, data, y0, y1 int) (string, error) {
 		return "", nil
 	}
 	cols, _ := v.size()
-	s, err := v.formatRows(tag, cols, y0, y1)
+	s, err := v.formatRows(tag, cols, y0, y1, extras)
 	if err != nil {
 		return "", err
 	}
@@ -503,7 +598,7 @@ var rowsAtOnce = 1000
 // pen and link the terminal is in); and each part starts on the pen and link
 // of the cell before it, as the whole does, since the formatter writes both
 // again for every cell that changes them. Caller holds mu.
-func (v *Terminal) formatRows(tag uint32, cols, y0, y1 int) (string, error) {
+func (v *Terminal) formatRows(tag uint32, cols, y0, y1 int, last uint32) (string, error) {
 	var b strings.Builder
 	for from := y0; from <= y1; {
 		next, err := v.partStart(tag, cols, from+min(rowsAtOnce, y1-from+1), y1)
@@ -512,7 +607,7 @@ func (v *Terminal) formatRows(tag uint32, cols, y0, y1 int) (string, error) {
 		}
 		extras := uint32(0)
 		if next > y1 {
-			extras = extrasShown
+			extras = last
 		}
 		s, err := v.formatRaw(emitVT, true, &area{tag, 0, from, cols - 1, next - 1}, extras)
 		if err != nil {
@@ -542,22 +637,27 @@ const lineBreak = "\r\n"
 // background alone).
 func (v *Terminal) partStart(tag uint32, cols, y, y1 int) (int, error) {
 	for ; y <= y1; y++ {
-		from := max(y-2, 0)
-		with, err := v.formatRaw(emitVT, true, &area{tag, 0, from, cols - 1, y}, 0)
-		if err != nil {
-			return 0, err
-		}
-		without, err := v.formatRaw(emitVT, true, &area{tag, 0, from, cols - 1, y - 1}, 0)
-		if err != nil {
-			return 0, err
-		}
-		if strings.Count(with, lineBreak) == strings.Count(without, lineBreak)+1 {
-			if writtenFirst(with[strings.LastIndex(with, lineBreak)+len(lineBreak):]) {
-				return y, nil
-			}
+		if ok, err := v.startsPart(tag, cols, y); err != nil || ok {
+			return y, err
 		}
 	}
 	return y1 + 1, nil
+}
+
+// startsPart says a part of formatRows may start on row y (partStart), y
+// at least 1.
+func (v *Terminal) startsPart(tag uint32, cols, y int) (bool, error) {
+	from := max(y-2, 0)
+	with, err := v.formatRaw(emitVT, true, &area{tag, 0, from, cols - 1, y}, 0)
+	if err != nil {
+		return false, err
+	}
+	without, err := v.formatRaw(emitVT, true, &area{tag, 0, from, cols - 1, y - 1}, 0)
+	if err != nil {
+		return false, err
+	}
+	return strings.Count(with, lineBreak) == strings.Count(without, lineBreak)+1 &&
+		writtenFirst(with[strings.LastIndex(with, lineBreak)+len(lineBreak):]), nil
 }
 
 // writtenFirst says a row as the formatter gives it starts with text: past
@@ -692,6 +792,11 @@ func (v *Terminal) format(emit uint32, unwrap bool, a *area) (string, error) {
 func (v *Terminal) formatRaw(emit uint32, unwrap bool, a *area, extras uint32) (string, error) {
 	if v.err != nil {
 		return "", v.err
+	}
+	if a != nil {
+		v.formatted.Add(uint64(max(0, a.y1-a.y0+1)))
+	} else {
+		v.formatted.Add(uint64(v.get32(dataTotalRows)))
 	}
 	v.limit = formatLimit
 	defer func() { v.limit = 0 }()

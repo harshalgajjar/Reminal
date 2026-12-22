@@ -7723,6 +7723,7 @@
     // we have to wait for the slower one.
     function startSessionFlow() {
       if (!cryptoKey || !agentLive) return;
+      mbbDrop(); // live with its key and its machine: a socket kept by a redial goes
       settleUploadWaiters(true); // an upload waiting for this link goes now
       // A different machine answered and it is not yet seen: the machine
       // warning is said now, as the key has just come, on this page's first
@@ -9654,6 +9655,93 @@
         echoWatch = setTimeout(silenceStep, LINK_PING_LADDER[0]);
       }
     }
+    // ---- Make before break ----
+    // A socket given up while it may still be alive (socketDead: silent, a
+    // probe unanswered, another network) used to be closed before the new
+    // one was dialled; the new one must authenticate, run its handshake and
+    // get the screen, and meanwhile there was no connection at all. Now it is
+    // kept (mbbPrev) while the new one is made: what it still brings is drawn,
+    // opened under its own key, in order with the new one's replay (the
+    // resume's hold, resumeHoldTake); everything else on it is ignored. It
+    // is closed once the new one has its key and its machine
+    // (startSessionFlow), after MBB_KEEP_MS, or by any other dial or switch.
+    // Keys typed meanwhile are held, as on any connect, and go once, in
+    // order, on the new one: the old one was judged silent, and a key put on
+    // it could reach the machine after keys on the new one (two streams,
+    // counted apart). Only output, and only of this session, is taken from it.
+    const MBB_KEEP_MS = 5000;
+    let mbbPrev = null; // { sock, sid, key, st, open, chain, timer }
+    function mbbKeep(sock) {
+      if (!cryptoKey || !(lastSeq > 0) || switchingTo || sock.readyState !== WebSocket.OPEN) {
+        try { sock.close(); } catch (_) {}
+        return;
+      }
+      // Its own copy of the handshake's opening state: what it opens here
+      // never moves the state the lost socket's keys are judged by (liveLost).
+      const prev = { sock, sid: sessionId, key: cryptoKey, st: sealState ? Object.assign({}, sealState) : null, chain: Promise.resolve(), timer: 0 };
+      const sealer = makeSealer(() => prev.st, () => prev.key);
+      prev.open = (m) => sealer.open(m);
+      sock.onopen = null;
+      sock.onerror = null;
+      sock.onclose = () => { if (mbbPrev === prev) { clearTimeout(prev.timer); mbbPrev = null; } };
+      sock.onmessage = (ev) => {
+        let m;
+        try { m = JSON.parse(ev.data); } catch { return; }
+        prev.chain = prev.chain.then(() => mbbOnMessage(prev, m)).catch(() => {});
+      };
+      prev.timer = setTimeout(() => {
+        if (mbbPrev !== prev) return;
+        mbbDrop();
+        // The new one not live yet: said, as any connect says it.
+        if (ws && !(authed && agentLive && cryptoKey) && !manualClose && !fatal) showOverlay('Reconnecting…');
+      }, MBB_KEEP_MS);
+      mbbPrev = prev;
+    }
+    function mbbDrop() {
+      const prev = mbbPrev;
+      if (!prev) return;
+      mbbPrev = null;
+      clearTimeout(prev.timer);
+      const sock = prev.sock;
+      try { sock.onopen = null; sock.onmessage = null; sock.onclose = null; sock.onerror = null; sock.close(); } catch (_) {}
+    }
+    // An output entry on the kept socket: drawn past what is drawn, in order
+    // with a replay owed on the new one. Nothing else on it is acted on.
+    async function mbbOnMessage(prev, m) {
+      if (mbbPrev !== prev || prev.sid !== sessionId) return;
+      if (m.type === 'sealed') {
+        if (!prev.st) return;
+        m = await prev.open(m);
+        if (!m) return;
+      } else if (prev.st && sealable(m.type)) {
+        return; // the unsealed copy the agent writes for viewers that predate sealing
+      }
+      if (m.type !== 'data' || typeof m.seq !== 'number') return;
+      if (snapAsm || awaitingSnapshotUntil || !lastSeq) return;
+      if (m.seq <= lastSeq || (termSeq && m.seq <= termSeq)) return;
+      let bytes = null;
+      if (m.data) {
+        try { bytes = await decrypt(prev.key, m.data); } catch (_) { return; }
+      }
+      if (mbbPrev !== prev || prev.sid !== sessionId || m.seq <= lastSeq) return;
+      if (m.seq > wsDataStarted) wsDataStarted = m.seq;
+      const h = resumeHold;
+      if (h) {
+        // A replay owed on the new one: this entry waits in its hold past a
+        // gap, or is drawn with what it lets go. The hold stays the new
+        // one's to end (resumeHoldTake): caught up here is not caught up
+        // with what overtakes its replay there.
+        if (m.seq > lastSeq + 1) { h.frames.set(m.seq, bytes); return; }
+        if (bytes) drawEntry(m.seq, bytes); else lastSeq = m.seq;
+        while (h.frames.has(lastSeq + 1)) {
+          const s = lastSeq + 1, b = h.frames.get(s);
+          h.frames.delete(s);
+          if (b) drawEntry(s, b); else lastSeq = s;
+        }
+        return;
+      }
+      if (bytes) drawEntry(m.seq, bytes);
+    }
     function socketDead(why, waited) {
       liveLost(sealState);
       dbg('socket given up after ' + (waited || 0) + 'ms (' + why + ') — dialling again');
@@ -9664,13 +9752,17 @@
       if (lost) viewerNote('The connection dropped: the last ' + lost + ' character' + (lost === 1 ? '' : 's') + ' you typed may not have reached the session.');
       const sock = ws;
       ws = null;
-      try { sock.onopen = null; sock.onmessage = null; sock.onclose = null; sock.onerror = null; sock.close(); } catch (_) {}
+      // Make before break: a socket that may still be alive (silent, a probe
+      // unanswered, another network) is kept while the new one is made
+      // (openSocket, mbbKeep). Offline, or no longer open: nothing to keep.
+      const keep = why !== 'offline' && sock && sock.readyState === WebSocket.OPEN ? sock : null;
+      try { sock.onopen = null; sock.onmessage = null; sock.onclose = null; sock.onerror = null; if (!keep) sock.close(); } catch (_) {}
       authed = false;
       agentLive = false;
       if (helloShown) { reconnectMessagePending = true; winStreamsNeedRestart = true; }
       backoffMs = 1000;
       cancelReconnect();
-      openSocket();
+      openSocket(keep);
     }
     function fastReconnect() {
       if (manualClose || fatal || !helloShown) return;
@@ -9830,6 +9922,7 @@
       if (!e.parked || !e.ws || e.ws.readyState !== WebSocket.OPEN) { closeWarm(e); return false; }
       cancelReconnect();
       cancelDial();
+      mbbDrop(); // a socket kept by a redial is the session being left's
       if (ws) {
         try { ws.onopen = null; ws.onmessage = null; ws.onclose = null; ws.onerror = null; ws.close(); } catch (_) {}
       }
@@ -9997,9 +10090,13 @@
       term.focus();
     }
 
-    function openSocket() {
+    // kept: the socket socketDead gave up while it may still be alive, kept
+    // until this one is live (mbbKeep). Any other dial ends one kept before.
+    function openSocket(kept) {
       cancelReconnect();
       cancelDial();
+      mbbDrop();
+      if (kept) mbbKeep(kept); // before this connection's key and state are reset below
       // A probe or a key's wait belongs to the socket it was for.
       if (probe) { clearTimeout(probe.timer); probe = null; }
       if (echoWatch) { clearTimeout(echoWatch); echoWatch = 0; }
@@ -10069,7 +10166,8 @@
 
       const fresh = lastSeq === 0;
       setStatus(fresh ? 'Connecting…' : 'Reconnecting…', 'warn connecting');
-      showOverlay(fresh ? 'Connecting…' : 'Reconnecting…');
+      // The socket kept still brings the screen: not covered while it does.
+      if (!mbbPrev) showOverlay(fresh ? 'Connecting…' : 'Reconnecting…');
       setBtnBusy('Cancel');
       // Allow user to cancel during connect by re-purposing the button.
       connectBtn.disabled = false;
@@ -10193,7 +10291,7 @@
         // connect attempt (where there's no prior session to
         // "reconnect" to).
         if (helloShown && !manualClose && !fatal) { reconnectMessagePending = true; winStreamsNeedRestart = true; }
-        if (manualClose || fatal) hideSleepWakeScreen(); // not coming up on this dial: what is said shows, not "Waking…"
+        if (manualClose || fatal) { hideSleepWakeScreen(); mbbDrop(); } // not coming up on this dial: what is said shows, not "Waking…"; nor is a socket kept for it
         if (manualClose) {
           settleUploadWaiters('left');
           setStatus('Disconnected');
