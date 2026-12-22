@@ -97,6 +97,10 @@ jobs:
       # once, numbered on its count, never held for the new one's link.
       - name: Test keys keep flowing through a socket swap
         run: node --test scripts/swap-keys-flow.test.mjs
+      # The browser's 'online' asks an open socket before giving it up; only
+      # another kind of network swaps at once.
+      - name: Test 'online' probes the open socket first
+        run: node --test scripts/online-probes-first.test.mjs
 
       # A covered terminal says it is away though it has no size to report,
       # and again when asked after a leave or on a re-attach (the page's
