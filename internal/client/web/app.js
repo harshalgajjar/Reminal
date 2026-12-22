@@ -9436,37 +9436,104 @@
     // back on it (smoothed, as TCP keeps it), not the typing prediction's,
     // which is off and never fed it.
     let wsRtt = 0;
-    // How long a socket may be silent before it is given up. Asked because
-    // the network came back or the page was shown again (fast): it may well
-    // be dead, and a new one is dialled soon. Asked because a key got
-    // nothing back (the typing path): a phone's link often stalls for a few
-    // seconds (a handover, its radio waking) with the socket alive, and a
-    // socket given up after 3 s was dialled again, its screen sent whole
-    // down the same slow link, while the person typed: "Reconnecting", "the
-    // last character you typed may not have reached the session", on every
-    // stall. So that one waits LINK_STALL_MS at least, more on a link whose
-    // round trip is long.
-    const LINK_STALL_MS = 8000;
-    // A round trip counted at most this long: one late answer (a stall)
-    // lengthens the next wait, never without bound.
-    const WS_RTT_CAP_MS = 4000;
-    function probeDeadline(fast) { return Math.max(fast ? 1500 : LINK_STALL_MS, 2 * (wsRtt || 0) + 1000); }
-    // When a key that got nothing back is asked about: soon (a ping costs
-    // nothing); only the giving up waits for the link.
-    function echoDeadline() { return Math.max(1500, 2 * (wsRtt || 0) + 1000); }
+    // When a socket a key got nothing back on is given up: judged by the
+    // link itself. A phone's link often stalls for a few seconds (a
+    // handover, its radio waking) with its socket alive; given up after 3 s,
+    // it was dialled again, its screen sent whole down the same slow link,
+    // while the person typed ("Reconnecting", "the last character you typed
+    // may not have reached the session"), at every stall. A desk's steady
+    // link has no such stalls, and a dead one there is noticed soon.
+    //   What the link is: its last LINK_SAMPLES round trips (a ping to its
+    // answer, a key to anything back; a late one counted, at most
+    // LINK_SAMPLE_CAP_MS), and how long its silences lasted that came back.
+    //   While a key gets nothing back, light pings go on a ladder (1, 2, 4 s,
+    // then every 4 s). It is given up only once LINK_PINGS_UNANSWERED of them
+    // went unanswered AND the silence is past linkDeadAfter: the larger of a
+    // floor (LINK_FLOOR_STABLE_MS on a link shown steady, LINK_FLOOR_MOBILE_MS
+    // otherwise), LINK_RTT_K times its slowest round trips (p99), and its
+    // longest silence that came back, LINK_STALL_MARGIN times; at most
+    // LINK_DEAD_MAX_MS. Anything back ends the silence.
+    const LINK_SAMPLES = 32, LINK_SAMPLE_CAP_MS = 10000;
+    const LINK_FLOOR_STABLE_MS = 3000, LINK_FLOOR_MOBILE_MS = 8000, LINK_DEAD_MAX_MS = 30000;
+    const LINK_RTT_K = 3, LINK_STALL_MARGIN = 1.5, LINK_PINGS_UNANSWERED = 3;
+    const LINK_PING_LADDER = [1000, 2000, 4000], LINK_PING_EVERY_MS = 4000;
+    let linkRtts = [], linkStalls = [];
+    let silence = null; // { sock, since, pings, lastPing }: a key out, nothing back since
+    function linkNote(list, ms) {
+      list.push(Math.min(Math.max(0, ms), LINK_SAMPLE_CAP_MS));
+      if (list.length > LINK_SAMPLES) list.shift();
+    }
+    function linkP99() {
+      if (!linkRtts.length) return 0;
+      const s = linkRtts.slice().sort((a, b) => a - b);
+      return s[Math.min(s.length - 1, Math.floor(s.length * 0.99))];
+    }
+    // Steady: enough round trips seen, all quick, and no silence of note.
+    function linkStable() { return linkRtts.length >= 8 && linkP99() <= 500 && !linkStalls.some(s => s > 1000); }
+    function linkDeadAfter() {
+      const floor = linkStable() ? LINK_FLOOR_STABLE_MS : LINK_FLOOR_MOBILE_MS;
+      return Math.min(LINK_DEAD_MAX_MS, Math.max(floor, linkP99() * LINK_RTT_K, Math.max(0, ...linkStalls) * LINK_STALL_MARGIN));
+    }
+    // The network back or the page shown again (fast: it may well be dead,
+    // and a new one is dialled soon); else the link's own judgement.
+    function probeDeadline(fast) { return fast ? Math.max(1500, 2 * (wsRtt || 0) + 1000) : linkDeadAfter(); }
+    // One step of a key's silence: a ping when the ladder says, and the
+    // socket given up once the link says it is dead.
+    function silenceStep() {
+      echoWatch = 0;
+      const s = silence;
+      if (!s || ws !== s.sock || manualClose || fatal) return;
+      const now = Date.now(), quiet = now - s.since, dead = linkDeadAfter();
+      if (s.pings >= LINK_PINGS_UNANSWERED && quiet >= dead && !(directCarries() && quiet < RELAY_SILENT_MAX)) {
+        silence = null;
+        socketDead('no echo', quiet);
+        return;
+      }
+      const due = () => s.pings < LINK_PING_LADDER.length ? LINK_PING_LADDER[s.pings] : s.lastPing - s.since + LINK_PING_EVERY_MS;
+      if (quiet >= due()) {
+        try { s.sock.send(JSON.stringify({ type: 'ping' })); } catch (_) {}
+        s.pings++; s.lastPing = now;
+      }
+      const wait = Math.min(due(), Math.max(dead, quiet + 1)) - quiet;
+      echoWatch = setTimeout(silenceStep, Math.max(50, wait));
+    }
+    // The browser's own word: offline, the socket is given up at once; back
+    // online, or on another kind of network (wifi to cell), dialled again at
+    // once. A change of speed alone is not a new network.
+    let linkType = (navigator.connection || {}).type || '';
+    function linkOffline() {
+      if (manualClose || fatal || !helloShown) return;
+      if (ws && ws.readyState === WebSocket.OPEN) socketDead('offline', 0);
+    }
+    function linkNewNetwork() {
+      if (manualClose || fatal || !helloShown) return;
+      if (ws && ws.readyState === WebSocket.OPEN) { socketDead('network changed', 0); return; }
+      fastReconnect();
+    }
     function noteInbound(sock) {
       if (sock !== ws) return;
       if (sealState) sealState.inAt = Date.now();
       if (notShownTimer) chipRefreshThrottled(); // the echo clears "not shown yet" (throttled to <=1/250ms)
       unechoed = 0;
+      // A key's silence over: how long it took is a round trip of the link;
+      // one long enough to have been a stall, a silence that came back.
       if (echoWatch) { clearTimeout(echoWatch); echoWatch = 0; }
+      if (silence && silence.sock === sock) {
+        const took = Date.now() - silence.since;
+        linkNote(linkRtts, took);
+        if (took > 1500) linkNote(linkStalls, took);
+      }
+      silence = null;
       if (probe) {
         clearTimeout(probe.timer);
         // A late answer is a round trip too: the link it came over is that
-        // slow, and the next wait learns it. Counted at most WS_RTT_CAP_MS,
-        // so one freeze does not stretch every wait after it.
-        const rtt = Math.min(Date.now() - probe.at, WS_RTT_CAP_MS);
-        if (rtt > 0) wsRtt = wsRtt ? Math.round(wsRtt * 0.75 + rtt * 0.25) : rtt;
+        // slow, and the next wait learns it (capped, LINK_SAMPLE_CAP_MS).
+        const rtt = Date.now() - probe.at;
+        if (rtt > 0) {
+          linkNote(linkRtts, rtt);
+          const r = Math.min(rtt, LINK_SAMPLE_CAP_MS);
+          wsRtt = wsRtt ? Math.round(wsRtt * 0.75 + r * 0.25) : r;
+        }
         probe = null;
       }
     }
@@ -9487,8 +9554,9 @@
       const sock = ws;
       try { sock.send(JSON.stringify({ type: 'ping' })); } catch (_) {}
       const at = Date.now();
-      // The network back or the page shown again: given up fast. A key
-      // with nothing back: given the link's stall (LINK_STALL_MS).
+      // The page shown again (or a nudge to the same session): asked, and
+      // given up fast if silent. A key with nothing back is judged by the
+      // link instead (silenceStep).
       const fast = why === 'back';
       const check = () => {
         if (ws !== sock || !probe || probe.sock !== sock) return;
@@ -9500,12 +9568,18 @@
     }
     function noteKeySent(n) {
       unechoed += n;
-      if (!echoWatch && !probe) echoWatch = setTimeout(() => { echoWatch = 0; probeSocket('no echo'); }, echoDeadline());
+      // The first key with nothing back starts its silence: the pings'
+      // ladder, and the link's judgement (silenceStep).
+      if (!echoWatch && ws) {
+        silence = { sock: ws, since: Date.now(), pings: 0, lastPing: 0 };
+        echoWatch = setTimeout(silenceStep, LINK_PING_LADDER[0]);
+      }
     }
     function socketDead(why, waited) {
       liveLost(sealState);
-      dbg('socket silent past ' + (waited || probeDeadline()) + 'ms (' + why + ') — dialling again');
+      dbg('socket given up after ' + (waited || 0) + 'ms (' + why + ') — dialling again');
       if (echoWatch) { clearTimeout(echoWatch); echoWatch = 0; }
+      silence = null;
       const lost = unechoed;
       unechoed = 0;
       if (lost) viewerNote('The connection dropped: the last ' + lost + ' character' + (lost === 1 ? '' : 's') + ' you typed may not have reached the session.');
@@ -9527,7 +9601,15 @@
       cancelReconnect();
       openSocket();
     }
-    window.addEventListener('online', fastReconnect);
+    window.addEventListener('online', linkNewNetwork);
+    window.addEventListener('offline', linkOffline);
+    try {
+      const nc = navigator.connection;
+      if (nc && nc.addEventListener) nc.addEventListener('change', () => {
+        const t = nc.type || '';
+        if (t && linkType && t !== linkType) { linkType = t; linkNewNetwork(); } else if (t) linkType = t;
+      });
+    } catch (_) {}
 
     function scheduleReconnect() {
       cancelReconnect();
