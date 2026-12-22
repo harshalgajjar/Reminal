@@ -25,11 +25,11 @@ type transcriptView struct {
 // transcriptViewArgs reads lines and max_bytes from a tool call; a missing,
 // unreadable or negative value is 0, the default.
 func transcriptViewArgs(args map[string]any) transcriptView {
-	return transcriptView{Lines: argCount(args, "lines"), MaxBytes: argCount(args, "max_bytes")}
+	return transcriptView{Lines: argWhole(args, "lines"), MaxBytes: argWhole(args, "max_bytes")}
 }
 
-// argCount is a non-negative whole number from a tool call, 0 when absent.
-func argCount(args map[string]any, key string) int {
+// argWhole is a non-negative whole number from a tool call, 0 when absent.
+func argWhole(args map[string]any, key string) int {
 	var n int
 	switch v := args[key].(type) {
 	case float64:

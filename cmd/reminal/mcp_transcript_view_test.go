@@ -136,13 +136,13 @@ func TestTailBytesKeepsWholeCharacters(t *testing.T) {
 	}
 }
 
-func TestArgCount(t *testing.T) {
+func TestArgWhole(t *testing.T) {
 	for _, c := range []struct {
 		v    any
 		want int
 	}{{float64(3), 3}, {"7", 7}, {float64(-2), 0}, {"x", 0}, {nil, 0}, {true, 0}} {
-		if got := argCount(map[string]any{"n": c.v}, "n"); got != c.want {
-			t.Errorf("argCount(%v) = %d, want %d", c.v, got, c.want)
+		if got := argWhole(map[string]any{"n": c.v}, "n"); got != c.want {
+			t.Errorf("argWhole(%v) = %d, want %d", c.v, got, c.want)
 		}
 	}
 }
