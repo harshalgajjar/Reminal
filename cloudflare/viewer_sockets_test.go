@@ -301,12 +301,20 @@ await r.webSocketMessage(viewer, JSON.stringify({ type: "pake_init", ex_id: "e1"
 console.log("handshake: reached " + types(agent).filter((t) => t === "pake_init").length + " held behind " + JSON.stringify(gating) + " left " + store.get("hs:" + viewer.att.src)?.t);
 for (let i = 2; i <= 11; i++) await r.webSocketMessage(viewer, JSON.stringify({ type: "pake_init", ex_id: "e" + i, data: "x" }));
 console.log("paced: reached " + types(agent).filter((t) => t === "pake_init").length + " busy " + types(viewer).filter((t) => t === "pake_busy").length);
+// The room evicted (its memory gone, its storage kept) and woken by the same
+// address: the count is still spent, so the next handshake is still paced.
+const woken = spyRoom(sockets);
+viewer.sent = [];
+await woken.webSocketMessage(viewer, JSON.stringify({ type: "pake_init", ex_id: "e12", data: "x" }));
+console.log("after eviction: reached " + types(agent).filter((t) => t === "pake_init").length + " busy " + types(viewer).filter((t) => t === "pake_busy").length);
 `)
 	for _, want := range []string{
 		`auth: upgrade 101 told ["auth_ok","connected"] held behind []`,
 		`handshake: reached 1 held behind [] left 9`,
 		// The control: ten an address, then pake_busy, as before.
 		`paced: reached 10 busy 1`,
+		// And across the room's eviction: the count is kept in storage.
+		`after eviction: reached 10 busy 1`,
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("want %q in:\n%s", want, got)
