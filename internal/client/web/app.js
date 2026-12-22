@@ -9593,9 +9593,13 @@
       const wait = Math.min(due(), Math.max(dead, quiet + 1)) - quiet;
       echoWatch = setTimeout(silenceStep, Math.max(50, wait));
     }
-    // The browser's own word: offline, the socket is given up at once; back
-    // online, or on another kind of network (wifi to cell), dialled again at
-    // once. A change of speed alone is not a new network.
+    // The browser's own word: offline, the socket is given up at once; on
+    // another kind of network (wifi to cell), dialled again at once. Back
+    // online, an open socket is asked first (fastReconnect: probeSocket
+    // 'back') and given up only if silent past the probe's deadline: a
+    // phone's 'online' fires while its socket lives on, and a swap each time
+    // was for nothing. None open: dialled at once. A change of speed alone
+    // is not a new network.
     let linkType = (navigator.connection || {}).type || '';
     function linkOffline() {
       if (manualClose || fatal || !helloShown) return;
@@ -9874,7 +9878,7 @@
       cancelReconnect();
       openSocket();
     }
-    window.addEventListener('online', linkNewNetwork);
+    window.addEventListener('online', fastReconnect);
     window.addEventListener('offline', linkOffline);
     try {
       const nc = navigator.connection;
