@@ -10,7 +10,11 @@
 // meanwhile there was no connection at all. Now the old socket is kept while
 // the new one is made: what it still brings is drawn, and it is closed once
 // the new one has its key and its machine (or after a few seconds). Keys
-// typed meanwhile wait, as they did, and go once, in order, on the new one.
+// typed meanwhile go on the kept socket, numbered on its count, when its
+// handshake numbers input for a machine that links streams (the owner's
+// ruling: never held for a round trip; swap-keys-flow.test.mjs). Here no
+// handshake numbers input (no sealing state): they wait, as they did, and go
+// once, in order, on the new one.
 // Output from both sockets is drawn once, in order (a resume's replay hold).
 // On an offline event, or a socket already closed, there is nothing to keep:
 // dialled as before.
@@ -58,7 +62,7 @@ const PAGE = ['socketDead', 'openSocket', 'wireSocket', 'startSessionFlow', 'lin
   'resumeHoldStart', 'resumeHoldEnd', 'resumeHoldTake', 'resumeHoldRelease', 'drawEntry',
   'sendInput', 'inputLive', 'holdInput', 'dropHeldInput', 'flushHeldInput', 'deliverInput', 'send', 'reholdRetry', 'cancelDial'];
 // The make-before-break part (absent from a page without it).
-const MBB = ['mbbKeep', 'mbbDrop', 'mbbOnMessage'];
+const MBB = ['mbbKeep', 'mbbDrop', 'mbbOnMessage', 'mbbLive', 'mbbKeysGo', 'mbbTypeKey', 'mbbLinkAnswered'];
 
 const enc = new TextEncoder(), dec = new TextDecoder();
 
@@ -202,7 +206,10 @@ test('(1) a new socket that never gets its key: the old one is closed after the 
   assert.deepEqual(p.log, ['dial new1', 'close old']);
 });
 
-test('(2) keys typed during the switch arrive once, in order, on exactly one socket', async () => {
+// The new ruling (keys flow on the kept socket during a swap) needs a
+// handshake that numbers input on a machine that links streams; this page has
+// neither, so here the keys are still held: the fallback, as before.
+test('(2) without numbered input, keys typed during the switch are held and arrive once, in order, on exactly one socket', async () => {
   const p = page();
   await p.type('a');
   assert.equal(keysOf(p.keysOn(p.old)), 'a', 'typed while live: on the old socket');
