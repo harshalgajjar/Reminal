@@ -24,10 +24,11 @@
 // answer varies by Accept-Encoding.
 
 // compressed is the file whose .br and .gz the build writes, for a request's
-// path: the page (/) and the vendored scripts and stylesheets. Fonts and
-// pictures are compressed already; nothing else is asked for here.
-export function compressedFile(pathname: string): string | null {
-  if (pathname === "/") return "/index.html";
+// path: a page (/, or a folder path a caller says is a page: serveAsset's
+// page) as its index.html, and the vendored scripts and stylesheets. Fonts
+// and pictures are compressed already; nothing else is asked for here.
+export function compressedFile(pathname: string, page = pathname === "/"): string | null {
+  if (page) return pathname.endsWith("/") ? pathname + "index.html" : null;
   if (/^\/vendor\/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*\/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.(?:js|css)$/.test(pathname) && !pathname.includes("..")) return pathname;
   return null;
 }
@@ -45,8 +46,8 @@ const FRESHNESS = /^(?:no-store|no-cache|public|private|immutable|must-revalidat
 
 // cacheControl is how long the answer for pathname is kept, from what its
 // rule (_headers) said: the rule's other directives are kept as they are.
-export function cacheControl(pathname: string, rule: string | null): string | null {
-  const fresh = pathname === "/" ? "no-cache" : versioned(pathname) ? KEPT : null;
+export function cacheControl(pathname: string, rule: string | null, page = pathname === "/"): string | null {
+  const fresh = page ? "no-cache" : versioned(pathname) ? KEPT : null;
   if (!fresh) return rule;
   const rest = (rule ?? "").split(",").map((d) => d.trim()).filter((d) => d && !FRESHNESS.test(d));
   return [fresh, ...rest].join(", ");
@@ -56,9 +57,13 @@ export function cacheControl(pathname: string, rule: string | null): string | nu
 // first. Its own Accept-Encoding is request.cf.clientAcceptEncoding: the
 // edge may put another in the header it hands the Worker.
 const SUFFIX: Record<string, string> = { br: ".br", gzip: ".gz" };
-export function accepted(request: Request): string[] {
+// acceptEncoding is that Accept-Encoding, as the browser said it.
+export function acceptEncoding(request: Request): string {
   const said = (request as { cf?: { clientAcceptEncoding?: unknown } }).cf?.clientAcceptEncoding;
-  const header = typeof said === "string" ? said : request.headers.get("accept-encoding") ?? "";
+  return typeof said === "string" ? said : request.headers.get("accept-encoding") ?? "";
+}
+export function accepted(request: Request): string[] {
+  const header = acceptEncoding(request);
   const q = new Map<string, number>();
   for (const part of header.split(",")) {
     const [coding, ...params] = part.trim().toLowerCase().split(";");
@@ -86,21 +91,41 @@ function matches(ifNoneMatch: string | null, tag: string): boolean {
   return ifNoneMatch.split(",").some((t) => t.trim() === "*" || bare(t) === bare(tag));
 }
 
+// AssetOptions are a caller's own, for serveAsset:
+//   - page: the request's path is a page (a folder path, its index.html
+//     built beside it), sent as the viewer's page (/) is;
+//   - own: sets the caller's own headers in place of the assets' rule's, on
+//     every answer, before how long it is kept, its encoding and its ETag
+//     are worked out.
+export interface AssetOptions {
+  page?: boolean;
+  own?: (h: Headers) => void;
+}
+
 // serveAsset answers a request for the Worker's assets: the page and the
 // vendored files as above, everything else as the assets serve it.
-export async function serveAsset(request: Request, assets: Fetcher): Promise<Response> {
+export async function serveAsset(request: Request, assets: Fetcher, opts: AssetOptions = {}): Promise<Response> {
   const url = new URL(request.url);
   const read = request.method === "GET" || request.method === "HEAD";
-  if (!read || request.headers.has("range") || !(url.pathname === "/" || url.pathname.startsWith("/vendor/"))) return assets.fetch(request);
+  const page = opts.page ?? url.pathname === "/";
+  const own = opts.own;
+  const asIs = async (): Promise<Response> => {
+    const r = await assets.fetch(request);
+    if (!own) return r;
+    const out = new Response(r.body, r);
+    own(out.headers);
+    return out;
+  };
+  if (!read || request.headers.has("range") || !(page || url.pathname.startsWith("/vendor/"))) return asIs();
   const method = request.method;
-  const file = compressedFile(url.pathname);
+  const file = compressedFile(url.pathname, page);
   const codings = file ? accepted(request) : [];
   // The file as the assets serve it, unasked-if-changed: its headers (its
   // rule's, its type, its ETag), and its body where it is sent as it is.
   const base = await assets.fetch(new Request(url.toString(), { method: codings.length ? "HEAD" : method }));
   if (base.status !== 200) {
     await base.body?.cancel();
-    return assets.fetch(request);
+    return asIs();
   }
   let body: Response = base, coding = "";
   for (const c of codings) {
@@ -114,9 +139,10 @@ export async function serveAsset(request: Request, assets: Fetcher): Promise<Res
   }
   if (codings.length && !coding) body = await assets.fetch(new Request(url.toString(), { method }));
   const h = new Headers(base.headers);
+  own?.(h);
   h.delete("content-encoding");
   h.delete("content-length");
-  const cc = cacheControl(url.pathname, base.headers.get("cache-control"));
+  const cc = cacheControl(url.pathname, h.get("cache-control"), page);
   if (cc) h.set("cache-control", cc);
   if (file) h.append("vary", "Accept-Encoding");
   const tag = base.headers.get("etag");

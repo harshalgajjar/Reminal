@@ -207,20 +207,21 @@ function keptFor(spec, store, current, otherOrigin) {
 }
 
 // compressed is the files in out the Worker sends compressed
-// (src/precompressed.ts compressedFile): the page, and the vendored scripts
+// (src/precompressed.ts compressedFile): the page, each page of its own named
+// in pages (a folder of out with its index.html), and the vendored scripts
 // and stylesheets.
-export function compressed(out) {
+export function compressed(out, pages = []) {
   const vendor = join(out, "vendor");
   const libs = existsSync(vendor) ? readdirSync(vendor, { recursive: true }).map(String).filter((f) => /\.(js|css)$/.test(f)).sort().map((f) => "vendor/" + f.split("\\").join("/")) : [];
-  return ["index.html", ...libs];
+  return ["index.html", ...pages.map((p) => p + "/index.html"), ...libs];
 }
 
 // precompress writes each compressed file's brotli (.br) and gzip (.gz)
 // beside it in out, once, at the best each does: extra files, made from the
 // built bytes, which stay exactly as they were (stamped, and hashed by the
 // page's integrity attributes).
-export function precompress(out) {
-  for (const rel of compressed(out)) {
+export function precompress(out, pages = []) {
+  for (const rel of compressed(out, pages)) {
     const b = readFileSync(join(out, rel));
     writeFileSync(join(out, rel + ".br"), brotliCompressSync(b, { params: { [constants.BROTLI_PARAM_QUALITY]: constants.BROTLI_MAX_QUALITY, [constants.BROTLI_PARAM_MODE]: constants.BROTLI_MODE_TEXT, [constants.BROTLI_PARAM_SIZE_HINT]: b.length } }));
     writeFileSync(join(out, rel + ".gz"), gzipSync(b, { level: constants.Z_BEST_COMPRESSION }));
