@@ -9436,7 +9436,24 @@
     // back on it (smoothed, as TCP keeps it), not the typing prediction's,
     // which is off and never fed it.
     let wsRtt = 0;
-    function probeDeadline() { return Math.max(1500, 2 * (wsRtt || 0) + 1000); }
+    // How long a socket may be silent before it is given up. Asked because
+    // the network came back or the page was shown again (fast): it may well
+    // be dead, and a new one is dialled soon. Asked because a key got
+    // nothing back (the typing path): a phone's link often stalls for a few
+    // seconds (a handover, its radio waking) with the socket alive, and a
+    // socket given up after 3 s was dialled again, its screen sent whole
+    // down the same slow link, while the person typed: "Reconnecting", "the
+    // last character you typed may not have reached the session", on every
+    // stall. So that one waits LINK_STALL_MS at least, more on a link whose
+    // round trip is long.
+    const LINK_STALL_MS = 8000;
+    // A round trip counted at most this long: one late answer (a stall)
+    // lengthens the next wait, never without bound.
+    const WS_RTT_CAP_MS = 4000;
+    function probeDeadline(fast) { return Math.max(fast ? 1500 : LINK_STALL_MS, 2 * (wsRtt || 0) + 1000); }
+    // When a key that got nothing back is asked about: soon (a ping costs
+    // nothing); only the giving up waits for the link.
+    function echoDeadline() { return Math.max(1500, 2 * (wsRtt || 0) + 1000); }
     function noteInbound(sock) {
       if (sock !== ws) return;
       if (sealState) sealState.inAt = Date.now();
@@ -9445,10 +9462,11 @@
       if (echoWatch) { clearTimeout(echoWatch); echoWatch = 0; }
       if (probe) {
         clearTimeout(probe.timer);
-        // Only an answer within the deadline is a round trip; one that came
-        // after a freeze measured the freeze, and would stretch the next.
-        const rtt = Date.now() - probe.at;
-        if (rtt > 0 && rtt < probeDeadline()) wsRtt = wsRtt ? Math.round(wsRtt * 0.75 + rtt * 0.25) : rtt;
+        // A late answer is a round trip too: the link it came over is that
+        // slow, and the next wait learns it. Counted at most WS_RTT_CAP_MS,
+        // so one freeze does not stretch every wait after it.
+        const rtt = Math.min(Date.now() - probe.at, WS_RTT_CAP_MS);
+        if (rtt > 0) wsRtt = wsRtt ? Math.round(wsRtt * 0.75 + rtt * 0.25) : rtt;
         probe = null;
       }
     }
@@ -9469,21 +9487,24 @@
       const sock = ws;
       try { sock.send(JSON.stringify({ type: 'ping' })); } catch (_) {}
       const at = Date.now();
+      // The network back or the page shown again: given up fast. A key
+      // with nothing back: given the link's stall (LINK_STALL_MS).
+      const fast = why === 'back';
       const check = () => {
         if (ws !== sock || !probe || probe.sock !== sock) return;
-        if (directCarries() && Date.now() - at < RELAY_SILENT_MAX) { probe.timer = setTimeout(check, probeDeadline()); return; }
+        if (directCarries() && Date.now() - at < RELAY_SILENT_MAX) { probe.timer = setTimeout(check, probeDeadline(fast)); return; }
         probe = null;
-        socketDead(why);
+        socketDead(why, probeDeadline(fast));
       };
-      probe = { sock, at, timer: setTimeout(check, probeDeadline()) };
+      probe = { sock, at, timer: setTimeout(check, probeDeadline(fast)) };
     }
     function noteKeySent(n) {
       unechoed += n;
-      if (!echoWatch && !probe) echoWatch = setTimeout(() => { echoWatch = 0; probeSocket('no echo'); }, probeDeadline());
+      if (!echoWatch && !probe) echoWatch = setTimeout(() => { echoWatch = 0; probeSocket('no echo'); }, echoDeadline());
     }
-    function socketDead(why) {
+    function socketDead(why, waited) {
       liveLost(sealState);
-      dbg('socket silent past ' + probeDeadline() + 'ms (' + why + ') — dialling again');
+      dbg('socket silent past ' + (waited || probeDeadline()) + 'ms (' + why + ') — dialling again');
       if (echoWatch) { clearTimeout(echoWatch); echoWatch = 0; }
       const lost = unechoed;
       unechoed = 0;

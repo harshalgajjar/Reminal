@@ -89,6 +89,10 @@ jobs:
       # reconnect (functions lifted from app.js): plain Node.
       - name: Test keys typed once across a slow reconnect
         run: node --test scripts/slow-link-keys-once.test.mjs
+      # A link that stalls a few seconds with a key out is waited out on its
+      # socket, not dialled again; a dead one is still given up.
+      - name: Test a link stall is waited out, not redialled
+        run: node --test scripts/link-stall-no-redial.test.mjs
 
       # A covered terminal says it is away though it has no size to report,
       # and again when asked after a leave or on a re-attach (the page's
