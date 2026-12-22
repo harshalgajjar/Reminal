@@ -13903,7 +13903,7 @@
     // glyph inherits the page font and renders a taller, mismatched button.
     const ICON_POPOUT = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="8.5" width="12" height="12" rx="1.5"/><path d="M8.5 4.5h10a1 1 0 0 1 1 1v10"/></svg>';
     const ICON_INFO = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.2"/><path d="M12 11v5"/><path d="M12 7.6h0"/></svg>';
-    // A clipboard with an arrow into it: "Paste its clipboard" on a window pane.
+    // A clipboard with an arrow into it: the key bar's paste into a window.
     const ICON_PASTE = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="4.5" width="14" height="16.5" rx="1.5"/><path d="M9 3h6v3H9z"/><path d="M12 9.5v7M9 13.5l3 3 3-3"/></svg>';
     // A fingertip with a tap ring: the direct-touch switch's knob.
     const ICON_TOUCH = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11.5V5.5a2 2 0 0 1 4 0v6"/><path d="M13 10.5a2 2 0 0 1 4 0v1.5a2 2 0 0 1 4 0V17a5 5 0 0 1-5 5h-2.5a5 5 0 0 1-4.5-2.8L6.3 14a1.6 1.6 0 0 1 2.7-1.4V11.5"/><path d="M5.5 5.5a6.5 6.5 0 0 1 11 0"/></svg>';
@@ -14658,13 +14658,45 @@
     }
 
     // winPasteRemote pastes the host's own clipboard into window id
-    // ("Paste its clipboard" on the pane), pressing that host's paste key there.
+    // (the key bar's paste button), pressing that host's paste key there.
     function winPasteRemote(id) {
       sendWin('window_input', { id, kind: 'key', special: winPasteChord(lastHostInfo && lastHostInfo.os) });
     }
 
+    // winPasteKeyButton is the key bar's paste button: icon only, the mic's
+    // size, pasting into the window that has the keyboard. Like the bar's
+    // keys in window-keyboard mode, a press never takes the keyboard's focus:
+    // mousedown is prevented, and a tap fires on touchend with its click
+    // prevented.
+    function winPasteKeyButton() {
+      const b = document.createElement('button');
+      b.id = 'win-paste-btn';
+      b.innerHTML = ICON_PASTE.replace('width="14" height="14"', 'width="16" height="16"');
+      b.title = 'Paste what was last copied on that computer into this window, not what’s copied on this device';
+      b.setAttribute('aria-label', b.title);
+      const fire = () => { if (focusedPaneId) winPasteRemote(focusedPaneId); };
+      b.addEventListener('mousedown', (e) => e.preventDefault());
+      b.addEventListener('touchend', (e) => { e.preventDefault(); fire(); });
+      b.addEventListener('click', fire);
+      return b;
+    }
+
+    // syncWinPasteKey shows the paste button on the key bar, just left of the
+    // mic, only while a window pane has the keyboard (winKbdActive, which
+    // also sends the bar's keys there); for the terminal the bar is left as
+    // it always was. Called wherever that can change: the window keyboard
+    // opening or closing, and the focused pane changing or going.
+    function syncWinPasteKey() {
+      const bar = document.getElementById('keybar');
+      const btn = document.getElementById('win-paste-btn');
+      if (!bar) return;
+      if (winKbdActive() && !btn) bar.insertBefore(winPasteKeyButton(), document.getElementById('voice-btn'));
+      else if (!winKbdActive() && btn) btn.remove();
+    }
+
     function focusPane(id) {
       focusedPaneId = id;
+      syncWinPasteKey();
       const p = panes.get(id);
       // Restack so the focused pane sits above the others (real-window behaviour).
       // Reassign z-indices compactly from a fixed base every time — the old
@@ -14756,7 +14788,7 @@
       const p = panes.get(id);
       if (!p) return;
       p.el.classList.add('closing');
-      if (focusedPaneId === id) { focusedPaneId = null; p.el.classList.remove('focused'); }
+      if (focusedPaneId === id) { focusedPaneId = null; p.el.classList.remove('focused'); syncWinPasteKey(); }
       clearTimeout(p.closingTimer);
       p.closingTimer = setTimeout(() => p.el.classList.remove('closing'), WIN_CLOSE_HIDE_MS);
     }
@@ -14824,10 +14856,6 @@
       const spacer = document.createElement('span'); spacer.className = 'wpane-spacer';
       const popBtn = document.createElement('button'); popBtn.className = 'wpane-btn wpane-pop'; popBtn.innerHTML = ICON_POPOUT; popBtn.title = 'Open in its own browser window';
       const infoBtn = document.createElement('button'); infoBtn.className = 'wpane-btn wpane-info-btn'; infoBtn.innerHTML = ICON_INFO; infoBtn.title = 'Connection details';
-      const pasteBtn = document.createElement('button'); pasteBtn.className = 'wpane-btn wpane-paste-remote';
-      pasteBtn.innerHTML = ICON_PASTE + '<span class="wpane-paste-label">Paste its clipboard</span>';
-      pasteBtn.title = 'Paste what was last copied on that computer into this window, not what’s copied on this device';
-      pasteBtn.setAttribute('aria-label', pasteBtn.title);
       // The two switches share one look (wpane-switch); each keeps its own
       // class for its visibility rule and for tests that find it by name.
       const paneSwitch = (cls, icon) => {
@@ -14843,7 +14871,7 @@
       // Slot rather than a built pill: notes arrive and change independently of
       // the pane, so the pane keeps a mount point and re-fills it.
       const notesSlot = document.createElement('span'); notesSlot.className = 'wpane-notes';
-      bar.append(title, spacer, notesSlot, pasteBtn, popBtn, infoBtn, touchBtn, kbdBtn, closeBtn);
+      bar.append(title, spacer, notesSlot, popBtn, infoBtn, touchBtn, kbdBtn, closeBtn);
 
       const body = document.createElement('div'); body.className = 'wpane-body';
       // Frames render onto a <canvas>, not an <img>: drawImage is atomic and
@@ -14897,7 +14925,6 @@
       }
       wireCloseButton(closeBtn, w.id);
       popBtn.addEventListener('click', (e) => { e.stopPropagation(); popOutPane(pane); });
-      pasteBtn.addEventListener('click', (e) => { e.stopPropagation(); focusPane(w.id); winPasteRemote(w.id); });
       // One owner of the toggle's state and its chrome, so the tap path and the
       // restore path cannot drift apart.
       function setKbdMode(on, raiseNow) {
@@ -15036,7 +15063,7 @@
       while (p.renderQ && p.renderQ.length) { try { p.renderQ.shift().f.close(); } catch (_) {} }
       p.el.remove();
       panes.delete(id);
-      if (focusedPaneId === id) focusedPaneId = null;
+      if (focusedPaneId === id) { focusedPaneId = null; syncWinPasteKey(); }
       announcePaneInterest();
       savePaneLayout();
     }
@@ -17429,8 +17456,8 @@
     // (parked) put 64 x's in here — which Android's keyboard promptly turned
     // into an "xxxxxx…" suggestion strip. Held-backspace lives on the command
     // bar's ⌫ instead, whose JS-timed repeat works everywhere.
-    wkey.addEventListener('focus', () => document.body.classList.add('wkbd-open'));
-    wkey.addEventListener('blur', () => { document.body.classList.remove('wkbd-open'); wkey.value = ''; });
+    wkey.addEventListener('focus', () => { document.body.classList.add('wkbd-open'); syncWinPasteKey(); });
+    wkey.addEventListener('blur', () => { document.body.classList.remove('wkbd-open'); wkey.value = ''; syncWinPasteKey(); });
     // The OS keyboard-dismiss gesture (Android back, iOS "done") takes
     // #wkey's focus with it, as it does any input's (SoftKeyboard).
     // Bounds one typed message. Large enough that ordinary input and most
