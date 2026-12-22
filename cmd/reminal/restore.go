@@ -142,7 +142,10 @@ func printRestoreRecords() error {
 // restore`, the session comes back as itself, and when it does not start,
 // why is kept where its restore is told: its standard error goes nowhere.
 func headlessAgent(opts client.AgentOptions, newAgent func(string, client.AgentOptions) (*client.Agent, error)) (*client.Agent, error) {
-	if id := client.RestoreEnvID(); id != "" {
+	// Read once: reading it also takes it out of the environment, so a
+	// second read is always "".
+	id := client.RestoreEnvID()
+	if id != "" {
 		st, plan, err := client.LoadRestoreState(id)
 		if err != nil {
 			session.LogEnded(id, "restored and did not start: %v (pid %d)", err, os.Getpid())
@@ -153,7 +156,7 @@ func headlessAgent(opts client.AgentOptions, newAgent func(string, client.AgentO
 	}
 	agent, err := newAgent(version, opts)
 	if err != nil {
-		if id := client.RestoreEnvID(); id != "" {
+		if id != "" {
 			session.LogEnded(id, "restored and did not start: %v (pid %d)", err, os.Getpid())
 		}
 		return nil, err
