@@ -390,3 +390,38 @@ func TestFileStamp(t *testing.T) {
 		t.Fatal("stamp did not move with the file's time")
 	}
 }
+
+// A deletion that does not move the keystore's stamp (an entry kept in
+// another keychain) is still found and written back within the backstop:
+// five minutes, as a heal needs a process that still holds the key.
+func TestKeystoreBackstopHealsAnUnstampedDeletionWithinFiveMinutes(t *testing.T) {
+	if confirmBackstop != 5*time.Minute {
+		t.Fatalf("confirmBackstop %v, want 5m", confirmBackstop)
+	}
+	dir := isolate(t)
+	f := &fakeStore{}
+	useStamped(f)
+	if _, err := Seal("restore", "ABCD2345", []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	minutePasses(dir)
+	if _, err := Seal("restore", "ABCD2345", []byte("x")); err != nil { // records the stamp
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.key = nil // deleted, and the stamp stays put
+	f.mu.Unlock()
+	for i := 1; i <= 5; i++ {
+		minutePasses(dir)
+		if _, err := Seal("restore", "ABCD2345", []byte("y")); err != nil {
+			t.Fatal(err)
+		}
+		f.mu.Lock()
+		healed := f.key != nil
+		f.mu.Unlock()
+		if healed {
+			return
+		}
+	}
+	t.Fatal("a deletion that left the stamp put was not written back within 5 minutes")
+}

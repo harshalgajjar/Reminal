@@ -40,8 +40,10 @@ var errTestRealHome = errors.New("atrest: refusing to write under the real home 
 const confirmEvery = time.Minute
 
 // confirmBackstop bounds how long a keystore that CAN say (the macOS login
-// keychain, by its file's stamp) goes unasked while that stamp stays put.
-const confirmBackstop = 30 * time.Minute
+// keychain, by its file's stamp) goes unasked while that stamp stays put:
+// short, as a deletion that does not move the stamp (an entry in another
+// keychain) is healed only while a process still holds the key.
+const confirmBackstop = 5 * time.Minute
 
 // Every lookup is a fork of the keystore helper, and every reminal process
 // on the machine (dozens) would make its own. One process's answer holds for
