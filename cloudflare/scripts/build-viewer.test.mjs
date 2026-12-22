@@ -82,6 +82,20 @@ test("each script is named by its content and its tag stamped with its SRI", asy
   assert.ok(existsSync(join(o, "sw.js")) && existsSync(join(o, "icons", "x")) && existsSync(join(o, "vendor", "x")) && existsSync(join(o, "_headers")));
 });
 
+test("a preload marker is stamped with its script's name and SRI, and two are refused", async () => {
+  const w = web();
+  writeFileSync(join(w, "index.html"), '<!doctype html><head><link data-build-preload="app"></head>\n' + markers());
+  const o = out();
+  await build({ web: w, out: o, dev: true });
+  const html = readFileSync(join(o, "index.html"), "utf8");
+  const js = Buffer.from("console.log('one')\n");
+  assert.equal(html.split(`<link rel="preload" as="script" href="/assets/${name("app", js)}" integrity="${sri(js)}" crossorigin="anonymous">`).length, 2);
+  assert.equal(html.split('rel="preload"').length, 2);
+  assert.ok(!html.includes("data-build"));
+  writeFileSync(join(w, "index.html"), '<link data-build-preload="app"><link data-build-preload="app">\n' + markers());
+  await assert.rejects(build({ web: w, out: out(), dev: true }));
+});
+
 test("the page is stamped as its bytes, not as text", async () => {
   const w = web("a('$&$1')\n");
   writeFileSync(join(w, "index.html"), Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from("<html>"), Buffer.from([0xe9, 0xff]), Buffer.from("\r\n" + markers(LIST, "\r\n"))]));
@@ -97,6 +111,9 @@ test("a rule or a key this build does not know is refused", () => {
     ['"sha384"', '"sha256"'], ["{sha256:16}", "{sha256:12}"], ['"keep": 3', '"keep": 0'],
     ['"version": 1', '"version": 2'], ['"keep": 3', '"keep": 3, "minify": true'],
     [JSON.stringify(LIST[0]), JSON.stringify(LIST[0][0].toUpperCase() + LIST[0].slice(1))], ['"sw.js"', '"../sw.js"'], ['"sw.js"', '"index.html"'], ['"sw.js"', '"assets/x.js"'],
+    ['"<link data-build-preload=\\"{script}\\">"', '"<link>"'],
+    ['"<link data-build-preload=\\"{script}\\">"', '"<script data-build=\\"{script}\\"></script>"'],
+    ['href=\\"/assets/{name}\\" integrity=\\"{sri}\\" crossorigin=\\"anonymous\\">"', 'href=\\"/assets/{name}\\">"'],
   ]) {
     assert.ok(SPEC.includes(from), from);
     assert.throws(() => readSpec(SPEC.replace(from, to)), undefined, to);

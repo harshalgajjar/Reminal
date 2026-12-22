@@ -174,6 +174,12 @@ jobs:
       - name: Test the key bar host-clipboard paste button
         run: node --test scripts/window-paste-keybar.test.mjs
 
+      # The viewer build stamps the preload names into build.json and
+      # precompresses the page and scripts; this checks the build script's
+      # hashing, compression, size caps and preload markers: plain Node.
+      - name: Test the viewer build script
+        run: node --test cloudflare/scripts/build-viewer.test.mjs
+
       # internal/client runs in the client job's shards, both ways.
       - name: Test (every package but internal/client)
         run: go test $(go list ./... | grep -vx 'reminal/internal/client')

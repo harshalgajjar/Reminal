@@ -43,7 +43,7 @@ import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 const KNOWN_VERSION = 1;
 const KNOWN_NAME = "assets/{script}.{sha256:16}.js";
 const KNOWN_SRI = "sha384";
-const KNOWN_KEYS = new Set(["_", "version", "scripts", "name", "sri", "template", "tag", "keep", "copy"]);
+const KNOWN_KEYS = new Set(["_", "version", "scripts", "name", "sri", "template", "tag", "preload", "preloadtag", "keep", "copy"]);
 // The live Worker, the only origin --previous reads unless --other-origin
 // names another.
 export const LIVE = "https://live.reminal.app";
@@ -65,6 +65,8 @@ export function readSpec(text) {
   if (s.sri !== KNOWN_SRI) throw new Error(`build.json's SRI is ${JSON.stringify(s.sri)}; this build knows only ${JSON.stringify(KNOWN_SRI)}`);
   if (typeof s.template !== "string" || !s.template.includes("{script}")) throw new Error("build.json's template does not name {script}");
   if (typeof s.tag !== "string" || !s.tag.includes("{name}") || !s.tag.includes("{sri}")) throw new Error("build.json's tag does not carry {name} and {sri}");
+  if (typeof s.preload !== "string" || !s.preload.includes("{script}") || s.preload === s.template) throw new Error("build.json's preload does not name {script}, or is its template");
+  if (typeof s.preloadtag !== "string" || !s.preloadtag.includes("{name}") || !s.preloadtag.includes("{sri}")) throw new Error("build.json's preloadtag does not carry {name} and {sri}");
   if (!Number.isInteger(s.keep) || s.keep < 1) throw new Error("build.json keeps no builds");
   for (const sc of s.scripts) if (typeof sc !== "string" || !/^[a-z]+$/.test(sc)) throw new Error(`build.json's script ${JSON.stringify(sc)} is not a plain name`);
   for (const c of s.copy || []) {
@@ -100,6 +102,16 @@ export function render(spec, index, src) {
     const at = html.indexOf(marker);
     const tag = Buffer.from(spec.tag.replaceAll("{name}", nm).replaceAll("{sri}", sri(js)));
     html = Buffer.concat([html.subarray(0, at), tag, html.subarray(at + marker.length)]);
+    // A preload of the same script, at most one, in the page's head: the
+    // same name and SRI as its tag, so the browser uses the early fetch.
+    const pre = Buffer.from(spec.preload.replaceAll("{script}", sc));
+    const np = count(html, pre);
+    if (np > 1) throw new Error(`index.html has ${np} of ${pre}, want at most 1`);
+    if (np === 1) {
+      const pat = html.indexOf(pre);
+      const preTag = Buffer.from(spec.preloadtag.replaceAll("{name}", nm).replaceAll("{sri}", sri(js)));
+      html = Buffer.concat([html.subarray(0, pat), preTag, html.subarray(pat + pre.length)]);
+    }
     assets["assets/" + nm] = js;
     names.push(nm);
   }

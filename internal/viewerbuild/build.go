@@ -37,7 +37,13 @@ type Spec struct {
 	SRI      string   `json:"sri"`
 	Template string   `json:"template"`
 	Tag      string   `json:"tag"`
-	Keep     int      `json:"keep"`
+	// Preload is a marker the page may carry once for a script (in its
+	// head), and PreloadTag what it is stamped as: a preload of the same
+	// name and SRI the script's tag loads, so the browser fetches the
+	// script while the rest of the page is still arriving.
+	Preload    string `json:"preload"`
+	PreloadTag string `json:"preloadtag"`
+	Keep       int    `json:"keep"`
 	// Copy is what is served as it is, each at its path: a file or a
 	// directory of web.
 	Copy []string `json:"copy"`
@@ -75,6 +81,10 @@ func ReadSpec(b []byte) (Spec, error) {
 		return s, errors.New("viewerbuild: build.json's template does not name {script}")
 	case !strings.Contains(s.Tag, "{name}") || !strings.Contains(s.Tag, "{sri}"):
 		return s, errors.New("viewerbuild: build.json's tag does not carry {name} and {sri}")
+	case !strings.Contains(s.Preload, "{script}") || s.Preload == s.Template:
+		return s, errors.New("viewerbuild: build.json's preload does not name {script}, or is its template")
+	case !strings.Contains(s.PreloadTag, "{name}") || !strings.Contains(s.PreloadTag, "{sri}"):
+		return s, errors.New("viewerbuild: build.json's preloadtag does not carry {name} and {sri}")
 	case s.Keep < 1:
 		return s, errors.New("viewerbuild: build.json keeps no builds")
 	}
@@ -130,6 +140,12 @@ func Render(s Spec, index []byte, src map[string][]byte) (Page, error) {
 		name := Name(sc, js)
 		tag := strings.NewReplacer("{name}", name, "{sri}", SRI(js)).Replace(s.Tag)
 		html = bytes.Replace(html, marker, []byte(tag), 1)
+		pre := []byte(strings.ReplaceAll(s.Preload, "{script}", sc))
+		if n := bytes.Count(html, pre); n > 1 {
+			return p, fmt.Errorf("viewerbuild: index.html has %d of %s, want at most 1", n, pre)
+		}
+		preTag := strings.NewReplacer("{name}", name, "{sri}", SRI(js)).Replace(s.PreloadTag)
+		html = bytes.Replace(html, pre, []byte(preTag), 1)
 		p.Assets["assets/"+name] = js
 		names = append(names, name)
 	}

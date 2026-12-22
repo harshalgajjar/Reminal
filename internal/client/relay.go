@@ -6,13 +6,16 @@ package client
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"fmt"
 	"io/fs"
 	"log"
 	"mime"
 	"net/http"
 	"path"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -139,6 +142,72 @@ func copiedType(name string) string {
 	return "application/octet-stream"
 }
 
+// vendorKept is how long a versioned vendored file is kept, the same as the
+// Worker's KEPT (cloudflare/src/precompressed.ts).
+const vendorKept = "public, max-age=31536000, immutable"
+
+// vendorVersion is a vendored file's base name carrying its version
+// (name-1.2.3.ext, name-1.2.3-variant.ext): the Worker's versioned() pattern,
+// which a test holds the same.
+var vendorVersion = regexp.MustCompile(`-\d+\.\d+\.\d+[.-]`)
+
+// vendorVersioned says whether a copied file (its path under web/) is a
+// vendored file whose name says its version, so a change is a new name.
+func vendorVersioned(name string) bool {
+	return strings.HasPrefix(name, "vendor/") && vendorVersion.MatchString(path.Base(name))
+}
+
+// vendorTags holds each vendored file's ETag, made from its content the
+// first time it is asked for (the files never change while the relay runs).
+var vendorTags sync.Map // name → string
+
+// vendorCache sets how long a vendored file is kept, as the Worker keeps it:
+// a versioned one a year, immutable; any other no-cache with an ETag, so a
+// reload asks with it and an unchanged file answers 304 with no body. Each
+// encoding has its own tag (gzip's ends -gzip), and the answer varies by
+// Accept-Encoding where the file may be compressed. It reports whether it
+// answered (304); otherwise the caller sends the file.
+func vendorCache(w http.ResponseWriter, r *http.Request, name string, data []byte, compressible bool) bool {
+	h := w.Header()
+	if vendorVersioned(name) {
+		h.Set("Cache-Control", vendorKept)
+		return false
+	}
+	h.Set("Cache-Control", "no-cache")
+	tag, ok := vendorTags.Load(name)
+	if !ok {
+		sum := sha256.Sum256(data)
+		tag, _ = vendorTags.LoadOrStore(name, `"`+hex.EncodeToString(sum[:16])+`"`)
+	}
+	etag := tag.(string)
+	if compressible && acceptsGzip(r.Header.Get("Accept-Encoding")) {
+		etag = strings.TrimSuffix(etag, `"`) + `-gzip"`
+	}
+	h.Set("ETag", etag)
+	if !ifNoneMatch(r.Header.Get("If-None-Match"), etag) {
+		return false
+	}
+	h.Del("Content-Type")
+	if compressible {
+		h.Add("Vary", "Accept-Encoding")
+	}
+	w.WriteHeader(http.StatusNotModified)
+	return true
+}
+
+// ifNoneMatch says whether an If-None-Match header names tag, or any ("*"),
+// weakly compared as RFC 9110 has it for this header.
+func ifNoneMatch(header, tag string) bool {
+	bare := strings.TrimPrefix(tag, "W/")
+	for _, t := range strings.Split(header, ",") {
+		t = strings.TrimSpace(t)
+		if t == "*" || strings.TrimPrefix(t, "W/") == bare {
+			return true
+		}
+	}
+	return false
+}
+
 // serveCopied serves what build.json copies, each at its path — a file, or a
 // directory's files under it — and nothing else of web.
 func serveCopied(mux *http.ServeMux, s viewerbuild.Spec) {
@@ -157,6 +226,9 @@ func serveCopied(mux *http.ServeMux, s viewerbuild.Spec) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		for k, v := range copiedHeaders[name] {
 			w.Header().Set(k, v)
+		}
+		if strings.HasPrefix(name, "vendor/") && vendorCache(w, r, name, data, !strings.HasPrefix(ct, "image/")) {
+			return // unchanged: answered 304
 		}
 		if strings.HasPrefix(ct, "image/") {
 			_, _ = w.Write(data) // compressed already
@@ -209,8 +281,9 @@ func relayMux() *http.ServeMux {
 	})
 	// What build.json copies, each at its path. A build.json that cannot be
 	// read serves nothing of it; the page says why.
-	if s, _, err := viewer(); err == nil {
+	if s, p, err := viewer(); err == nil {
 		serveCopied(mux, s)
+		precompress(s, p)
 	}
 	// The voice panel's libraries and models, from the hosted viewer.
 	serveVoiceAssets(mux)
@@ -264,9 +337,62 @@ func relayMux() *http.ServeMux {
 	return mux
 }
 
-// gzipped holds each embedded file compressed, made the first time it is
-// asked for (the files never change while the relay runs).
+// gzipped holds each embedded file compressed (the files never change while
+// the relay runs): made by precompress when the routes are, or else the
+// first time the file is asked for.
 var gzipped sync.Map // name → []byte
+
+// gzipOf is data compressed at the best level, which takes a long moment for
+// the page and its scripts: never on the first page load's requests.
+func gzipOf(data []byte) []byte {
+	var b bytes.Buffer
+	zw, _ := gzip.NewWriterLevel(&b, gzip.BestCompression)
+	_, _ = zw.Write(data)
+	_ = zw.Close()
+	return b.Bytes()
+}
+
+// precompress compresses each file the page loads as it opens (the page, its
+// scripts, and what build.json copies but images and the voice frame) before
+// the relay takes a request, and the voice frame's files behind it, so no
+// request waits on compression. A file compressed already is skipped.
+func precompress(s viewerbuild.Spec, p viewerbuild.Page) {
+	add := func(name string, data []byte) {
+		if _, ok := gzipped.Load(name); !ok {
+			gzipped.LoadOrStore(name, gzipOf(data))
+		}
+	}
+	add("web/index.html", p.HTML)
+	for name, data := range p.Assets {
+		add(name, data)
+	}
+	var later []string
+	for _, c := range s.Copy {
+		_ = fs.WalkDir(webIndex, "web/"+c, func(name string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || strings.HasPrefix(copiedType(name), "image/") {
+				return err
+			}
+			if strings.HasPrefix(name, "web/voice/") {
+				later = append(later, name)
+				return nil
+			}
+			data, err := webIndex.ReadFile(name)
+			if err == nil {
+				add(name, data)
+			}
+			return nil
+		})
+	}
+	// The voice frame loads only when its panel opens: compressed behind the
+	// relay's start, not before it.
+	go func() {
+		for _, name := range later {
+			if data, err := webIndex.ReadFile(name); err == nil {
+				add(name, data)
+			}
+		}
+	}()
+}
 
 // writeEmbedded sends an embedded file, gzip-compressed when the browser
 // takes it: the viewer page is ~0.8 MB, a few seconds on a phone's network
@@ -281,11 +407,7 @@ func writeEmbedded(w http.ResponseWriter, r *http.Request, name string, data []b
 	}
 	gz, ok := gzipped.Load(name)
 	if !ok {
-		var b bytes.Buffer
-		zw, _ := gzip.NewWriterLevel(&b, gzip.BestCompression)
-		_, _ = zw.Write(data)
-		_ = zw.Close()
-		gz, _ = gzipped.LoadOrStore(name, b.Bytes())
+		gz, _ = gzipped.LoadOrStore(name, gzipOf(data))
 	}
 	w.Header().Set("Content-Encoding", "gzip")
 	_, _ = w.Write(gz.([]byte))
