@@ -58,7 +58,7 @@ const constOf = (name) => (app.match(new RegExp(name + ' = (\\d+)')) || [])[1] |
 
 // The page's own: the connection's life, its data, its keys.
 const PAGE = ['socketDead', 'openSocket', 'wireSocket', 'startSessionFlow', 'linkOffline', 'linkNewNetwork',
-  'sendResume', 'sendEarlyResume', 'snapPartsOK', 'frameSeqRestart', 'hasWipeSignature',
+  'sendResume', 'sendEarlyResume', 'snapPartsOK', 'frameSeqRestart', 'relayCopyDrawn', 'hasWipeSignature',
   'resumeHoldStart', 'resumeHoldEnd', 'resumeHoldTake', 'resumeHoldRelease', 'drawEntry',
   'sendInput', 'inputLive', 'holdInput', 'dropHeldInput', 'flushHeldInput', 'deliverInput', 'send', 'reholdRetry', 'cancelDial'];
 // The make-before-break part (absent from a page without it).

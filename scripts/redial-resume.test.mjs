@@ -76,7 +76,7 @@ function page(last) {
   };
   let glue = 'var RESUME_HOLD_MS = ' + ((app.match(/RESUME_HOLD_MS = (\d+)/) || [])[1] || 0) + ';\nvar resumeHold = null;\n';
   glue += handlerSrc() + '\n';
-  for (const n of ['sendResume','snapPartsOK', 'frameSeqRestart', 'hasWipeSignature']) glue += need(n) + '\n';
+  for (const n of ['sendResume','snapPartsOK', 'frameSeqRestart', 'relayCopyDrawn', 'hasWipeSignature']) glue += need(n) + '\n';
   // What a page with the fix has (absent from one without it).
   for (const n of ['resumeHoldStart', 'resumeHoldEnd', 'resumeHoldTake', 'resumeHoldRelease', 'drawEntry']) glue += fnSrc(app, n) + '\n';
   vm.runInNewContext(glue, ctx);

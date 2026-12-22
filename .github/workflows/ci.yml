@@ -147,6 +147,12 @@ jobs:
       - name: Test a redial makes before it breaks
         run: node --test scripts/make-before-break.test.mjs
 
+      # A terminal entry that comes by both the term channel and the relay is
+      # decoded once; neither road's loss drops an entry (the page's own code
+      # with real AES-GCM): plain Node.
+      - name: Test a frame that comes both ways is decoded once
+        run: node --test scripts/term-frame-dedupe.test.mjs
+
       # Held keys and keys typed after them are sent in typed order, and the
       # chip counts (functions lifted from app.js): plain Node.
       - name: Test held keys stay in typed order
