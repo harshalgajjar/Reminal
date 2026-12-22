@@ -459,8 +459,13 @@ type Message struct {
 	// crackable value. A new agent sends this on register; on a legacy session
 	// it also sends pin_hash once to prove control while migrating to token.
 	Token string `json:"token,omitempty"`
-	Cols  uint16 `json:"cols,omitempty"`
-	Rows  uint16 `json:"rows,omitempty"`
+	// Cols and Rows are a terminal size: inside a sealed resize, and also,
+	// optionally, on a viewer's resume (unsealed), the size its terminal
+	// measures. The agent never resizes the PTY to a resume's size; it only
+	// sends that viewer's first screen without waiting for its sealed size
+	// when that size would resize nothing. Absent: a page from before it.
+	Cols uint16 `json:"cols,omitempty"`
+	Rows uint16 `json:"rows,omitempty"`
 	// Viewer is a stable per-tab id on encrypted resize reports, so the
 	// agent can take min(width)×min(height) across everyone currently
 	// attached. Absent on viewers older than this field: those share a

@@ -561,9 +561,11 @@ type Agent struct {
 	// snapJoiners are the viewers owed a snapshot that can take it in parts
 	// (true: paced, screen first), snapPlain whether one owed it cannot;
 	// snapXfers the paced snapshots under way and snapWake their acks' signal
-	// to the sender (snapshot_parts.go). Guarded by snapMu.
+	// to the sender (snapshot_parts.go). snapSaid is the size a joiner said
+	// on its resume (noteJoinerSize). Guarded by snapMu.
 	snapMu      sync.Mutex
 	snapJoiners map[string]bool
+	snapSaid    map[string]termSize
 	snapPlain   bool
 	snapXfers   []*snapXfer
 	snapWake    chan struct{}
@@ -1541,11 +1543,38 @@ func (a *Agent) coalesceViewerResize(id string, cols, rows uint16) {
 }
 
 // joinerSizesIn says whether every one of ids has reported its size, as of
-// a report that is through (coalesceViewerResize).
+// a report that is through (coalesceViewerResize), or said on its resume a
+// size that leaves the PTY as it is: its sealed report, when it comes,
+// resizes nothing, so there is nothing for its snapshot to wait for. The
+// size a resume says is never put on the PTY (it is not sealed).
 func (a *Agent) joinerSizesIn(ids []string) bool {
+	said := a.joinerSaidSizes(ids)
 	a.joinSizeMu.Lock()
 	defer a.joinSizeMu.Unlock()
-	return a.sizeBook.hasAll(ids)
+	if a.sizeBook.hasAll(ids) {
+		return true
+	}
+	if len(said) == 0 {
+		return false
+	}
+	next, ok := a.sizeBook.sizeWith(ids, said)
+	if !ok {
+		return false
+	}
+	return a.ptyStaysAt(next)
+}
+
+// ptyStaysAt says whether applyEffectiveSize, asked for s, would leave the
+// PTY as it is: s is the size last applied, or (where a size the PTY and its
+// screen already have is not applied again) the size they have.
+func (a *Agent) ptyStaysAt(s termSize) bool {
+	if a.term == nil || !s.valid() {
+		return false
+	}
+	if a.sizeBook.lastApplied() == s {
+		return true
+	}
+	return runtime.GOOS != "windows" && a.ptyAndScreenAt(s.cols, s.rows)
 }
 
 // resetViewerSize forgets every wrap so a later viewer sizes the PTY to
@@ -3823,6 +3852,9 @@ func (a *Agent) runReader(conn *websocket.Conn, cursorCh chan uint64) error {
 			}
 			a.viewerSizeMu.Unlock()
 			a.noteSnapshotJoiner(msg.Viewer, msg.Snap, msg.SnapAck, cursor)
+			// The size it says, unsealed: never a resize of the PTY, only
+			// whether its snapshot need wait for its sealed one.
+			a.noteJoinerSize(msg.Viewer, msg.Cols, msg.Rows)
 			pushCursor(cursorCh, cursor)
 			// A viewer back: the open key ask, if any, again.
 			go a.resendSecretAsk()
@@ -4089,6 +4121,8 @@ const joinSizeWait = 300 * time.Millisecond
 // the snapshot taken at once was at the size the PTY had (another viewer's,
 // the host terminal's), then resized, then redrawn: two screens. A size that
 // is never said (a view-only tab, one under the minimums) costs the wait once.
+// A page that says its size on the resume as well, at the size the PTY
+// already has, is not waited for (joinerSizesIn): no resize is coming.
 func (a *Agent) awaitJoinerSizes(stop <-chan struct{}) {
 	ids := a.snapshotJoinerIDs()
 	if len(ids) == 0 || a.joinerSizesIn(ids) {

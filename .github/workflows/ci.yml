@@ -121,6 +121,11 @@ jobs:
       - name: Test a redial resumes without a gap
         run: node --test scripts/redial-resume.test.mjs
 
+      # The resume a page sends behind its handshake says its terminal's
+      # size (sendResume lifted from app.js): plain Node.
+      - name: Test a resume says the terminal size
+        run: node --test scripts/resume-carries-size.test.mjs
+
       # A redial from a socket that may still be alive makes the new one
       # before it closes the old; keys and output go once, in order
       # (functions lifted from app.js): plain Node.
