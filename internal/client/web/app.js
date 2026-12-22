@@ -7723,6 +7723,11 @@
     // we have to wait for the slower one.
     function startSessionFlow() {
       if (!cryptoKey || !agentLive) return;
+      // A redial whose kept socket carried the screen until now: nothing
+      // was seen to break (no "Reconnecting", the screen never covered), so
+      // nothing is said of it: a note for a break nobody saw is noise, and
+      // teaches people to pass over the one that matters.
+      const seamless = !!mbbPrev;
       mbbDrop(); // live with its key and its machine: a socket kept by a redial goes
       settleUploadWaiters(true); // an upload waiting for this link goes now
       // A different machine answered and it is not yet seen: the machine
@@ -7747,7 +7752,8 @@
         // An upgrade's restart ends in exactly this reconnect; onHostInfo
         // waits for it before judging the version that comes back.
         if (upgradeState && upgradeState.stage === 'restart') upgradeState.reconnected = true;
-        viewerNote('Reconnected to ' + sessionId);
+        if (seamless) dbg('reconnected to ' + sessionId + ' (seamless: its kept socket carried the screen)');
+        else viewerNote('Reconnected to ' + sessionId);
       }
       // Sent already, right behind the handshake whose answer brought the
       // key (sendEarlyResume). Behind any other — one answered pake_busy, an
@@ -10165,9 +10171,13 @@
       rtcRetryAt = 0;
 
       const fresh = lastSeq === 0;
-      setStatus(fresh ? 'Connecting…' : 'Reconnecting…', 'warn connecting');
-      // The socket kept still brings the screen: not covered while it does.
-      if (!mbbPrev) showOverlay(fresh ? 'Connecting…' : 'Reconnecting…');
+      // The socket kept still brings the screen: not covered while it does,
+      // nor the chip turned to Reconnecting (no break is seen; the swap is
+      // silent: startSessionFlow).
+      if (!mbbPrev) {
+        setStatus(fresh ? 'Connecting…' : 'Reconnecting…', 'warn connecting');
+        showOverlay(fresh ? 'Connecting…' : 'Reconnecting…');
+      }
       setBtnBusy('Cancel');
       // Allow user to cancel during connect by re-purposing the button.
       connectBtn.disabled = false;

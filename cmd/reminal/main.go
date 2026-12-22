@@ -868,23 +868,8 @@ func main() {
 		// carry the name on.
 		_ = os.Unsetenv("REMINAL_NEW_NAME")
 		opts := client.AgentOptions{Headless: true, HandshakeFD: *handshakeFD, HandshakeAddr: *handshakeAddr, Name: hlName}
-		// Started by `reminal restore`: the session comes back as itself.
-		if id := client.RestoreEnvID(); id != "" {
-			st, plan, err := client.LoadRestoreState(id)
-			if err != nil {
-				// Its standard error goes nowhere: kept where its restore is told.
-				session.LogEnded(id, "restored and did not start: %v (pid %d)", err, os.Getpid())
-				fmt.Fprintf(os.Stderr, "error: %v\n", err)
-				os.Exit(1)
-			}
-			opts.Resume, opts.RestorePlan = st, plan
-			client.StartMark("load") // its restore record and scrollback read
-		}
-		agent, err := client.NewAgentWith(version, opts)
+		agent, err := headlessAgent(opts, client.NewAgentWith)
 		if err != nil {
-			if id := client.RestoreEnvID(); id != "" {
-				session.LogEnded(id, "restored and did not start: %v (pid %d)", err, os.Getpid())
-			}
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			os.Exit(1)
 		}

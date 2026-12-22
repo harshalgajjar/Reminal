@@ -5,6 +5,8 @@ package cloudflare
 
 import (
 	"bytes"
+	"compress/gzip"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -82,6 +84,18 @@ func same(t *testing.T, web, worker, binary string) {
 	for rel := range files {
 		a, errA := os.ReadFile(filepath.Join(worker, rel))
 		b, errB := os.ReadFile(filepath.Join(binary, rel))
+		// The Worker's compressed copy of a file (.br, .gz: sent by
+		// src/precompressed.ts) is no file of the page's: it is that file,
+		// byte for byte, once decoded.
+		if errB != nil && errA == nil && (strings.HasSuffix(rel, ".br") || strings.HasSuffix(rel, ".gz")) {
+			stem := strings.TrimSuffix(strings.TrimSuffix(rel, ".br"), ".gz")
+			if orig, err := os.ReadFile(filepath.Join(binary, stem)); err == nil {
+				if got, err := decoded(rel, a); err != nil || !bytes.Equal(got, orig) {
+					t.Errorf("%s: %s is not %s compressed (%v)", web, rel, stem, err)
+				}
+				continue
+			}
+		}
 		switch {
 		case errA != nil:
 			t.Errorf("%s: %s: only the binary has it", web, rel)
@@ -91,6 +105,25 @@ func same(t *testing.T, web, worker, binary string) {
 			t.Errorf("%s: %s: the Worker's and the binary's differ (%d vs %d bytes)", web, rel, len(a), len(b))
 		}
 	}
+}
+
+// decoded is a .gz file's bytes decompressed, or a .br file's (with node:
+// Go's library has no brotli).
+func decoded(rel string, b []byte) ([]byte, error) {
+	if strings.HasSuffix(rel, ".gz") {
+		r, err := gzip.NewReader(bytes.NewReader(b))
+		if err != nil {
+			return nil, err
+		}
+		return io.ReadAll(r)
+	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.Command(node, "-e", `process.stdin.pipe(require("node:zlib").createBrotliDecompress()).pipe(process.stdout)`)
+	cmd.Stdin = bytes.NewReader(b)
+	return cmd.Output()
 }
 
 // The builder's own rules: naming, SRI, stamping as bytes, a strict

@@ -8,7 +8,8 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, readdi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { build, name, sri, readSpec, MAX_SCRIPT, MAX_TOTAL, LIVE } from "./build-viewer.mjs";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
+import { build, compressed, name, precompress, sri, readSpec, MAX_SCRIPT, MAX_TOTAL, LIVE } from "./build-viewer.mjs";
 
 const SPEC = readFileSync(new URL("../../internal/client/web/build.json", import.meta.url), "utf8");
 // LIST is build.json's scripts. Every page, file and builds.txt line below is
@@ -301,4 +302,56 @@ test("only --dev or wrangler's dev builds the page alone", () => {
     assert.notEqual(r.status, 0, JSON.stringify(env));
     assert.match(r.stderr, /no builds were kept/);
   }
+});
+
+// The page and the vendored scripts and stylesheets are also written
+// compressed, a .br and a .gz beside each, for the Worker to send
+// (src/precompressed.ts): each decodes to the file's exact bytes, which are
+// the same as a build without them; nothing else is compressed.
+test("the page and the vendored scripts are written compressed beside them, their own bytes unchanged", async () => {
+  const w = web();
+  writeFileSync(join(w, "index.html"), "<!doctype html>\n<p>" + "the page ".repeat(400) + "</p>\n" + markers());
+  mkdirSync(join(w, "vendor", "lib"));
+  writeFileSync(join(w, "vendor", "lib-1.0.0.min.js"), "var x=1;".repeat(300));
+  writeFileSync(join(w, "vendor", "lib-1.0.0.min.css"), "a{b:c}".repeat(300));
+  writeFileSync(join(w, "vendor", "lib", "worker.min.js"), "var y=2;".repeat(300));
+  writeFileSync(join(w, "vendor", "font-1.0.0.woff2"), "wOF2");
+  const o = out();
+  await build({ web: w, out: o, dev: true });
+  const at = ["index.html", "vendor/lib-1.0.0.min.css", "vendor/lib-1.0.0.min.js", "vendor/lib/worker.min.js"];
+  for (const rel of at) {
+    const b = readFileSync(join(o, rel));
+    const br = readFileSync(join(o, rel + ".br")), gz = readFileSync(join(o, rel + ".gz"));
+    assert.ok(brotliDecompressSync(br).equals(b), rel + ".br");
+    assert.ok(gunzipSync(gz).equals(b), rel + ".gz");
+    assert.ok(br.length < b.length && gz.length < b.length, rel);
+  }
+  const all = readdirSync(o, { recursive: true }).map(String).filter((f) => /\.(br|gz)$/.test(f)).sort();
+  assert.deepEqual(all, at.flatMap((f) => [f + ".br", f + ".gz"]).sort());
+  // The page as a build would stamp it, byte for byte.
+  const js = Buffer.from("console.log('one')\n");
+  assert.ok(readFileSync(join(o, "index.html"), "utf8").includes(`<script src="/assets/${name("app", js)}" integrity="${sri(js)}" crossorigin="anonymous"></script>`));
+  // Made again, the same bytes.
+  const p = out();
+  await build({ web: w, out: p, dev: true });
+  for (const rel of at) for (const x of [".br", ".gz"]) assert.ok(readFileSync(join(o, rel + x)).equals(readFileSync(join(p, rel + x))), rel + x);
+});
+
+// Pages of their own (each a folder with its index.html) are compressed as
+// the page is, when named; a folder not named is not.
+test("each page named is written compressed beside it, as the page is", () => {
+  const o = mkdtempSync(join(tmpdir(), "pages-"));
+  writeFileSync(join(o, "index.html"), "<p>" + "the page ".repeat(300));
+  for (const d of ["docs", "help", "other"]) { mkdirSync(join(o, d)); writeFileSync(join(o, d, "index.html"), "<p>" + (d + " ").repeat(300)); }
+  mkdirSync(join(o, "vendor"));
+  writeFileSync(join(o, "vendor", "lib-1.0.0.min.js"), "var x=1;".repeat(300));
+  assert.deepEqual(compressed(o, ["docs", "help"]), ["index.html", "docs/index.html", "help/index.html", "vendor/lib-1.0.0.min.js"]);
+  assert.deepEqual(compressed(o), ["index.html", "vendor/lib-1.0.0.min.js"]);
+  precompress(o, ["docs", "help"]);
+  for (const rel of ["index.html", "docs/index.html", "help/index.html", "vendor/lib-1.0.0.min.js"]) {
+    const b = readFileSync(join(o, rel));
+    assert.ok(brotliDecompressSync(readFileSync(join(o, rel + ".br"))).equals(b), rel + ".br");
+    assert.ok(gunzipSync(readFileSync(join(o, rel + ".gz"))).equals(b), rel + ".gz");
+  }
+  assert.ok(!existsSync(join(o, "other", "index.html.br")) && !existsSync(join(o, "other", "index.html.gz")), "a folder not named");
 });

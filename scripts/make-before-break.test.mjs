@@ -67,6 +67,7 @@ function page({ last = 10 } = {}) {
   const timers = [];
   const log = [];     // what happened to the sockets, in order
   const drawn = [];
+  const said = [];    // what the page put in front of the person: its notes, its status chip, its overlay
   const socks = [];
   const flush = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
   // A stand-in socket: what the page sends on it, and whether it was closed.
@@ -120,9 +121,9 @@ function page({ last = 10 } = {}) {
     decrypt: async (k, d) => { if (typeof d !== 'string' || !d.startsWith(k + ':')) throw new Error('not under ' + k); return enc.encode(d.slice(k.length + 1)); },
     encrypt: async (_k, b) => (typeof b === 'string' ? b : dec.decode(b)),
     sealable: () => true, viewOnly: () => false, termNumber: () => ({ n: 0 }), wakeHolds: () => false,
-    dbg: noop, diag: noop, liveLost: noop, viewerNote: noop, cancelReconnect() { ctx.reconnectTimer = null; },
+    dbg: noop, diag: noop, liveLost: noop, viewerNote: (t) => { said.push('note: ' + t); }, cancelReconnect() { ctx.reconnectTimer = null; },
     orgAwaySyncWatch: noop, keyAskReset: noop, holdOwnWarning: noop, isOwnedMachine: () => Promise.resolve(false),
-    termKeepPeer: () => false, teardownWebRTC: noop, setStatus: noop, showOverlay: noop, hideOverlay: noop, setBtnBusy: noop,
+    termKeepPeer: () => false, teardownWebRTC: noop, setStatus: (t) => { said.push('status: ' + t); }, showOverlay: (t) => { said.push('overlay: ' + t); }, hideOverlay: noop, setBtnBusy: noop,
     setBtnConnect: noop, connectBtn: { classList: { add: noop } }, moveOwnCheckOn: noop, relayURL: () => 'wss://relay',
     sessionSend: (raw, t) => raw(t), sessionSealer: { send: (raw, t) => raw(t) }, startHandshake: async () => {},
     noteInbound: noop, forgetCachedScreen: noop, resetPredictionsHard: noop, orgHoldRelease: noop, hideSleepWakeScreen: noop,
@@ -147,7 +148,7 @@ function page({ last = 10 } = {}) {
   vm.createContext(ctx);
   vm.runInContext(glue, ctx);
   const p = {
-    ctx, log, drawn, socks, old, flush,
+    ctx, log, drawn, said, socks, old, flush,
     sock: (name) => socks.find((s) => s.name === name),
     // The new socket opens (the page sends auth and its handshake).
     async open(name) { const s = p.sock(name); s.readyState = 1; s.onopen && s.onopen(); await flush(); },
@@ -266,4 +267,39 @@ test('(4) control: a socket that has already closed is dialled again as before',
   // Nothing more comes from it.
   await p.entry(p.old, 11, 'K1');
   assert.equal(p.text(), '');
+});
+
+// (5) What the person is told: a swap they never
+// saw break (the kept socket carried the screen until the new one had its
+// key) is silent, no "Reconnecting", no overlay, no "Reconnected"; a break
+// they did see (offline, or the kept socket let go before the new one came)
+// still ends in "Reconnected".
+const breakWords = (said) => said.filter((s) => /Reconnect|Connecting/.test(s));
+
+test('(5) a seamless swap says nothing: no Reconnecting, no overlay, no Reconnected', async () => {
+  const p = page();
+  p.ctx.socketDead('no echo', 9000);
+  await p.open('new1');
+  await p.keyed();
+  assert.ok(p.old.closed, 'the swap happened');
+  assert.deepEqual(breakWords(p.said), [], 'told of a break nobody saw: ' + JSON.stringify(p.said));
+});
+
+test('(5) control: offline, a break seen, ends in Reconnected', async () => {
+  const p = page();
+  p.ctx.linkOffline();
+  await p.open('new1');
+  await p.keyed();
+  assert.ok(p.said.some((s) => /^status: Reconnecting/.test(s)) && p.said.some((s) => /^overlay: Reconnecting/.test(s)), 'the break shown: ' + JSON.stringify(p.said));
+  assert.ok(p.said.includes('note: Reconnected to S1'), 'and its end said: ' + JSON.stringify(p.said));
+});
+
+test('(5) a kept socket let go before the new one came (the cap): the break is shown, and its end said', async () => {
+  const p = page();
+  p.ctx.socketDead('no echo', 9000);
+  await p.open('new1');
+  p.advance(Number(constOf('MBB_KEEP_MS')) + 1);
+  assert.ok(p.said.some((s) => /^overlay: Reconnecting/.test(s)), 'the break shown once the kept socket went: ' + JSON.stringify(p.said));
+  await p.keyed();
+  assert.ok(p.said.includes('note: Reconnected to S1'), 'and its end said: ' + JSON.stringify(p.said));
 });

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -134,4 +135,31 @@ func printRestoreRecords() error {
 	b, _ := json.MarshalIndent(out, "", "  ")
 	fmt.Println(string(b))
 	return err
+}
+
+// headlessAgent makes the agent a headless start runs, with newAgent
+// (client.NewAgentWith; a test passes its own). Started by `reminal
+// restore`, the session comes back as itself, and when it does not start,
+// why is kept where its restore is told: its standard error goes nowhere.
+func headlessAgent(opts client.AgentOptions, newAgent func(string, client.AgentOptions) (*client.Agent, error)) (*client.Agent, error) {
+	// Read once: reading it also takes it out of the environment, so a
+	// second read is always "".
+	id := client.RestoreEnvID()
+	if id != "" {
+		st, plan, err := client.LoadRestoreState(id)
+		if err != nil {
+			session.LogEnded(id, "restored and did not start: %v (pid %d)", err, os.Getpid())
+			return nil, err
+		}
+		opts.Resume, opts.RestorePlan = st, plan
+		client.StartMark("load") // its restore record and scrollback read
+	}
+	agent, err := newAgent(version, opts)
+	if err != nil {
+		if id != "" {
+			session.LogEnded(id, "restored and did not start: %v (pid %d)", err, os.Getpid())
+		}
+		return nil, err
+	}
+	return agent, nil
 }
