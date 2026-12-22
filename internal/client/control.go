@@ -245,6 +245,14 @@ func (a *Agent) handleControlConn(conn net.Conn) {
 		name := strings.TrimSpace(strings.TrimPrefix(line, "rename "))
 		a.setName(name)
 		_, _ = fmt.Fprintln(conn, "ok")
+	case strings.HasPrefix(line, turnICECtl+" "):
+		// TURN servers from whatever runs this machine (turnice.go):
+		// offered in this session's next direct channels.
+		if err := setTurnICE(strings.TrimPrefix(line, turnICECtl+" ")); err != nil {
+			_, _ = fmt.Fprintln(conn, "error: "+err.Error())
+			return
+		}
+		_, _ = fmt.Fprintln(conn, "ok")
 	case line == "attn":
 		// `reminal hook` wrote this session's state: read it now, not when
 		// the screen next moves.

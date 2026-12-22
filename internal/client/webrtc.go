@@ -154,6 +154,11 @@ func iceServersJSON() []iceServerJSON {
 		}
 	}
 	if len(urls) == 0 {
+		// TURN servers handed to this session (turnice.go), while they
+		// are good.
+		if t := turnICENow(); len(t) > 0 {
+			return append([]iceServerJSON{stun}, t...)
+		}
 		return []iceServerJSON{stun}
 	}
 	return []iceServerJSON{stun, {URLs: urls, Username: os.Getenv("REMINAL_TURN_USER"), Credential: os.Getenv("REMINAL_TURN_PASS")}}
