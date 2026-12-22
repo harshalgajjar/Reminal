@@ -6698,7 +6698,7 @@
       if (stale) {
         main = 'was ' + b.pct + '%';
         est = ' \u00b7 ' + battWhen(b.at).replace(/^at /, '');
-        title = 'Last reading before this machine stopped answering'
+        title = 'Last reading before this computer stopped answering'
           + (dur && b.state === 'discharging' ? ' \u2014 about ' + dur + ' left at that point' : '');
       } else if (b.state === 'charging') {
         // The meter is green and filling, so "charging" is reinforcement, not
