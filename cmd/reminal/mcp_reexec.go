@@ -16,15 +16,18 @@ import (
 // new image knows to tell the client its tool list has changed.
 const reloadedEnv = "REMINAL_MCP_RELOADED"
 
-// binaryWatchInterval polls our own binary for the atomic rename an upgrade
-// performs. One stat, and an upgrade is rare — the goal is to be current within
-// seconds, not milliseconds.
-var binaryWatchInterval = 5 * time.Second
-
 // mcpIdleWait is how long the request reader waits for a line before it
 // counts the process idle (mcpReadLines). The same order as the binary
 // watch: a swap can never be noticed sooner than that anyway.
-var mcpIdleWait = binaryWatchInterval
+var mcpIdleWait = 5 * time.Second
+
+// mcpIdleLapses counts the reader's waits that lapsed with no line: each one
+// is a wake of an idle server. Read by the idle budget test.
+var mcpIdleLapses atomic.Int64
+
+// mcpStatSelf is os.Stat for the binary watch; a test counts the looks and
+// stands a different file in for a newly installed binary.
+var mcpStatSelf = os.Stat
 
 var binarySwapped atomic.Bool
 
@@ -43,18 +46,18 @@ func mcpWatchBinary(stop <-chan struct{}) {
 	if err != nil {
 		return
 	}
-	base, err := os.Stat(exe)
+	base, err := mcpStatSelf(exe)
 	if err != nil {
 		return
 	}
-	t := time.NewTicker(binaryWatchInterval)
+	t := time.NewTicker(toolsWatchInterval)
 	defer t.Stop()
 	for {
 		select {
 		case <-stop:
 			return
 		case <-t.C:
-			fi, err := os.Stat(exe)
+			fi, err := mcpStatSelf(exe)
 			if err != nil {
 				continue // caught mid-rename; look again next tick
 			}
@@ -122,6 +125,7 @@ func mcpReadLines(in *os.File, handle func(line string)) {
 		partial = append(partial, chunk...)
 		if err != nil {
 			if errors.Is(err, os.ErrDeadlineExceeded) {
+				mcpIdleLapses.Add(1)
 				// On a lapsed wait bufio has handed back all it held, so
 				// partial alone says whether a request is half read.
 				if len(partial) == 0 {

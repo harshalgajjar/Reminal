@@ -26,7 +26,10 @@ import (
 // is a stream on macOS (pushCPU), not a fresh `top` each time. Power does not
 // even wait for the tick: a plug or unplug wakes the watcher straight away
 // (see watchPowerChanges).
-const pushTick = 2 * time.Second
+var pushTick = 2 * time.Second
+
+// pushSubsRead reads push.json for the watcher; a test counts the reads.
+var pushSubsRead = loadPushSubs
 
 // pushBatteryRefresh is how old the battery reading may get between power
 // changes. On macOS a reading is a pmset fork, and every change that matters
@@ -271,7 +274,7 @@ func runPushWatcher(stop <-chan struct{}) {
 			fresh = true
 		}
 		pushStoreMu.Lock()
-		subs, err := loadPushSubs()
+		subs, err := pushSubsRead()
 		pushStoreMu.Unlock()
 		if err != nil || len(subs) == 0 {
 			clear(states)
