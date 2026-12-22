@@ -5,6 +5,7 @@ import { handlePush, handlePushKey, handlePushToken, type PushEnv } from "./push
 import { RateLimiter, allow, inIsolate, type LimiterEnv } from "./limiter";
 import { addressGroup } from "./session";
 import { handleVoiceAsset, voiceAssetsTooMany, VOICE_ASSETS_PREFIX, type VoiceAssetsEnv } from "./voiceassets";
+import { serveAsset } from "./precompressed";
 
 export { SessionRoom, RendezvousRoom, RateLimiter };
 
@@ -287,6 +288,8 @@ export default {
       );
     }
 
-    return env.ASSETS.fetch(request);
+    // The viewer and its files; the page and its libraries sent compressed
+    // and kept by the browser (see precompressed.ts).
+    return serveAsset(request, env.ASSETS);
   },
 } satisfies ExportedHandler<Env>;

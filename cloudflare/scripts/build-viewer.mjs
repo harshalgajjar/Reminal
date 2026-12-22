@@ -38,6 +38,7 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 
 const KNOWN_VERSION = 1;
 const KNOWN_NAME = "assets/{script}.{sha256:16}.js";
@@ -205,6 +206,27 @@ function keptFor(spec, store, current, otherOrigin) {
   return { builds: note.builds, files, origin: note.origin };
 }
 
+// compressed is the files in out the Worker sends compressed
+// (src/precompressed.ts compressedFile): the page, and the vendored scripts
+// and stylesheets.
+export function compressed(out) {
+  const vendor = join(out, "vendor");
+  const libs = existsSync(vendor) ? readdirSync(vendor, { recursive: true }).map(String).filter((f) => /\.(js|css)$/.test(f)).sort().map((f) => "vendor/" + f.split("\\").join("/")) : [];
+  return ["index.html", ...libs];
+}
+
+// precompress writes each compressed file's brotli (.br) and gzip (.gz)
+// beside it in out, once, at the best each does: extra files, made from the
+// built bytes, which stay exactly as they were (stamped, and hashed by the
+// page's integrity attributes).
+export function precompress(out) {
+  for (const rel of compressed(out)) {
+    const b = readFileSync(join(out, rel));
+    writeFileSync(join(out, rel + ".br"), brotliCompressSync(b, { params: { [constants.BROTLI_PARAM_QUALITY]: constants.BROTLI_MAX_QUALITY, [constants.BROTLI_PARAM_MODE]: constants.BROTLI_MODE_TEXT, [constants.BROTLI_PARAM_SIZE_HINT]: b.length } }));
+    writeFileSync(join(out, rel + ".gz"), gzipSync(b, { level: constants.Z_BEST_COMPRESSION }));
+  }
+}
+
 // build writes the page to out, with the builds kept for it.
 export async function build({ web, out, store = out.replace(/\/+$/, "") + ".kept", previous = "", otherOrigin = "", firstDeploy = false, dev = false, fetchFn = fetch, log = () => {} }) {
   const spec = readSpec(readFileSync(join(web, "build.json"), "utf8"));
@@ -235,6 +257,7 @@ export async function build({ web, out, store = out.replace(/\/+$/, "") + ".kept
   const files = { ...kept.files, ...page.assets, "index.html": page.html, "assets/builds.txt": [page.build, ...kept.builds].join("\n") + "\n" };
   mkdirSync(join(out, "assets"), { recursive: true });
   for (const [rel, b] of Object.entries(files)) writeFileSync(join(out, rel), b);
+  precompress(out);
   log(`built ${page.build}; kept ${kept.builds.length ? kept.builds.join(" | ") : "none before it"}${dev ? " (dev)" : ""}`);
   return { build: page.build, kept: kept.builds };
 }
