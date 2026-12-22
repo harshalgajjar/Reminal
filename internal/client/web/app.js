@@ -8762,6 +8762,8 @@
         // A warm socket's agent told this screen's size now, ahead of the
         // screen asked for behind it: the promise of the send, or null.
         reportUnparking() { const wrap = measure(); display(wrap); return report(wrap, true); },
+        // This terminal's size, read only: nothing painted or committed.
+        peek() { return peekWrap(document.getElementById('terminal-wrap')); },
         schedule() {
           applyViewportHeight();
           if (timer) clearTimeout(timer);
@@ -9162,6 +9164,14 @@
       // parts addressed to it (snapshot_part), when it can unpack them.
       // snap_ack: the screen first, the history paced behind live output.
       const snap = snapPartsOK() ? { viewer: viewerId, snap: 'gz+parts', snap_ack: true } : {};
+      // And the size this terminal measures: the machine holds the first
+      // screen for this viewer's size, which goes sealed only once the key
+      // has come. Said here, a machine whose terminal is already that size
+      // sends the screen without that wait. Unsealed, it never resizes the
+      // machine's terminal; the sealed size still follows the key.
+      let wrap = null;
+      try { wrap = TermSize.peek(); } catch (_) {}
+      if (wrap) { snap.cols = wrap.cols; snap.rows = wrap.rows; }
       // The lowest seq this socket asked to be replayed from: what comes back
       // above it is our own replay (frameSeqRestart).
       if (ws.__resumedFrom == null || lastSeq < ws.__resumedFrom) ws.__resumedFrom = lastSeq;

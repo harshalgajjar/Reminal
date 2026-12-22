@@ -126,6 +126,32 @@ func (b *viewerSizeBook) hasAll(ids []string) bool {
 	return true
 }
 
+// sizeWith is the min of every wrap with, for each of ids that has not
+// reported, the size in said as if it had. false: one of ids has neither,
+// or a burst of reports is still settling (the PTY moves when it does).
+func (b *viewerSizeBook) sizeWith(ids []string, said map[string]termSize) (termSize, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.timer != nil {
+		return termSize{}, false
+	}
+	all := make(map[string]termSize, len(b.wraps)+len(ids))
+	for id, s := range b.wraps {
+		all[id] = s
+	}
+	for _, id := range ids {
+		if _, ok := b.wraps[id]; ok {
+			continue
+		}
+		s, ok := said[id]
+		if !ok {
+			return termSize{}, false
+		}
+		all[id] = s
+	}
+	return minTermSizes(all), true
+}
+
 // schedule applies the current min once reports stop arriving.
 func (b *viewerSizeBook) schedule(apply func()) {
 	b.mu.Lock()

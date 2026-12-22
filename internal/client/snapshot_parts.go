@@ -72,6 +72,43 @@ func (a *Agent) noteSnapshotJoiner(viewer, snap string, paced bool, cursor uint6
 	a.snapPlain = true
 }
 
+// noteJoinerSize records the size a joiner owed a snapshot in parts said on
+// its resume, clamped to the bounds a sealed report is taken at (report).
+// The resume is not sealed, so this size never sizes the PTY: it only lets
+// awaitJoinerSizes see that the joiner's sealed size, when it comes, will
+// resize nothing (joinerSizesIn). 0 by 0, or a size under the minimums,
+// forgets any said before.
+func (a *Agent) noteJoinerSize(viewer string, cols, rows uint16) {
+	if viewer == "" {
+		return
+	}
+	s := termSize{min(cols, maxTermCols), min(rows, maxTermRows)}
+	a.snapMu.Lock()
+	defer a.snapMu.Unlock()
+	if _, owed := a.snapJoiners[viewer]; !owed || !s.valid() {
+		delete(a.snapSaid, viewer)
+		return
+	}
+	if a.snapSaid == nil {
+		a.snapSaid = map[string]termSize{}
+	}
+	a.snapSaid[viewer] = s
+}
+
+// joinerSaidSizes is the size each of ids said on its resume, for those
+// that said one.
+func (a *Agent) joinerSaidSizes(ids []string) map[string]termSize {
+	a.snapMu.Lock()
+	defer a.snapMu.Unlock()
+	out := map[string]termSize{}
+	for _, id := range ids {
+		if s, ok := a.snapSaid[id]; ok {
+			out[id] = s
+		}
+	}
+	return out
+}
+
 // snapshotJoinerIDs is who is owed a snapshot in parts, without taking them.
 func (a *Agent) snapshotJoinerIDs() []string {
 	a.snapMu.Lock()
@@ -91,7 +128,7 @@ func (a *Agent) takeSnapshotJoiners() (whole, paced []string) {
 	a.snapMu.Lock()
 	defer a.snapMu.Unlock()
 	joiners, plain := a.snapJoiners, a.snapPlain
-	a.snapJoiners, a.snapPlain = nil, false
+	a.snapJoiners, a.snapPlain, a.snapSaid = nil, false, nil
 	if plain || len(joiners) == 0 {
 		return nil, nil
 	}
