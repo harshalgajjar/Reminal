@@ -7,6 +7,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -76,14 +78,146 @@ func (e countedEntry) get() ([]byte, error) {
 	return e.fakeEntry.get()
 }
 
-// minutePasses moves this process's last keystore lookup one minute into
-// the past, as if a minute went by.
+// minutePasses moves this process's last keystore lookup, and the one
+// recorded for every process, one minute into the past, as if a minute went
+// by.
 func minutePasses(dir string) {
+	minutePassesHere(dir)
+	minutePassesInRecord(dir)
+}
+
+func minutePassesHere(dir string) {
 	keyMu.Lock()
+	defer keyMu.Unlock()
 	if !lastConfirm[dir].IsZero() {
 		lastConfirm[dir] = lastConfirm[dir].Add(-time.Minute)
 	}
+}
+
+func minutePassesInRecord(dir string) {
+	keyMu.Lock()
+	defer keyMu.Unlock()
+	b, err := os.ReadFile(filepath.Join(dir, confirmFile))
+	if err != nil {
+		return
+	}
+	f := strings.Fields(string(b))
+	if len(f) != 3 {
+		return
+	}
+	ns, _ := strconv.ParseInt(f[1], 10, 64)
+	f[1] = strconv.FormatInt(ns-int64(time.Minute), 10)
+	_ = os.WriteFile(filepath.Join(dir, confirmFile), []byte(strings.Join(f, " ")+"\n"), 0o600)
+}
+
+// confirmationsLapse makes the next save ask the keystore, in this process
+// and any other.
+func confirmationsLapse(dir string) {
+	keyMu.Lock()
+	lastConfirm[dir] = time.Time{}
+	delete(confirmedStamp, dir)
 	keyMu.Unlock()
+	_ = os.Remove(filepath.Join(dir, confirmFile))
+}
+
+// process is one reminal process's own confirmation state; the keys it
+// holds are shared here, as every process holds the same current key.
+type process struct {
+	last  map[string]time.Time
+	stamp map[string]string
+}
+
+// as runs fn as process p.
+func (p *process) as(fn func()) {
+	keyMu.Lock()
+	if p.last == nil {
+		p.last, p.stamp = map[string]time.Time{}, map[string]string{}
+	}
+	lastConfirm, confirmedStamp = p.last, p.stamp
+	keyMu.Unlock()
+	fn()
+}
+
+// The budget for a whole machine: 75 processes that each save every minute
+// while the keychain file is written every minute (as on the Mac this was
+// measured on, about 1.3 writes a minute) ask the keychain once per write
+// between them, not once per process.
+func TestKeystoreLookupBudgetAcrossProcesses(t *testing.T) {
+	dir := isolate(t)
+	f := &fakeStore{}
+	c := useStamped(f)
+	if _, err := Seal("restore", "ABCD2345", []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	procs := make([]process, 75)
+	const minutes = 30
+	start := c.count()
+	for i := 0; i < minutes; i++ {
+		c.touch(strconv.Itoa(100 + i)) // some app wrote the keychain
+		for p := range procs {
+			procs[p].as(func() {
+				if _, err := Seal("restore", "ABCD2345", []byte("y")); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+		for p := range procs {
+			procs[p].as(func() { minutePassesHere(dir) })
+		}
+		minutePassesInRecord(dir)
+	}
+	if got := c.count() - start; got > minutes {
+		t.Fatalf("%d keychain lookups by %d processes in %d minutes with a write each minute, want at most %d (one per write)",
+			got, len(procs), minutes, minutes)
+	}
+	// A deleted entry is put back by the first process to save after it.
+	f.mu.Lock()
+	f.key = nil
+	f.mu.Unlock()
+	c.touch("deleted")
+	procs[40].as(func() {
+		if _, err := Seal("restore", "ABCD2345", []byte("z")); err != nil {
+			t.Fatal(err)
+		}
+	})
+	f.mu.Lock()
+	healed := f.key != nil
+	f.mu.Unlock()
+	if !healed {
+		t.Fatal("deleted entry not written back by the next process to save")
+	}
+}
+
+// While another process is asking, a save does not ask too; a failed open
+// asks anyway.
+func TestKeystoreLookupWaitsForTheProcessAsking(t *testing.T) {
+	dir := isolate(t)
+	f := &fakeStore{}
+	c := useStamped(f)
+	blob, err := Seal("restore", "ABCD2345", []byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := lockFile(dir, confirmLock, 0) // another process holds it
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := c.count()
+	if _, err := Seal("restore", "ABCD2345", []byte("y")); err != nil {
+		t.Fatal(err)
+	}
+	if c.count() != before {
+		t.Fatal("asked while another process was asking")
+	}
+	bad := append([]byte(nil), blob...)
+	bad[len(bad)-1] ^= 1
+	if _, err := Open("restore", "ABCD2345", bad); !errors.Is(err, ErrCorrupt) {
+		t.Fatal(err)
+	}
+	if c.count() != before+1 {
+		t.Fatal("a failed open did not ask")
+	}
+	unlock()
 }
 
 // The budget: a process that saves and reads every minute, with nothing

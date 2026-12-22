@@ -10,9 +10,12 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"reminal/internal/atomicfile"
 )
 
 // The key atrest.json names as current is what every running agent and the
@@ -31,15 +34,24 @@ var ErrCurrentKeyMissing = fmt.Errorf("%w: the at-rest key this machine saves wi
 // errTestRealHome: a test binary reached the real home.
 var errTestRealHome = errors.New("atrest: refusing to write under the real home from a test binary; redirect HOME")
 
-// confirmEvery bounds how often an OS keystore that cannot say whether it
-// changed is asked whether it still holds the current key; the key file is
-// a stat, checked every time.
+// confirmEvery bounds how long an OS keystore that cannot say whether it
+// changed goes unasked whether it still holds the current key; the key file
+// is a stat, checked every time.
 const confirmEvery = time.Minute
 
 // confirmBackstop bounds how long a keystore that CAN say (the macOS login
 // keychain, by its file's stamp) goes unasked while that stamp stays put.
-// Every lookup is a fork of the keystore helper, in every reminal process.
 const confirmBackstop = 30 * time.Minute
+
+// Every lookup is a fork of the keystore helper, and every reminal process
+// on the machine (dozens) would make its own. One process's answer holds for
+// all: the one that asks records it in confirmFile, under confirmLock, and
+// the rest take it while the key, the stamp and the interval still match.
+// Whoever asks first after a change heals for everyone.
+const (
+	confirmFile = "atrest.confirmed"
+	confirmLock = "atrest-confirm.lock"
+)
 
 // healLockWait bounds how long a heal waits for the atrest lock.
 const healLockWait = time.Second
@@ -81,20 +93,74 @@ func fileStamp(paths ...string) string {
 	return b.String()
 }
 
-// confirmDue says whether the keystore must be asked now: never asked yet,
-// a recheck pending, its stamp moved since it last answered with our key,
-// or the interval is up (a minute when it has no stamp or last could not
-// answer, confirmBackstop when it has one). Caller holds keyMu.
-func confirmDue(dir, stamp string) bool {
-	last := lastConfirm[dir]
-	if last.IsZero() || recheck[dir] {
+// confirmInterval: how long an answer holds while the stamp stays put.
+func confirmInterval(stamp string) time.Duration {
+	if stamp == "" {
+		return confirmEvery
+	}
+	return confirmBackstop
+}
+
+// confirmDue says whether the keystore must be asked now: a recheck is
+// pending, or neither this process nor another (confirmFile) has had the
+// key confirmed under this stamp within its interval. A lookup that got no
+// answer (locked, healing) holds this process off for a minute, as before.
+// Caller holds keyMu.
+func confirmDue(dir, id, stamp string) bool {
+	if recheck[dir] {
 		return true
 	}
+	last := lastConfirm[dir]
 	prev, have := confirmedStamp[dir]
-	if stamp == "" || !have {
-		return time.Since(last) >= confirmEvery
+	if have && prev == stamp && time.Since(last) < confirmInterval(stamp) {
+		return false
 	}
-	return stamp != prev || time.Since(last) >= confirmBackstop
+	if !have && !last.IsZero() && time.Since(last) < confirmEvery {
+		return false
+	}
+	if at, ok := readConfirmation(dir, id, stamp); ok {
+		lastConfirm[dir], confirmedStamp[dir] = at, stamp
+		return false
+	}
+	return true
+}
+
+// readConfirmation is the time another process had key id confirmed under
+// this stamp, if that still holds.
+func readConfirmation(dir, id, stamp string) (time.Time, bool) {
+	b, err := os.ReadFile(filepath.Join(dir, confirmFile))
+	if err != nil {
+		return time.Time{}, false
+	}
+	f := strings.Fields(string(b))
+	if len(f) != 3 || f[0] != id || f[2] != stampField(stamp) {
+		return time.Time{}, false
+	}
+	ns, err := strconv.ParseInt(f[1], 10, 64)
+	if err != nil {
+		return time.Time{}, false
+	}
+	at := time.Unix(0, ns)
+	if at.After(time.Now()) || time.Since(at) >= confirmInterval(stamp) {
+		return time.Time{}, false
+	}
+	return at, true
+}
+
+// writeConfirmation records that key id was confirmed at `at` under stamp.
+func writeConfirmation(dir, id, stamp string, at time.Time) {
+	if checkWritable(dir) != nil {
+		return
+	}
+	_ = atomicfile.Write(filepath.Join(dir, confirmFile),
+		[]byte(fmt.Sprintf("%s %d %s\n", id, at.UnixNano(), stampField(stamp))), 0o600)
+}
+
+func stampField(stamp string) string {
+	if stamp == "" {
+		return "-"
+	}
+	return stamp
 }
 
 // recheckAfterFailedOpen: a blob that carries the current key's id did not
@@ -173,10 +239,20 @@ func confirmCurrent(dir string, m *meta, id [idLen]byte) bool {
 			return true
 		}
 		stamp := storeStamp(st) // before the lookup: a change during it moves it again
-		if !confirmDue(dir, stamp) {
+		if !confirmDue(dir, m.ID, stamp) {
 			return true
 		}
-		lastConfirm[dir] = time.Now()
+		if checkWritable(dir) == nil {
+			unlock, err := lockFile(dir, confirmLock, 0)
+			if errors.Is(err, ErrLocked) && !recheck[dir] {
+				return true // another process is asking right now; its answer is read at the next save
+			}
+			if err == nil {
+				defer unlock()
+			}
+		}
+		now := time.Now()
+		lastConfirm[dir] = now
 		delete(confirmedStamp, dir)
 		delete(recheck, dir)
 		got, err := st.get()
@@ -184,9 +260,8 @@ func confirmCurrent(dir string, m *meta, id [idLen]byte) bool {
 			if string(got) != string(k) {
 				return false // another key there means ours is stale
 			}
-			if stamp != "" {
-				confirmedStamp[dir] = stamp
-			}
+			confirmedStamp[dir] = stamp
+			writeConfirmation(dir, m.ID, stamp, now)
 			return true
 		}
 		if !errors.Is(err, errNotFound) {

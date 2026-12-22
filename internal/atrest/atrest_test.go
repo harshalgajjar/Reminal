@@ -735,7 +735,7 @@ func TestCurrentKeyHealedIntoKeystore(t *testing.T) {
 	}
 	gone := func() { f.mu.Lock(); f.key = nil; f.mu.Unlock() }
 	has := func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.key != nil }
-	due := func() { keyMu.Lock(); lastConfirm[dir] = time.Time{}; keyMu.Unlock() }
+	due := func() { confirmationsLapse(dir) }
 
 	// The holder (this process, cache filled) heals on its next Seal.
 	gone()
@@ -783,7 +783,7 @@ func TestCurrentKeyHealedIntoKeystore(t *testing.T) {
 // process mints key B and names it. The holder must never write stale A over
 // B, in the store or in atrest.json.
 func TestReview_HealRace_KeystorePutOverwrites(t *testing.T) {
-	due := func(dir string) { keyMu.Lock(); lastConfirm[dir] = time.Time{}; keyMu.Unlock() }
+	due := confirmationsLapse
 	t.Run("rotation landed before the holder looked", func(t *testing.T) {
 		dir := isolate(t)
 		f := &fakeStore{}
