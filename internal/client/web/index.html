@@ -1898,8 +1898,9 @@
       button.wpane-switch, button.wpane-switch .wswitch-knob { transition: none; }
     }
     .wpane-btn:hover { background: #30363d; color: #e6edf3; }
-    /* "Paste remote": the one pane button with words beside its icon. */
+    /* "Paste its clipboard": the one pane button with words beside its icon; on narrow screens (under 720px) its icon alone, like its neighbours. */
     .wpane-paste-remote { gap: 4px; font-size: 12px; white-space: nowrap; }
+    @media (max-width: 719px) { .wpane-paste-remote .wpane-paste-label { display: none; } }
     .wpane-close:hover { background: #da3633; border-color: #da3633; color: #fff; }
     /* Swipe-up-from-✕ menu: the one deliberate way to close the window ON THE
        HOST OS (vs the plain ✕ tap, which only hides the pane here). Raised while

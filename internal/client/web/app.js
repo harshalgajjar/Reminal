@@ -13795,7 +13795,7 @@
     // glyph inherits the page font and renders a taller, mismatched button.
     const ICON_POPOUT = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="8.5" width="12" height="12" rx="1.5"/><path d="M8.5 4.5h10a1 1 0 0 1 1 1v10"/></svg>';
     const ICON_INFO = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.2"/><path d="M12 11v5"/><path d="M12 7.6h0"/></svg>';
-    // A clipboard with an arrow into it: "Paste remote" on a window pane.
+    // A clipboard with an arrow into it: "Paste its clipboard" on a window pane.
     const ICON_PASTE = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="4.5" width="14" height="16.5" rx="1.5"/><path d="M9 3h6v3H9z"/><path d="M12 9.5v7M9 13.5l3 3 3-3"/></svg>';
     // A fingertip with a tap ring: the direct-touch switch's knob.
     const ICON_TOUCH = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11.5V5.5a2 2 0 0 1 4 0v6"/><path d="M13 10.5a2 2 0 0 1 4 0v1.5a2 2 0 0 1 4 0V17a5 5 0 0 1-5 5h-2.5a5 5 0 0 1-4.5-2.8L6.3 14a1.6 1.6 0 0 1 2.7-1.4V11.5"/><path d="M5.5 5.5a6.5 6.5 0 0 1 11 0"/></svg>';
@@ -14550,7 +14550,7 @@
     }
 
     // winPasteRemote pastes the host's own clipboard into window id
-    // ("Paste remote" on the pane), pressing that host's paste key there.
+    // ("Paste its clipboard" on the pane), pressing that host's paste key there.
     function winPasteRemote(id) {
       sendWin('window_input', { id, kind: 'key', special: winPasteChord(lastHostInfo && lastHostInfo.os) });
     }
@@ -14716,11 +14716,9 @@
       const spacer = document.createElement('span'); spacer.className = 'wpane-spacer';
       const popBtn = document.createElement('button'); popBtn.className = 'wpane-btn wpane-pop'; popBtn.innerHTML = ICON_POPOUT; popBtn.title = 'Open in its own browser window';
       const infoBtn = document.createElement('button'); infoBtn.className = 'wpane-btn wpane-info-btn'; infoBtn.innerHTML = ICON_INFO; infoBtn.title = 'Connection details';
-      // Awaiting the UX Designer's sign-off: the words "Paste remote", the
-      // title, and the clipboard icon.
       const pasteBtn = document.createElement('button'); pasteBtn.className = 'wpane-btn wpane-paste-remote';
-      pasteBtn.innerHTML = ICON_PASTE + '<span>Paste remote</span>';
-      pasteBtn.title = "Paste this machine's own clipboard into the window";
+      pasteBtn.innerHTML = ICON_PASTE + '<span class="wpane-paste-label">Paste its clipboard</span>';
+      pasteBtn.title = 'Paste what was last copied on that computer into this window, not what’s copied on this device';
       pasteBtn.setAttribute('aria-label', pasteBtn.title);
       // The two switches share one look (wpane-switch); each keeps its own
       // class for its visibility rule and for tests that find it by name.

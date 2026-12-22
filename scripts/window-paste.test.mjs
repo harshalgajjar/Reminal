@@ -3,7 +3,7 @@
 //
 // Paste in a window pane. Ctrl+V or Cmd+V pastes the viewer's own clipboard:
 // the keys are no chord sent to the window, so the browser pastes into the
-// pane's input and its text is typed into the window. The "Paste remote"
+// pane's input and its text is typed into the window. The "Paste its clipboard"
 // button pastes the host's own clipboard instead, by pressing that host's
 // paste chord. Run from app.js's own functions.
 import test from 'node:test';
@@ -86,7 +86,7 @@ test('a paste with no text, or with no pane focused, types nothing', () => {
   assert.equal(ctx.typed.length, 0);
 });
 
-test('Paste remote presses the host\'s own paste chord', () => {
+test('Paste its clipboard presses the host\'s own paste chord', () => {
   for (const [os, chord] of [['macOS', 'cmd+v'], ['Linux', 'ctrl+v'], ['Windows', 'ctrl+v']]) {
     const ctx = page();
     ctx.lastHostInfo = { os };
