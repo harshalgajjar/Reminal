@@ -115,6 +115,12 @@ jobs:
       - name: Test a resumed replay is not read as a restart
         run: node --test scripts/replay-not-restart.test.mjs
 
+      # A page that dials again draws every entry after its last, though
+      # output overtook the replay (the data handler lifted from app.js):
+      # plain Node.
+      - name: Test a redial resumes without a gap
+        run: node --test scripts/redial-resume.test.mjs
+
       # Held keys and keys typed after them are sent in typed order, and the
       # chip counts (functions lifted from app.js): plain Node.
       - name: Test held keys stay in typed order

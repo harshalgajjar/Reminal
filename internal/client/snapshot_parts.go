@@ -37,9 +37,20 @@ const (
 	snapshotPartBytes = 470 << 10
 )
 
+// snapshotOwed says whether a viewer whose next seq is cursor is sent the
+// whole screen rather than the entries after its last: it has drawn nothing
+// (cursor 0 or 1), or an entry it needs is no longer held. A viewer whose
+// next seq is the oldest held (a page dialling again after a stall) has
+// every entry it needs still here, and is sent only those: the whole
+// screen is the big frame that takes seconds over a slow link.
+func (a *Agent) snapshotOwed(cursor uint64) bool {
+	oldest := a.buf.OldestSeq()
+	return cursor < oldest || (cursor == oldest && cursor <= 1)
+}
+
 // noteSnapshotJoiner records, from a resume, who will be owed a snapshot and
-// how it can take one: only a resume whose cursor is older than the buffer
-// gets one (runSender). paced: the viewer paints the screen first and
+// how it can take one: only a resume whose cursor the buffer no longer
+// covers gets one (snapshotOwed, runSender). paced: the viewer paints the screen first and
 // acknowledges the parts (SnapAck). Any resume ends what was being paced to
 // that viewer: it belonged to the connection the viewer had before.
 func (a *Agent) noteSnapshotJoiner(viewer, snap string, paced bool, cursor uint64) {
@@ -48,7 +59,7 @@ func (a *Agent) noteSnapshotJoiner(viewer, snap string, paced bool, cursor uint6
 	if viewer != "" {
 		a.snapXfers = slices.DeleteFunc(a.snapXfers, func(x *snapXfer) bool { return x.viewer == viewer })
 	}
-	if a.buf == nil || cursor > a.buf.OldestSeq() {
+	if a.buf == nil || !a.snapshotOwed(cursor) {
 		return
 	}
 	if snap == snapCapParts && viewer != "" {

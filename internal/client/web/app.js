@@ -9158,7 +9158,86 @@
       // The lowest seq this socket asked to be replayed from: what comes back
       // above it is our own replay (frameSeqRestart).
       if (ws.__resumedFrom == null || lastSeq < ws.__resumedFrom) ws.__resumedFrom = lastSeq;
+      resumeHoldStart(ws, lastSeq);
       ws.send(JSON.stringify({ type: 'resume', from_seq: lastSeq, ...snap }));
+    }
+    // ---- A resume's replay is drawn before the output that overtook it ----
+    // A page that dials again asks to resume from the last entry it drew,
+    // and the machine sends every entry after it. But the machine has one
+    // stream to the relay for every viewer: output it sent before the resume
+    // reached it (to the socket that was given up, or to another viewer)
+    // also comes on the new socket, ahead of the replay. Drawn as it came, it
+    // moved the page's last seq past the replay, which was then dropped as
+    // already drawn: what came in between never reached the screen. So
+    // while the replay is owed, an entry with a gap before it is held, and
+    // drawn once the entries before it are; the replay sends it again, and
+    // the copy that comes second is the one dropped. A paint of the whole
+    // screen (the machine no longer had them) covers what was held. Held no
+    // longer than RESUME_HOLD_MS: a resume that is never answered leaves the
+    // output as it was before (drawn as it came).
+    const RESUME_HOLD_MS = 8000;
+    let resumeHold = null; // { sock, frames: Map seq -> bytes (null: an entry with nothing to draw), timer }
+    function resumeHoldStart(sock, from) {
+      if (resumeHold && resumeHold.sock === sock) return; // a second resume on it: the same replay
+      resumeHoldEnd();
+      if (!(from > 0)) return; // from nothing: the whole screen comes
+      resumeHold = { sock, frames: new Map(), timer: setTimeout(() => { if (resumeHold && resumeHold.sock === sock) resumeHoldRelease(); }, RESUME_HOLD_MS) };
+    }
+    function resumeHoldEnd() {
+      if (!resumeHold) return;
+      clearTimeout(resumeHold.timer);
+      resumeHold = null;
+    }
+    // resumeHoldTake: whether an entry that came on sock is taken here (held,
+    // or drawn with what it lets go); false: the caller draws it as ever.
+    function resumeHoldTake(sock, seq, bytes) {
+      const h = resumeHold;
+      if (!h || h.sock !== sock || typeof seq !== 'number') return false;
+      if (!lastSeq || awaitingSnapshotUntil) { resumeHoldEnd(); return false; } // a count started again, or a paint owed: not a replay
+      if (bytes && hasWipeSignature(bytes)) {
+        // The whole screen: it covers every entry up to its seq.
+        drawEntry(seq, bytes);
+        resumeHoldRelease();
+        return true;
+      }
+      if (seq > lastSeq + 1) { h.frames.set(seq, bytes); return true; }
+      if (seq !== lastSeq + 1) return false;
+      if (bytes) drawEntry(seq, bytes); else lastSeq = seq;
+      while (h.frames.size && h.frames.has(lastSeq + 1)) {
+        const s = lastSeq + 1, b = h.frames.get(s);
+        h.frames.delete(s);
+        if (b) drawEntry(s, b); else lastSeq = s;
+      }
+      // Caught up with what overtook it: the replay goes on in order.
+      if (!h.frames.size) resumeHoldEnd();
+      return true;
+    }
+    // drawEntry draws one output entry from the relay and takes its seq.
+    function drawEntry(seq, bytes) {
+      if (typeof seq === 'number' && seq > lastSeq) lastSeq = seq;
+      if (snapLive && typeof seq === 'number') keepForSnapshot(seq, bytes);
+      // Batch into the per-frame write queue instead of writing
+      // each chunk immediately. On refresh the agent dumps the
+      // entire 2 MiB scrollback as ~500 separate TypeData frames;
+      // calling term.write() once per frame made xterm.js render
+      // between each one, producing the multi-second "scrolling
+      // through every line" effect. enqueueData coalesces all
+      // chunks received within an animation frame into a single
+      // term.write() call. A snapshot (one frame, its wipe first) ends
+      // any link it left open (snapshotPaint).
+      enqueueData(hasWipeSignature(bytes) ? snapshotPaint(bytes) : bytes);
+      bytesReceived += bytes.byteLength;
+    }
+    // resumeHoldRelease draws what is held, in order, past what is drawn.
+    function resumeHoldRelease() {
+      const h = resumeHold;
+      if (!h) return;
+      resumeHoldEnd();
+      for (const s of [...h.frames.keys()].sort((x, y) => x - y)) {
+        if (s <= lastSeq) continue;
+        const b = h.frames.get(s);
+        if (b) drawEntry(s, b); else lastSeq = s;
+      }
     }
     // frameSeqRestart: whether a frame's seq says the agent started counting
     // again (a hot restart): seq 1, or far behind the page's last. Never a
@@ -9770,6 +9849,7 @@
       if (snapAsm) { clearTimeout(snapAsm.timer); snapAsm = null; }
       snapLive = null;
       snapPartsOff = false;
+      resumeHoldEnd(); // so is a replay owed: the new socket's resume asks again
       kexAttempts.clear(); kexExID = ''; kexInFlight = false;
       ownerAttempts.clear();
       if (ownerTimer) { clearTimeout(ownerTimer); ownerTimer = 0; }
@@ -9954,6 +10034,7 @@
       if (snapAsm) { clearTimeout(snapAsm.timer); snapAsm = null; }
       snapLive = null;
       snapPartsOff = false;
+      resumeHoldEnd(); // so is a replay owed: the new socket's resume asks again
       kexAttempts.clear();
       kexExID = '';
       kexInFlight = false;
@@ -10691,6 +10772,9 @@
           // The relay's copy of this entry is being opened from here: the
           // term channel's copy of it is no longer the first (onTermData).
           if (typeof msg.seq === 'number' && msg.seq > wsDataStarted) wsDataStarted = msg.seq;
+          // An entry with nothing to draw (a resize the machine records in
+          // its output) still takes its seq: a replay owed waits on it.
+          if (!msg.data && !snapAsm && resumeHoldTake(msgSock, msg.seq, null)) break;
           try {
             const bytes = await decrypt(cryptoKey, msg.data);
             // A snapshot in parts is being gathered: what comes meanwhile
@@ -10700,19 +10784,10 @@
               if (hasWipeSignature(bytes)) awaitingSnapshotUntil = 0; // the owed paint arrived
               else if (staleTagged) break; // stale and not the snapshot — a true duplicate
             }
-            if (typeof msg.seq === 'number' && msg.seq > lastSeq) lastSeq = msg.seq;
-            if (snapLive && typeof msg.seq === 'number') keepForSnapshot(msg.seq, bytes);
-            // Batch into the per-frame write queue instead of writing
-            // each chunk immediately. On refresh the agent dumps the
-            // entire 2 MiB scrollback as ~500 separate TypeData frames;
-            // calling term.write() once per frame made xterm.js render
-            // between each one, producing the multi-second "scrolling
-            // through every line" effect. enqueueData coalesces all
-            // chunks received within an animation frame into a single
-            // term.write() call. A snapshot (one frame, its wipe first) ends
-            // any link it left open (snapshotPaint).
-            enqueueData(hasWipeSignature(bytes) ? snapshotPaint(bytes) : bytes);
-            bytesReceived += bytes.byteLength;
+            // The replay its resume asked for, owed on this socket: drawn
+            // in order (resumeHoldTake).
+            if (resumeHoldTake(msgSock, msg.seq, bytes)) break;
+            drawEntry(msg.seq, bytes);
           } catch (_) { /* decrypt failure: skip */ }
           break;
         }

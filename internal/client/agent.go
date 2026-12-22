@@ -4206,7 +4206,7 @@ func (a *Agent) runSender(conn *websocket.Conn, cursorCh <-chan uint64, stop <-c
 		// "fast-forward replay" — send one snapshot that paints the current
 		// screen + scrollback directly. Tagged with the latest seq so
 		// up-to-date viewers drop it and only the new joiner applies it.
-		if a.haveScreen() && cursor <= a.buf.OldestSeq() {
+		if a.haveScreen() && a.snapshotOwed(cursor) {
 			// Taken once the redraw the joiner's own resize asked for is in.
 			a.settleAfterResize(stop, notify)
 			// Joiners that asked for it get the whole history, compressed and
