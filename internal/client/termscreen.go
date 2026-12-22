@@ -47,7 +47,14 @@ type sessionScreen struct {
 	// the scrollback as it was (the screen below it redrawn, a clock, a
 	// spinner) formats none of it again.
 	historyStamp historyStamp
-	render       string
+	// head is the history's first lines, kept so only what scrolled off
+	// since is formatted (formatHistoryLocked); headWhy is why it was
+	// dropped since, headRedo why the last format was of all of it ("",
+	// it was not). fullHistory formats all of it every time, for a test.
+	head              historyHead
+	headWhy, headRedo string
+	fullHistory       bool
+	render            string
 	// mainHistory is the history as of the main screen, held while a
 	// program is on the alternate screen: the terminal formats only the
 	// screen it is on, and the alternate one has no scrollback, so a join
@@ -120,6 +127,7 @@ func (s *sessionScreen) Write(p []byte) (int, error) {
 		// What scrolled off up to now, kept for a join while the program
 		// is on the alternate screen.
 		s.historyLocked()
+		s.dropHeadLocked("alternate screen")
 	}
 	s.gen++
 	n, err := s.t.Write(p)
@@ -214,6 +222,7 @@ func (s *sessionScreen) Resize(cols, rows int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.gen++
+	s.dropHeadLocked("resize")
 	// The count of the history's lines is carried across (HistoryLines):
 	// the screen's top left marked before, and the lines between where it
 	// went and the screen's top now counted (shiftLocked). Not on the
@@ -322,11 +331,7 @@ func (s *sessionScreen) historyLocked() []string {
 		return s.history
 	}
 	s.historyStamp = stamp
-	out, err := s.t.History()
-	if err != nil {
-		out = ""
-	}
-	rows := splitRows(out)
+	rows, err := s.formatHistoryLocked()
 	s.count = lineCount{valid: err == nil, lines: len(rows), rows: s.t.ScrollbackRows(), first: s.firstLineLocked()}
 	if len(rows) > s.maxLines {
 		rows = rows[len(rows)-s.maxLines:]
@@ -340,6 +345,132 @@ func (s *sessionScreen) historyLocked() []string {
 	s.historyKey = strconv.Itoa(len(s.history)) + ":" + strconv.FormatUint(h.Sum64(), 16)
 	s.mainHistory, s.mainHistoryKey = s.history, s.historyKey
 	return s.history
+}
+
+// formatHistoryLocked is the history formatted, a line each, uncapped. Rows
+// that scrolled off are never written again, so the lines of the rows up to
+// where a line last started (s.head) are kept from one call to the next,
+// and only the rows from there on are formatted: the lines a session's
+// output scrolled off since, and the line still wrapping onto the screen.
+// History is those two joined, byte for byte as a format of all of it gives
+// (vtwasm.HistoryPart). The kept lines are dropped, and all of it formatted
+// again, once anything may have changed them (headStaleLocked).
+func (s *sessionScreen) formatHistoryLocked() ([]string, error) {
+	n := s.t.ScrollbackRows()
+	cols, _ := s.t.Size()
+	if why := s.headStaleLocked(n, cols); why != "" {
+		s.dropHeadLocked(why)
+	}
+	s.headRedo, s.headWhy = s.headWhy, ""
+	if s.fullHistory {
+		s.headRedo = "full"
+		return s.formatAllLocked()
+	}
+	// The last row a line starts on: the lines before it are kept.
+	h := &s.head
+	b := h.b
+	nb, err := s.t.LastPartStart(max(b+1, n-headSearch), n-1)
+	if err != nil {
+		return s.formatAllLocked()
+	}
+	nb = max(nb, b)
+	lines := h.lines
+	if nb > b {
+		mid, err := s.t.HistoryPart(b, nb-1)
+		if err != nil {
+			return s.formatAllLocked()
+		}
+		lines = append(lines, splitPart(mid)...)
+	}
+	tail, err := s.t.HistoryRows(nb, n-1)
+	if err != nil {
+		return s.formatAllLocked()
+	}
+	// h.lines is no longer than its array: whatever is added to it is
+	// added to a copy, never under the history handed out.
+	all := append(lines, splitRows(tail)...)
+	*h = historyHead{}
+	if nb > 0 {
+		top, terr := s.t.HistoryPart(0, min(headEdge, nb)-1)
+		edge, eerr := s.t.HistoryPart(max(0, nb-headEdge), nb-1)
+		if terr == nil && eerr == nil && s.t.Pin(nb) == nil {
+			*h = historyHead{ok: true, b: nb, lines: all[:len(lines):len(lines)], rows: n, cols: cols, top: top, edge: edge}
+		}
+	}
+	return all, nil
+}
+
+// formatAllLocked is the history formatted whole, nothing kept.
+func (s *sessionScreen) formatAllLocked() ([]string, error) {
+	s.head = historyHead{}
+	if s.headRedo == "" {
+		s.headRedo = "error"
+	}
+	out, err := s.t.History()
+	if err != nil {
+		return nil, err
+	}
+	return splitRows(out), nil
+}
+
+// historyHead is the lines of the history's rows 0 to b-1, formatted
+// (formatHistoryLocked), and what it was kept with: the scrollback's rows
+// and the width then, its first rows and its rows just before b formatted.
+type historyHead struct {
+	ok        bool
+	b         int
+	lines     []string
+	rows      int
+	cols      int
+	top, edge string
+}
+
+// headSearch is how many of the history's last rows are asked of for where
+// a line starts (vtwasm.LastPartStart): a line wrapped over more rows than
+// that, at the end, is formatted again each time, as all of it was before.
+const headSearch = 32
+
+// headEdge is how many rows at each end of the kept lines are read again to
+// tell they are the same.
+const headEdge = 2
+
+// headStaleLocked is why the kept lines (s.head) may no longer be the
+// history's first, "" when they are. Rows that scrolled off change only
+// all together: cleared (ED 3), reset (RIS), re-wrapped (a resize), the
+// oldest let go at the bound, or the terminal made again (Renew). Each of
+// those either drops them (dropHeadLocked: a resize, a new bound, the
+// alternate screen, whose switch is a program's redraw), leaves fewer rows,
+// or moves the row pinned where they end (vtwasm.Pin) from where it was,
+// or lets it go. The rows at both of their ends are read again as well.
+func (s *sessionScreen) headStaleLocked(n, cols int) string {
+	h := &s.head
+	switch {
+	case s.headWhy != "":
+		return s.headWhy
+	case !h.ok:
+		return "none kept"
+	case cols != h.cols:
+		return "width"
+	case n < h.rows:
+		return "fewer rows"
+	}
+	if x, y, ok := s.t.Pinned(); !ok || x != 0 || y != h.b {
+		return "moved"
+	}
+	top, terr := s.t.HistoryPart(0, min(headEdge, h.b)-1)
+	edge, eerr := s.t.HistoryPart(max(0, h.b-headEdge), h.b-1)
+	if terr != nil || eerr != nil || top != h.top || edge != h.edge {
+		return "ends"
+	}
+	return ""
+}
+
+// dropHeadLocked drops the kept lines of the history (s.head), for why.
+func (s *sessionScreen) dropHeadLocked(why string) {
+	s.head = historyHead{}
+	if s.headWhy == "" {
+		s.headWhy = why
+	}
 }
 
 // historyStamp tells, without formatting the whole scrollback, that it is
@@ -391,6 +522,7 @@ func (s *sessionScreen) SetMaxLines(n int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.gen++
+	s.dropHeadLocked("bound")
 	s.maxLines = n
 	s.t.SetMaxLines(n * historyRowsPerLine)
 }
@@ -421,7 +553,18 @@ func splitRows(out string) []string {
 	if out == "" {
 		return nil
 	}
-	rows := strings.Split(out, "\n")
+	return trimResets(strings.Split(out, "\n"))
+}
+
+// splitPart is splitRows for a part of the formatter's output that more
+// follows, after a line break (vtwasm.HistoryPart): its last line is kept
+// though empty (a blank row), as splitRows of the whole keeps it.
+func splitPart(out string) []string {
+	return trimResets(strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n"))
+}
+
+// trimResets is rows without the resets each opens and closes with.
+func trimResets(rows []string) []string {
 	for i, r := range rows {
 		for strings.HasPrefix(r, sgrReset) {
 			r = r[len(sgrReset):]

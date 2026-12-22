@@ -170,15 +170,18 @@ func (v *Terminal) Renew() error {
 	for _, f := range v.fmts {
 		v.call("ghostty_formatter_free", f)
 	}
-	if v.mark != 0 {
-		v.call("ghostty_tracked_grid_ref_free", uint64(v.mark))
+	for _, ref := range []uint32{v.mark, v.pin} {
+		if ref == 0 {
+			continue
+		}
+		v.call("ghostty_tracked_grid_ref_free", uint64(ref))
 	}
 	v.call("ghostty_terminal_free", v.t)
 	v.mod.Close(v.ctx)
 	v.err = nil // a trap freeing the old one is no matter now
 	v.ctx, v.mod, v.fns, v.t = nv.ctx, nv.mod, nv.fns, nv.t
 	v.scratch, v.in, v.inCap = nv.scratch, nv.in, nv.inCap
-	v.data, v.have, v.mark, v.fmts = nv.data, nv.have, 0, nv.fmts
+	v.data, v.have, v.mark, v.pin, v.fmts = nv.data, nv.have, 0, 0, nv.fmts
 	return nil
 }
 
@@ -211,8 +214,8 @@ func (v *Terminal) snapshot(ctx context.Context, mod api.Module) (*Terminal, err
 	}
 	sp.Set(spFrom.Get())
 	return &Terminal{ctx: ctx, mod: mod, fns: map[string]api.Function{}, t: v.t,
-		scratch: v.scratch, in: v.in, inCap: v.inCap, mark: v.mark, fmts: maps.Clone(v.fmts),
-		maxLines: v.maxLines, maxBytes: v.maxBytes}, nil
+		scratch: v.scratch, in: v.in, inCap: v.inCap, mark: v.mark, pin: v.pin, fmts: maps.Clone(v.fmts),
+		maxLines: v.maxLines, maxBytes: v.maxBytes, formatted: v.formatted}, nil
 }
 
 // ready grows mem to size, and writes its new pages (zeros, as they are), so
