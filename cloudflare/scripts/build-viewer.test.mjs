@@ -111,6 +111,9 @@ test("a rule or a key this build does not know is refused", () => {
     ['"sha384"', '"sha256"'], ["{sha256:16}", "{sha256:12}"], ['"keep": 3', '"keep": 0'],
     ['"version": 1', '"version": 2'], ['"keep": 3', '"keep": 3, "minify": true'],
     [JSON.stringify(LIST[0]), JSON.stringify(LIST[0][0].toUpperCase() + LIST[0].slice(1))], ['"sw.js"', '"../sw.js"'], ['"sw.js"', '"index.html"'], ['"sw.js"', '"assets/x.js"'],
+    ['"<link data-build-preload=\\"{script}\\">"', '"<link>"'],
+    ['"<link data-build-preload=\\"{script}\\">"', '"<script data-build=\\"{script}\\"></script>"'],
+    ['href=\\"/assets/{name}\\" integrity=\\"{sri}\\" crossorigin=\\"anonymous\\">"', 'href=\\"/assets/{name}\\">"'],
   ]) {
     assert.ok(SPEC.includes(from), from);
     assert.throws(() => readSpec(SPEC.replace(from, to)), undefined, to);

@@ -162,6 +162,9 @@ func TestARuleThisBuildDoesNotKnowIsRefused(t *testing.T) {
 		{`"sw.js"`, `"../sw.js"`},
 		{`"sw.js"`, `"index.html"`},
 		{`"sw.js"`, `"assets/x.js"`},
+		{`"<link data-build-preload=\"{script}\">"`, `"<link>"`},
+		{`"<link data-build-preload=\"{script}\">"`, `"<script data-build=\"{script}\"></script>"`},
+		{`href=\"/assets/{name}\" integrity=\"{sri}\" crossorigin=\"anonymous\">"`, `href=\"/assets/{name}\">"`},
 	} {
 		if !strings.Contains(string(good), c.from) {
 			t.Fatalf("build.json has no %s to change", c.from)

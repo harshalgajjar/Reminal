@@ -209,8 +209,9 @@ func relayMux() *http.ServeMux {
 	})
 	// What build.json copies, each at its path. A build.json that cannot be
 	// read serves nothing of it; the page says why.
-	if s, _, err := viewer(); err == nil {
+	if s, p, err := viewer(); err == nil {
 		serveCopied(mux, s)
+		precompress(s, p)
 	}
 	// The voice panel's libraries and models, from the hosted viewer.
 	serveVoiceAssets(mux)
@@ -264,9 +265,62 @@ func relayMux() *http.ServeMux {
 	return mux
 }
 
-// gzipped holds each embedded file compressed, made the first time it is
-// asked for (the files never change while the relay runs).
+// gzipped holds each embedded file compressed (the files never change while
+// the relay runs): made by precompress when the routes are, or else the
+// first time the file is asked for.
 var gzipped sync.Map // name → []byte
+
+// gzipOf is data compressed at the best level, which takes a long moment for
+// the page and its scripts: never on the first page load's requests.
+func gzipOf(data []byte) []byte {
+	var b bytes.Buffer
+	zw, _ := gzip.NewWriterLevel(&b, gzip.BestCompression)
+	_, _ = zw.Write(data)
+	_ = zw.Close()
+	return b.Bytes()
+}
+
+// precompress compresses each file the page loads as it opens (the page, its
+// scripts, and what build.json copies but images and the voice frame) before
+// the relay takes a request, and the voice frame's files behind it, so no
+// request waits on compression. A file compressed already is skipped.
+func precompress(s viewerbuild.Spec, p viewerbuild.Page) {
+	add := func(name string, data []byte) {
+		if _, ok := gzipped.Load(name); !ok {
+			gzipped.LoadOrStore(name, gzipOf(data))
+		}
+	}
+	add("web/index.html", p.HTML)
+	for name, data := range p.Assets {
+		add(name, data)
+	}
+	var later []string
+	for _, c := range s.Copy {
+		_ = fs.WalkDir(webIndex, "web/"+c, func(name string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || strings.HasPrefix(copiedType(name), "image/") {
+				return err
+			}
+			if strings.HasPrefix(name, "web/voice/") {
+				later = append(later, name)
+				return nil
+			}
+			data, err := webIndex.ReadFile(name)
+			if err == nil {
+				add(name, data)
+			}
+			return nil
+		})
+	}
+	// The voice frame loads only when its panel opens: compressed behind the
+	// relay's start, not before it.
+	go func() {
+		for _, name := range later {
+			if data, err := webIndex.ReadFile(name); err == nil {
+				add(name, data)
+			}
+		}
+	}()
+}
 
 // writeEmbedded sends an embedded file, gzip-compressed when the browser
 // takes it: the viewer page is ~0.8 MB, a few seconds on a phone's network
@@ -281,11 +335,7 @@ func writeEmbedded(w http.ResponseWriter, r *http.Request, name string, data []b
 	}
 	gz, ok := gzipped.Load(name)
 	if !ok {
-		var b bytes.Buffer
-		zw, _ := gzip.NewWriterLevel(&b, gzip.BestCompression)
-		_, _ = zw.Write(data)
-		_ = zw.Close()
-		gz, _ = gzipped.LoadOrStore(name, b.Bytes())
+		gz, _ = gzipped.LoadOrStore(name, gzipOf(data))
 	}
 	w.Header().Set("Content-Encoding", "gzip")
 	_, _ = w.Write(gz.([]byte))

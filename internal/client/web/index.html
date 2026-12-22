@@ -21,6 +21,14 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
   <link rel="stylesheet" href="/vendor/xterm-5.5.0.min.css" integrity="sha384-tStR1zLfWgsiXCF3IgfB3lBa8KmBe/lG287CL9WCeKgQYcp1bjb4/+mwN6oti4Co">
+  <!-- The scripts the terminal needs first, fetched while the rest of this
+       page arrives (their tags are at its end, and run there, in order).
+       Each has the URL, integrity and crossorigin its loader uses, or the
+       browser fetches it twice; app's is stamped by build.json, and the
+       handshake library's is app.js's RISTRETTO_URL and RISTRETTO_SRI. -->
+  <link rel="preload" as="script" href="/vendor/xterm-5.5.0.min.js" integrity="sha384-J4qzUjBl1FxyLsl/kQPQIOeINsmp17OHYXDOMpMxlKX53ZfYsL+aWHpgArvOuof9">
+  <link data-build-preload="app">
+  <link rel="preload" as="script" href="/vendor/ristretto255.js" integrity="sha384-WLPjvwtTUQIPQoBW7B5gFQWHWWlAgJCIm1zMvS7MOJAZpawKsB0KUTl020csajQu" crossorigin="anonymous">
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     /* Layout model: header sits in normal flow at the top of body;
