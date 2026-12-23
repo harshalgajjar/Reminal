@@ -122,7 +122,7 @@ function page() {
     heldWake: '', wakeFrameFor: '', wakeSeen: null, wakeGated: [], wakeAwaitPrompt: false,
     sleepWake: null, sleepWakeAsked: '', sleepAskedFor: '',
     sendChain: Promise.resolve(), bytesSent: 0, termLive: false, termStream: 0, termN: 0,
-    liveOrphans: [], termCaps: { sid: '', link: false, acks: false, epoch: '', from: [] }, termLastSt: null, termLastSid: '',
+    liveOrphans: [], termCaps: { sid: '', link: false, acks: false, epoch: '', from: [] }, termHs: { sid: '', kid: '' }, termLastSt: null, termLastSid: '',
     termProcWait: null, termProc: 1, termLastAckAt: 0, rtcTerm: null, rtcPc: null, termInAt: 0,
     notes: [],
     sleepWaitsAgent: () => false, updateHeldChip: noop, viewerNote: (s) => ctx.notes.push(s), dbg: noop, diag: noop, noteKeySent: (n) => { ctx.keysNoted += n; }, keysNoted: 0,

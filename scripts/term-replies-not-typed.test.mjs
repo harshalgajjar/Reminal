@@ -64,7 +64,7 @@ function page(sid = 'AAAA1111') {
     inputEventSerial: 0, suppressMultiCharUntil: 0, suppressNextDataChunk: null, realBackspacesPending: 0,
     APPLE_MOBILE: false, imeField: '', helperTA: null, lastNonMirrorSend: '', lastNonMirrorSendAt: 0,
     typeDiag: null, reholdTries: 0, reholdTimer: 0, bytesSent: 0, termLive: false, termStream: 0, termN: 0,
-    termLastSt: null, termLastSid: '', rtcTerm: null, viewerId: 'v1', authed: true, cryptoKey: 'K',
+    termHs: { sid: '', kid: '' }, termLastSt: null, termLastSid: '', rtcTerm: null, viewerId: 'v1', authed: true, cryptoKey: 'K',
     sealState: { stream: 1, numbers: true, inAt: 0 },
     ws: { readyState: 1, send: (s) => frames.push(JSON.parse(s)) },
     INPUT_HOLD_MS: 30000, INPUT_HOLD_BYTES: 65536, TERM_RESEND_MS: 15000, TERM_RESEND_MAX: 256,

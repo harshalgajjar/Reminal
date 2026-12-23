@@ -779,6 +779,10 @@
     // machine did not answer this device as an owner here, whatever it did
     // before (an owner list can drop it). Reset with each socket.
     let keyByPin = false;
+    // The session this page last keyed as its owner (own_init), '' once a PIN
+    // keys it: its redial sends no PIN handshake alongside until the owner's
+    // whole wait is over (sendOwnerInit), so an owner's redials spend none.
+    let ownerKeyedSid = '';
     let ownFp = null;        // this browser's short device fingerprint (dv_…), shown so you can match it in `reminal owners`
 
     // deviceFingerprint mirrors Go's: "dv_" + hex(first 4 bytes of SHA-256(pub)).
@@ -4815,6 +4819,7 @@
       // In by PIN: not an owner here, even of a machine this device once owned
       // (ownership can be revoked on the host). Owner-only controls go.
       keyByPin = true;
+      ownerKeyedSid = '';
       connMachineKey = ''; // a key by the PIN: this connection is not an owner's
       if (iOwnThisMachine) { iOwnThisMachine = false; if (typeof renderHost === 'function') renderHost(); }
       pakeTimeouts = 0;
@@ -5171,7 +5176,10 @@
           frames: 1,
         }));
         sendEarlyResume(sock, exID);
-        if (pinValue) setTimeout(() => racePinHandshake(sock), Math.max(OWNER_RACE_MS, 2 * (observedRTT || 0) + 100));
+        // A session last keyed here as its owner: the PIN only once the owner's
+        // whole wait is over, so its redials spend none of the PIN handshakes
+        // (the relay's 10 then one a minute per address, the machine's 8).
+        if (pinValue) setTimeout(() => racePinHandshake(sock), ownerKeyedSid === sessionId ? ownerWaitMs() : Math.max(OWNER_RACE_MS, 2 * (observedRTT || 0) + 100));
         if (ownerTimer) clearTimeout(ownerTimer);
         ownerTimer = setTimeout(() => ownerWaitEnd(sock), ownerWaitMs());
         return true;
@@ -5288,6 +5296,7 @@
       // We're connected PIN-free → we own this machine; hide the enroll offer.
       settleHeldOwnWarning(); // verified: a warning held from the last connection goes
       iOwnThisMachine = true;
+      ownerKeyedSid = sessionId; // keyed with no PIN: its redials race none (sendOwnerInit)
       if (typeof renderHost === 'function') renderHost();
       return true;
     }
@@ -8416,6 +8425,21 @@
         if (!authed || !cryptoKey) return false;
         if (msg.type === 'data') {
           const plain = msg.data, key = cryptoKey, reply = !!msg.reply; // reply: the terminal's own answer (sendTermReply), never numbered
+          // A count of a machine that acks, TERM_UNACKED_MAX pieces unacked,
+          // and nothing acked on any path since the oldest of them: the
+          // machine's link is dark (a blackhole the relay has not noticed),
+          // not a machine that stopped acking this count. The key is not
+          // numbered on it: held (deliverInput), and sent once an ack comes
+          // again (onTermAck) or on the next handshake. Numbered on, the cap
+          // took the count for dead (termAckCheck) and set its pieces aside,
+          // out of reach of the machine's ask for its gap (found in a live test:
+          // a 75 s blackhole, every key after it lost).
+          const cst = sealState;
+          if (!reply && cst && cst.acks && !cst.acksDead && cst.termSent && cst.termSent.length >= TERM_UNACKED_MAX) {
+            let un = 0, oldest = null;
+            for (const p of cst.termSent) if (!p.acked) { un++; if (!oldest) oldest = p; }
+            if (un >= TERM_UNACKED_MAX && !(termLastAckAt > Math.max(oldest.at, cst.lastAckAt || 0) + 1000)) { cst.darkHeld = true; return false; }
+          }
           msg = { type: 'data', data: await encrypt(key, Uint8Array.from(atob(msg.data), c => c.charCodeAt(0))) };
           // Still this session's socket after the await, before it is numbered:
           // a piece numbered and then not sent would be held again and numbered
@@ -9634,12 +9658,43 @@
       return s[Math.min(s.length - 1, Math.floor(s.length * 0.9))];
     }
     function hedgeAfter() { return Math.min(HEDGE_MAX_MS, Math.max(HEDGE_MIN_MS, HEDGE_RTT_K * linkRttP90())); }
-    function hedgeAllowed() {
+    // ---- The idle heartbeat ----
+    // Shown, connected, with nothing in for IDLE_BEAT_MS: a light ping (the
+    // relay answers it itself, waking nothing: setWebSocketAutoResponse).
+    // Unanswered within beatDeadline (max(2 s, hedgeAfter): 2-3 s), the
+    // socket is hedged as a silent key's is (a new one alongside, the old
+    // kept), so a socket gone silently dead is found before anyone types.
+    // Hidden, never (the battery; probeSocket 'back' runs on return). Rides
+    // viewerTick, not a timer of its own.
+    //   It watches the RELAY socket's own inbound (lastInAt: its frames, its
+    // pongs), never the direct channel's: while that carries every key the
+    // machine sends the relay nothing, and a relay that died silently then
+    // sat there unrenewed (~105 s on a 5G soak) until a direct-channel stall
+    // had nothing live to fall back on. So the relay is pinged after
+    // IDLE_BEAT_MS of its own silence even while the direct channel carries,
+    // and a missed pong hedges it in the background: the direct channel goes
+    // on carrying, nothing is closed, nothing changes for keys.
+    const IDLE_BEAT_MS = 10000, IDLE_BEAT_MIN_WAIT_MS = 2000;
+    function beatDeadline() { return Math.max(IDLE_BEAT_MIN_WAIT_MS, hedgeAfter()); }
+    function idleBeat() {
+      if (document.visibilityState === 'hidden' || manualClose || fatal || !helloShown) return;
+      if (!ws || ws.readyState !== WebSocket.OPEN || !authed || !cryptoKey) return;
+      if (probe || mbbPrev) return;
+      // A key's silence is the judge's (silenceStep), unless the direct
+      // channel carries: then it says nothing of the relay.
+      if (silence && !directCarries()) return;
+      if (Date.now() - lastInAt < IDLE_BEAT_MS) return;
+      probeSocket('heartbeat');
+    }
+    // relay: a hedge of the relay socket alone (the heartbeat's), allowed
+    // while the direct channel carries; the judge's is not (its silence is
+    // the terminal's, and the direct channel answers it).
+    function hedgeAllowed(relay) {
       if (manualClose || fatal || !helloShown || switchingTo || mbbPrev) return false;
       // Only a socket make before break keeps (mbbKeep): else a hedge would
       // close one that may be alive.
       if (!ws || ws.readyState !== WebSocket.OPEN || !cryptoKey || !(lastSeq > 0)) return false;
-      if (directCarries()) return false; // the terminal is on the direct channel
+      if (!relay && directCarries()) return false; // the terminal is on the direct channel
       const now = Date.now(), last = hedgeTimes.length ? hedgeTimes[hedgeTimes.length - 1] : -Infinity;
       if (now - last < HEDGE_BACKOFF_MS) return false;
       if (keyByPin && hedgeTimes.filter((t) => now - t < HEDGE_PIN_WINDOW_MS).length >= HEDGE_PIN_MAX) return false;
@@ -9648,7 +9703,7 @@
     // A new socket dialled alongside the page's own, which is kept. False:
     // none may go now (hedgeAllowed).
     function socketHedge(why, waited) {
-      if (!hedgeAllowed()) return false;
+      if (!hedgeAllowed(why === 'heartbeat')) return false;
       const now = Date.now();
       hedgeTimes.push(now);
       while (hedgeTimes.length > 1 && now - hedgeTimes[0] > HEDGE_PIN_WINDOW_MS) hedgeTimes.shift();
@@ -9761,15 +9816,23 @@
       // given up fast if silent. A key with nothing back is judged by the
       // link instead (silenceStep).
       const fast = why === 'back';
+      // The idle heartbeat (idleBeat): unanswered within beatDeadline, a
+      // hedge, never a close (the judge's rule). Refused by a guard, the
+      // probe ends and the next beat asks again.
+      const beat = why === 'heartbeat';
+      const wait = () => (beat ? beatDeadline() : probeDeadline(fast));
       const check = () => {
         if (ws !== sock || !probe || probe.sock !== sock) return;
         // The direct channel carrying: relay silence is not death (the
         // machine sends the relay nothing then), however long it lasts.
-        if (directCarries()) { probe.timer = setTimeout(check, probeDeadline(fast)); return; }
+        // The heartbeat asks of the relay itself: answered or not, whatever
+        // the direct channel does.
+        if (!beat && directCarries()) { probe.timer = setTimeout(check, wait()); return; }
         probe = null;
+        if (beat) { socketHedge(why, Date.now() - at); return; }
         socketDead(why, probeDeadline(fast));
       };
-      probe = { sock, at, timer: setTimeout(check, probeDeadline(fast)) };
+      probe = { sock, at, timer: setTimeout(check, wait()) };
     }
     // ---- The Host menu's Connection readout -------------------------------
     // How long a round trip takes to the relay and to the computer, and the
@@ -11916,12 +11979,15 @@
     function inputLive() {
       return !!(!switchingTo && agentLive && authed && cryptoKey && ws && ws.readyState === WebSocket.OPEN) && !wakeHolding();
     }
+    // n below 0: what the person asked to send (sendWakeGated), never dropped
+    // as too much to hold. at: when it was held (flushHeldInput ages what was
+    // typed after such keys by it).
     function holdInput(data, n) {
-      if (heldBytes + data.length > INPUT_HOLD_BYTES) { heldOverflow = true; updateHeldChip(); return; }
+      if (n >= 0 && heldBytes + data.length > INPUT_HOLD_BYTES) { heldOverflow = true; updateHeldChip(); return; }
       if (!heldInput.length) heldSince = Date.now();
       let i = heldInput.length;
       while (i > 0 && heldInput[i - 1].n > n) i--;
-      heldInput.splice(i, 0, { n, data });
+      heldInput.splice(i, 0, { n, data, at: Date.now() });
       heldBytes += data.length;
       // Held longer than INPUT_HOLD_MS, it is no longer sent: the chip says
       // so then, not only once it connects.
@@ -12043,7 +12109,8 @@
       const k = heldCount();
       const ns = sentNotShown();
       // Keys held while a session wakes wait as long as the wake does (wakeGate).
-      const late = k && !wakeGate && !termProcWaiting() && Date.now() - heldSince > INPUT_HOLD_MS; // not while it waits for the tag (termProcWaitEnd)
+      // Sent by the person (Send, n below 0): never "kept", it goes once it connects.
+      const late = k && !wakeGate && heldInput[0].n >= 0 && !termProcWaiting() && Date.now() - heldSince > INPUT_HOLD_MS; // not while it waits for the tag (termProcWaitEnd)
       // Anything dropped is said, even with nothing else held: a paste too
       // large to hold, on an empty queue, went with no word at all.
       // Pieces a lost socket may have taken, that could not be sent again
@@ -12102,17 +12169,30 @@
     // to what is there now.
     // Send, for what a lost socket may have taken: typed again as new input,
     // the person's own choice (it may have reached the session after all).
-    document.getElementById('held-send').addEventListener('click', () => {
+    document.getElementById('held-send').addEventListener('click', () => sendWakeGated());
+    function sendWakeGated() {
       if (wakeGate) endWakeGate(true);
       else if (undeliveredChars()) {
         // The whole queue, in the order typed: the keys held while not
         // connected came after the undelivered ones.
-        let t = typedLedgerTake();
-        if (heldInput.length) { for (const it of heldInput) t += it.data; dropHeldInput(); }
-        if (t) sendInput(t);
+        // Asked to go (n below 0, in the order typed): now if live, else held
+        // until it is, and then typed however long that took, never set
+        // aside again for having waited (flushHeldInput), never dropped as
+        // too much to hold (holdInput). Typed as new input while not live
+        // (sendInput), it was held as a new key: past INPUT_HOLD_MS it went
+        // back to the chip; into a socket whose machine was dark, it went
+        // nowhere (found in a live test: Send pressed during a 75 s blackhole).
+        const t = typedLedgerTake();
+        for (const it of heldInput) if (it.n >= 0) it.n -= 2 ** 50;
+        if (t) {
+          const n = (heldInput.length ? heldInput[0].n : inputSerial - 2 ** 50) - 0.5;
+          if (!inputLive() || heldInput.length) holdInput(t, n);
+          else deliverInput(t, n);
+        }
+        flushHeldInput();
       }
       term.focus();
-    });
+    }
     function flushHeldInput() {
       // Live again: first what a lost socket may have taken (liveOrphansFlush),
       // then what was held, so they reach the machine in the order typed.
@@ -12121,8 +12201,30 @@
       // Held too long: not sent by itself (what it was typed at may be gone),
       // and never let go unsaid either: kept as undelivered, for the person to
       // send or discard (typedLedger, the chip).
+      const tooLong = 'What you typed while not connected waited too long and was not sent: send it or discard it.';
       if (Date.now() - heldSince > INPUT_HOLD_MS) {
-        keepHeldFor(sessionId, 'What you typed while not connected waited too long and was not sent: send it or discard it.');
+        // What the person asked to send (n below 0, sendWakeGated) goes,
+        // however long it waited, in order; what was typed after it is kept
+        // if it waited too long itself, behind it (once those are on their way).
+        const k = heldInput.findIndex((it) => it.n >= 0);
+        if (k !== 0) {
+          const items = heldInput, over = heldOverflow, sid = sessionId;
+          const asked = k < 0 ? items : items.slice(0, k), rest = k < 0 ? [] : items.slice(k);
+          dropHeldInput();
+          if (over) viewerNote('Some of what you typed while not connected was too much to hold and was not sent.');
+          for (const it of asked) deliverInput(it.data, it.n);
+          if (!rest.length) return;
+          if (Date.now() - (rest[0].at || 0) <= INPUT_HOLD_MS) { for (const it of rest) deliverInput(it.data, it.n); return; }
+          sendChain = sendChain.then(() => {
+            const others = heldInput; // asked keys held again meanwhile (a frame that did not go out): they stay held
+            heldInput = []; heldBytes = 0;
+            for (const it of rest) holdInput(it.data, it.n);
+            keepHeldFor(sid, tooLong);
+            for (const it of others) holdInput(it.data, it.n);
+          });
+          return;
+        }
+        keepHeldFor(sessionId, tooLong);
         return;
       }
       // Older keys still wait for the person: what was held goes behind them.
@@ -15932,7 +16034,10 @@
     // kept for Send/Discard (typedLedgerTake).
     // This session's undelivered groups: another session's are kept for it,
     // never counted, shown or sent here (a switch between sessions).
-    function undeliveredHere() { return liveOrphans.filter((g) => g.state === 'undelivered' && g.sid === sessionId); }
+    // A group with no key in it (every piece had something come back after
+    // it) waits for nobody: listed, it held every key typed after it behind
+    // a chip with nothing of its own to send (found in a live test).
+    function undeliveredHere() { return liveOrphans.filter((g) => g.state === 'undelivered' && g.sid === sessionId && g.unconf && g.unconf.length); }
     function typedLedger() {
       const st = sealState;
       const b64text = (b) => { try { return new TextDecoder().decode(base64ToU8(b)); } catch (_) { return ''; } };
@@ -16026,6 +16131,11 @@
     // that process's tag (epoch: the offer's termEpoch, or the first ack's e).
     let termCaps = { sid: '', link: false, acks: false, epoch: '', from: [] };
     let termLastSt = null, termLastSid = '';  // the handshake state that last numbered input, and its session
+    // The session key (its digest) of this page's last handshake, and its
+    // session: whatever was typed on it (termLastSt is set only once a key is
+    // numbered), so a handshake under the same key after agent_online is
+    // known as the same process on a fresh page's first flap too.
+    let termHs = { sid: '', kid: '' };
     const termCapable = () => !!(termCaps.link && termCaps.sid === sessionId);
     const termAcking = () => !!(termCaps.acks && termCaps.sid === sessionId);
     // The offer: what this machine takes, and its process's tag. Another tag
@@ -16161,6 +16271,9 @@
       // go again on the relay (it drops what it has typed).
       if (Number(w) > n) termSendWanted(counts, Number(w));
       if (changed) typedLedgerChanged();
+      // Keys held while this count was full and dark (send): acked again, so
+      // the link is back: they go now, in order.
+      if (changed && cur && cur.darkHeld) { cur.darkHeld = false; flushHeldInput(); }
     }
     // termSendWanted sends again, on the relay, the unacked pieces of these
     // counts from number w on: each on the stream it is numbered on (this
@@ -16187,6 +16300,26 @@
     function termOnHandshake(st) {
       if (!st || !st.stream) return;
       st.countStreams = new Set([st.stream]);
+      // Waiting since agent_online, and this handshake opened under the very
+      // session key the process had: it IS that process. A machine's session
+      // key is its process's own for its whole life (a restart, even one in
+      // place, makes another), so only the process that had it can hand it
+      // over again. Its relay socket was made again (a reset, a network
+      // change), its counts are still in memory: the lost socket's pieces go
+      // again by number on their own stream, where it drops those it typed
+      // (liveOrphansFlush), and nothing is set aside for Send or Discard.
+      // Said here, as the handshake opens, never waited for from an offer:
+      // with no direct channel (?p2p=0, a network that blocks it) none comes,
+      // and the wait ran out into the chip, every later key queued behind it.
+      const same = termProcWaiting() && termProcWait.kid && st.kid === termProcWait.kid;
+      termHs = { sid: sessionId, kid: st.kid || '' };
+      if (same) {
+        termCaps = Object.assign({}, termProcWait.caps, { sid: sessionId });
+        st.termEpoch = termCaps.epoch;
+        termAskAcks(st);
+        termProcWaitEnd(true);
+        return;
+      }
       st.termEpoch = termCaps.sid === sessionId ? termCaps.epoch : '';
       if (!termAcking() && !termCapable()) return;
       termAskAcks(st); // first on the new socket: its answer proves the relay carries term_link too
@@ -16388,7 +16521,13 @@
       if (termProcWaiting()) return true; // another agent_online meanwhile: still the first tag that tells
       if (!(termCaps.sid === sessionId && termCaps.epoch)) return false;
       if (termProcWait) clearTimeout(termProcWait.timer);
-      termProcWait = { sid: sessionId, epoch: termCaps.epoch, at: Date.now(), timer: setTimeout(() => termProcWaitEnd(false), TERM_PROC_WAIT_MS) };
+      // kid: the session key the process had (its digest); caps: what it
+      // takes, kept for the handshake that shows it is the same (termOnHandshake).
+      // The last handshake's (termHs), typed on or not: the one the process
+      // would have, not the last that numbered a key (termLastSt may be older).
+      const kid = (sealState && sealState.kid) || (termHs.sid === sessionId && termHs.kid) || (termLastSt && termLastSt.kid) || '';
+      termProcWait = { sid: sessionId, epoch: termCaps.epoch, at: Date.now(), timer: setTimeout(() => termProcWaitEnd(false), TERM_PROC_WAIT_MS),
+        kid, caps: Object.assign({}, termCaps, { from: (termCaps.from || []).slice() }) };
       return true;
     }
     // A tag on an ack or a link answer while waiting may only say that another
@@ -16417,7 +16556,11 @@
       if (w.sid !== sessionId) return;
       // The wait does not age what is held: keys held before it (typed while
       // the machine was away) are not made "too late to send" by it alone.
-      if (heldInput.length && heldSince) heldSince += Date.now() - Math.max(w.at, heldSince);
+      if (heldInput.length && heldSince) {
+        const d = Date.now() - Math.max(w.at, heldSince);
+        heldSince += d;
+        for (const it of heldInput) if (it.at) it.at += d;
+      }
       if (!same) termProcGone();
       flushHeldInput(); // the lost socket's pieces first (liveOrphansFlush), then what was held
       typedLedgerChanged();
@@ -16430,7 +16573,8 @@
     // twice. So it is measured from this count's last ack (or its oldest unacked
     // piece, if later), and only while acks still come on the ack paths (another
     // count's, termLastAckAt) without covering it: TERM_ACK_STALE_MS. Or the
-    // list is past its own cap (TERM_UNACKED_MAX), whatever the path. Then that
+    // list is past its own cap (TERM_UNACKED_MAX) while acks still come (with
+    // none at all, the link is dark: send holds the next keys). Then that
     // handshake is stage 1 from then on (st.acksDead), and its unacked pieces go
     // to the chip ("may not have been delivered"): never kept without bound,
     // never let go unsaid. Looked at every few seconds (the current handshake's).
@@ -16442,7 +16586,10 @@
       const oldest = st.termSent.find((p) => !p.acked);
       if (!oldest) return;
       const unackedN = st.termSent.filter((p) => !p.acked).length;
-      const over = unackedN > TERM_UNACKED_MAX;
+      // Past the cap only while acks still come on the ack paths: with none
+      // at all since (the machine's link dark) it is not this count that
+      // stopped being acked, and no more are numbered on it (send holds them).
+      const over = unackedN > TERM_UNACKED_MAX && termLastAckAt > Math.max(oldest.at, st.lastAckAt || 0) + 1000;
       const since = Math.max(oldest.at, st.lastAckAt || 0);
       if (!over && !(Date.now() - since > TERM_ACK_STALE_MS && termLastAckAt > since + 1000)) return;
       const inMerged = termMergedPieces(), unacked = st.termSent.filter((p) => !p.acked && !inMerged.has(p)); // never listed twice
@@ -16777,6 +16924,7 @@
         lastPingAt = tnow;
         try { relayPing(ws); } catch (_) {}
       }
+      idleBeat(); // shown and idle: a dead socket found before anyone types
       // Warm sockets too, on the same cadence (answered by the relay without
       // waking anything: setWebSocketAutoResponse).
       for (const e of warmSockets.values()) {
