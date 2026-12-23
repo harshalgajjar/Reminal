@@ -329,12 +329,41 @@ func watching(t *testing.T, a *Agent, s *fakeSock, from uint64) {
 	s.asViewer(t, protocol.Message{Type: protocol.TypeResume, FromSeq: from, Viewer: "v-link"})
 }
 
+// darkLink is a link darken made dark: while its relay socket is silent,
+// what the agent wrote on it since is still held in the kernel.
+type darkLink struct {
+	s    *fakeSock
+	from uint64 // written when it went dark
+}
+
+// darkLinks: *sentConn -> *darkLink.
+var darkLinks sync.Map
+
+// A dark link's kernel holds all that was written on it since it went dark,
+// as when the path drops it. A small window is not enough for that: macOS
+// grows a receive buffer set small, and takes on what is not read.
+func init() {
+	kernel := queuedOf
+	queuedOf = func(c *sentConn) (uint64, bool) {
+		q, ok := kernel(c)
+		v, dark := darkLinks.Load(c)
+		if !ok || !dark || !v.(*darkLink).s.silent.Load() {
+			return q, ok
+		}
+		return max(q, c.written.Load()-v.(*darkLink).from), true
+	}
+}
+
 // darken makes s a link gone dark for a, which is writing to it: nothing
-// read, and output that fills its small window at once, so from then on
-// nothing sent is acknowledged (as on a dark link, from its first moment).
-// Two bursts: the relay's reader, waiting in a read as it goes silent,
-// takes the first whole.
+// read, nothing answered, and from then on nothing sent leaves the agent's
+// kernel (as on a dark link, from its first moment). Two bursts: the relay's
+// reader, waiting in a read as it goes silent, takes the first whole.
 func darken(a *Agent, s *fakeSock) {
+	l := a.relayLinkNow.Load()
+	if l == nil || l.sentTCP == nil {
+		s.r.t.Fatal("darken: the agent has no counted relay socket")
+	}
+	darkLinks.Store(l.sentTCP, &darkLink{s: s, from: l.sentTCP.written.Load()})
 	s.silent.Store(true)
 	burst := []byte(strings.Repeat("dark ", 3200) + "\r\n")
 	a.record(burst)

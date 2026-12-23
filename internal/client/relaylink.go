@@ -209,10 +209,14 @@ func (c *sentConn) Write(p []byte) (int, error) {
 	return n, err
 }
 
+// queuedOf is what the kernel still holds of what was written on c
+// (sendQueued); the tests' dark link stands in for it.
+var queuedOf = func(c *sentConn) (uint64, bool) { return sendQueued(c.tcp) }
+
 // drained is how many of the bytes written have left the kernel's send
 // buffer, so far: false where the kernel does not say (sendQueued).
 func (c *sentConn) drained() (uint64, bool) {
-	q, ok := sendQueued(c.tcp)
+	q, ok := queuedOf(c)
 	if !ok {
 		return 0, false
 	}
