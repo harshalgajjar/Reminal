@@ -470,3 +470,25 @@ test('a fresh page, nothing typed before a 20 s dark (not live through it), the 
   assert.equal(chip, false, 'no chip');
   assert.equal(p.m.program, p.typed, 'every key once, in order');
 });
+
+// Longer than INPUT_HOLD_MS: what was held while not connected waits for
+// the person (the screen may have changed: a password prompt, another
+// program), as on a released viewer, the same process back or not. Nothing is lost:
+// Send types all of it, and what was typed since, once, in order.
+for (const before of [true, false]) {
+  test(`a fresh page, its first flap a 75 s dark (not live through it), typing ${before ? 'from before' : 'only during'} the dark, the same key back: the held keys wait for Send (INPUT_HOLD_MS), then every key once, in order`, async () => {
+    const p = await joined();
+    if (before) await p.typeFor(20);
+    await darkNotLive(p, async () => {}, before ? 8 : 0);
+    await p.online(Math.round(6000 / 130));
+    assert.equal(p.ctx.termProcWaiting(), false, 'the same key: known at once');
+    await p.typeFor(10);
+    assert.ok(p.chars() > 0, 'the chip: held longer than INPUT_HOLD_MS');
+    assert.equal(p.m.program + p.undelivered() + p.held(), p.typed, 'nothing lost, nothing typed ahead of the chip');
+    await p.send();
+    await p.typeFor(10);
+    await p.advance(70000);
+    assert.equal(p.chars(), 0);
+    assert.equal(p.m.program, p.typed, 'every key once, in order');
+  });
+}
