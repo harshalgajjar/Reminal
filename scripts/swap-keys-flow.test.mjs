@@ -114,7 +114,7 @@ function page() {
     sessionId: 'AAAA1111', switchingTo: '', manualClose: false, fatal: false, helloShown: true, fatalWords: '', helloNoteEl: null,
     reconnectMessagePending: false, winStreamsNeedRestart: false, backoffMs: 1000, reconnectTimer: null, dialTimer: null,
     DIAL_TIMEOUT_MS: 1e9, lastDialMs: 0, observedRTT: 0, lastPingAt: 0, staleScreen: false,
-    probe: null, echoWatch: 0, unechoed: 0, silence: null, nextDialWhy: '',
+    probe: null, echoWatch: 0, unechoed: 0, silence: null, nextDialWhy: '', hedgeSince: 0, lastInAt: 0, setBtnDisconnect: () => {},
     lastSeq: 10, termSeq: 0, wsDataStarted: 0, awaitingSnapshotUntil: 0, snapAsm: null, snapLive: null, snapPartsOff: false,
     resumeHold: null, mbbPrev: null,
     // Keys.

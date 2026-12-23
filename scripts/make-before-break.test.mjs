@@ -107,7 +107,7 @@ function page({ last = 10 } = {}) {
     sessionId: 'S1', switchingTo: '', manualClose: false, fatal: false, helloShown: true, fatalWords: '',
     reconnectMessagePending: false, winStreamsNeedRestart: false, backoffMs: 1000, reconnectTimer: null, dialTimer: null,
     DIAL_TIMEOUT_MS: 10000, lastDialMs: 0, observedRTT: 0, lastPingAt: 0, staleScreen: false, redialNow: false,
-    probe: null, echoWatch: 0, unechoed: 0, silence: null, nextDialWhy: '',
+    probe: null, echoWatch: 0, unechoed: 0, silence: null, nextDialWhy: '', hedgeSince: 0, lastInAt: 0, setBtnDisconnect: () => {},
     lastSeq: last, termSeq: 0, wsDataStarted: 0, awaitingSnapshotUntil: 0, snapAsm: null, snapLive: null, bytesReceived: 0,
     // Keys.
     inputSerial: 0, heldInput: [], heldBytes: 0, heldSince: 0, heldOverflow: false, heldLateTimer: 0,

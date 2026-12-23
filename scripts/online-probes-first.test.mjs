@@ -81,7 +81,7 @@ function page() {
     sessionId: 'S1', switchingTo: '', manualClose: false, fatal: false, helloShown: true,
     reconnectMessagePending: false, winStreamsNeedRestart: false, backoffMs: 1000, reconnectTimer: null, dialTimer: null,
     DIAL_TIMEOUT_MS: 1e9, lastDialMs: 0, observedRTT: 0, lastPingAt: 0,
-    probe: null, echoWatch: 0, unechoed: 0, silence: null, nextDialWhy: '', wsRtt: 0, rtcTerm: null, termInAt: 0,
+    probe: null, echoWatch: 0, unechoed: 0, silence: null, nextDialWhy: '', hedgeSince: 0, lastInAt: 0, setBtnDisconnect: () => {}, wsRtt: 0, rtcTerm: null, termInAt: 0,
     linkRtts: [], linkStalls: [], notShownTimer: 0, linkType: 'wifi',
     lastSeq: 10, snapAsm: null, snapLive: null, snapPartsOff: false, mbbPrev: null, resumeHold: null,
     dbg: noop, diag: noop, liveLost: noop, viewerNote: noop, cancelReconnect() { ctx.reconnectTimer = null; },
