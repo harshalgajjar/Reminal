@@ -54,9 +54,13 @@ const need = (name) => { const s = fnSrc(app, name); assert.ok(s, name + ' is in
 const line = (re, what) => { const m = app.match(re); assert.ok(m, what + ' is in app.js'); return m[1]; };
 
 const PAGE = ['rttFresh', 'rttWanted', 'rttSync', 'rttTick', 'rttAskComputer', 'rttKeysGo', 'rttPong', 'rttOnAck', 'rttOnDirect',
-  'rttAdd', 'rttMedian', 'rttRowsHTML', 'renderRtt', 'directCarries'];
+  'rttAdd', 'rttMedian', 'rttRowsHTML', 'renderRtt', 'directCarries', 'relayPing', 'relayPingsOut'];
+// The page's own probe, with what it reads (test 7).
+const BEAT = ['probeSocket', 'noteInbound', 'silenceOver', 'linkNote',
+  'probeDeadline', 'linkDeadAfter', 'linkP99', 'linkStable'];
+const BEAT_CONSTS = ['LINK_SAMPLES', 'LINK_FLOOR_STABLE_MS', 'LINK_RTT_K'];
 
-function page() {
+function page({ beat = false } = {}) {
   let clock = 1_000_000, tid = 0;
   const timers = [];
   const host = { open: false };
@@ -79,6 +83,17 @@ function page() {
   };
   let glue = 'var ' + line(/\n\s*const (RTT_[^\n]*;)/, 'the readout\'s numbers') + '\n';
   for (const n of PAGE) glue += need(n) + '\n';
+  if (beat) {
+    Object.assign(ctx, {
+      deaths: [],
+      socketDead: (why) => { ctx.deaths.push(why); },
+      chipRefreshThrottled: () => {}, notShownTimer: 0,
+      manualClose: false, fatal: false,
+      lastInAt: 0, linkRtts: [], linkStalls: [], echoWatch: 0, unechoed: 0,
+    });
+    for (const c of BEAT_CONSTS) glue += 'var ' + line(new RegExp('\\n\\s*const (' + c + ' [^\\n]*;)'), c) + '\n';
+    for (const n of BEAT) glue += need(n) + '\n';
+  }
   vm.createContext(ctx);
   vm.runInContext(glue, ctx);
   ctx.rtt = ctx.rttFresh('');
@@ -293,7 +308,130 @@ test('6. no reply for 5 s: "no answer", in grey', async () => {
   assert.deepEqual(p.text().slice(0, 5), ['Connection', 'To the relay', '40 ms', 'To your computer', '120 ms']);
 });
 
+test('7. the readout shares the socket with the probe, a key\'s silence and the keepalive: no sample from a pong that may be theirs, and the probe always gets its answer', async () => {
+  const p = page({ beat: true });
+  const c = p.ctx;
+  // A message in, as the page takes it: noteInbound (wireSocket's onmessage),
+  // then handleMessage, whose first line hands a pong to rttPong.
+  const pong = (s = c.ws) => { c.noteInbound(s); c.rttPong(s); };
+
+  // A. The readout's ping out, then the probe's: the first pong answers
+  // the probe, and is no sample (it may be either's); nor the second.
+  await p.open();
+  assert.equal(p.pings(), 1, 'the readout pings');
+  c.probeSocket('back');
+  assert.equal(p.pings(), 2, 'the probe pings with the readout\'s out');
+  assert.ok(c.probe, 'the probe waits for its answer');
+  await p.advance(30); pong();
+  assert.equal(c.probe, null, 'the first pong answers the probe');
+  assert.equal(c.rtt.relay.length, 0, 'no sample from a pong that may be the probe\'s');
+  await p.advance(10); pong();
+  assert.equal(c.rtt.relay.length, 0, 'nor from the second');
+  assert.equal(c.rtt.relayOut, null, 'every pong in: the readout\'s ping is over');
+  // The next round (2 s after the first), nothing else out: a sample again
+  // (the control).
+  await p.advance(1960);
+  assert.equal(p.pings(), 3, 'the readout pings again');
+  assert.ok(c.rtt.relayOut && c.rtt.relayOut.seq === c.ws.__pingN, 'nothing else went with it');
+  await p.advance(25); pong();
+  assert.deepEqual([...c.rtt.relay], [25], 'a clean round is a sample');
+  await p.advance(10000);
+  assert.deepEqual(c.deaths, [], 'the probe was answered: the socket is not given up');
+
+  // B. The probe's ping out first: the readout sends no ping, and takes no
+  // sample from its pong; the probe gets it.
+  const q = page({ beat: true });
+  const d = q.ctx;
+  d.probeSocket('back');
+  assert.equal(q.pings(), 1, 'the probe pings');
+  await q.open();
+  assert.equal(q.pings(), 1, 'no readout ping while the probe\'s is out');
+  assert.equal(q.asks().length, 1, 'the computer is still asked');
+  await q.advance(40); d.noteInbound(d.ws); d.rttPong(d.ws);
+  assert.equal(d.probe, null, 'the probe has its answer');
+  assert.equal(d.rtt.relay.length, 0, 'the probe\'s pong is no sample');
+  await q.advance(10000);
+  assert.deepEqual(d.deaths, [], 'not given up');
+
+  // C. The keepalive (or a key's silence) pinging while the readout's is out:
+  // the same, no sample.
+  const r = page({ beat: true });
+  await r.open();
+  r.ctx.relayPing(r.ctx.ws);
+  await r.advance(30); r.ctx.rttPong(r.ctx.ws);
+  await r.advance(5); r.ctx.rttPong(r.ctx.ws);
+  assert.equal(r.ctx.rtt.relay.length, 0, 'no sample with the keepalive\'s ping out too');
+
+  // D. A relay that stopped answering: the readout's ping out does not hold
+  // the probe back, and the socket is given up at the probe's deadline.
+  const s = page({ beat: true });
+  await s.open();
+  s.ctx.probeSocket('back');
+  assert.equal(s.pings(), 2, 'the probe pings, the readout\'s ping unanswered');
+  await s.advance(s.ctx.probeDeadline(true) + 100);
+  assert.deepEqual(s.ctx.deaths, ['back'], 'the silent socket is given up');
+  assert.equal(s.ctx.rtt.relay.length, 0);
+});
+
+test('8. a round trip\'s answer is an ack of what it covers, but times nothing: termAckCheck judges as with the menu closed', async () => {
+  const run = (quickEvery) => {
+    let clock = 5_000_000;
+    const st = { stream: 1, acks: true, lastAckAt: clock - 1, termSent: [{ n: 5, at: clock, acked: false }] };
+    const st2 = { stream: 2, acks: true, lastAckAt: clock, termSent: [] };
+    const ctx = {
+      Date: { now: () => clock }, Number, Math, Set,
+      termProcTag: () => {}, termEpochOK: () => true, termCaps: {}, termCapsForget: () => {}, termProcGone: () => {},
+      sealState: st, sessionId: 'S1', termLastAckAt: 0, liveOrphans: [],
+      termCountsFor: (s) => (s === 1 ? [st] : s === 2 ? [st2] : []),
+      termLinkRelease: () => {}, termSendWanted: () => {}, typedLedgerChanged: () => {}, flushHeldInput: () => {},
+      termCapUndelivered: () => {}, termMergedPieces: () => new Set(),
+    };
+    let glue = 'var ' + line(/\n\s*const (TERM_ACK_STALE_MS[^\n]*;)/, 'TERM_ACK_STALE_MS') + '\n';
+    glue += 'var ' + line(/\n\s*const (TERM_LINK_WAIT_MS[^\n]*;)/, 'TERM_UNACKED_MAX') + '\n';
+    for (const n of ['termAckQuick', 'onTermAck', 'termAckCheck']) glue += need(n) + '\n';
+    vm.createContext(ctx);
+    vm.runInContext(glue, ctx);
+    const relayAck = (o) => ctx.onTermAck(o.s, o.n, o.e, o.w, o.f, ctx.termAckQuick(o));
+    return {
+      st, ctx, relayAck,
+      // The menu open for ms: an answer of stream 1 every 2 s, typed up to 4.
+      async wait(ms) { for (let t = 0; t < ms; t += 2000) { clock += 2000; if (quickEvery) relayAck({ s: 1, n: 4, e: 'e1', p: 'n' + t }); } },
+    };
+  };
+  // The program reading nothing (a piece of stream 1 not typed), no other
+  // count acked: never "may not have been delivered", menu open or closed.
+  for (const open of [false, true]) {
+    const k = run(open);
+    await k.wait(40000);
+    k.ctx.termAckCheck(k.st);
+    assert.equal(!!k.st.acksDead, false, (open ? 'menu open' : 'menu closed') + ': a count waiting on its program is not given up');
+  }
+  // Another count acked while this one is stuck past TERM_ACK_STALE_MS:
+  // given up, menu open or closed (its answers must not keep it alive).
+  for (const open of [false, true]) {
+    const k = run(open);
+    await k.wait(32000);
+    k.relayAck({ s: 2, n: 1, e: 'e1' });
+    k.ctx.termAckCheck(k.st);
+    assert.equal(!!k.st.acksDead, true, (open ? 'menu open' : 'menu closed') + ': a stuck count is given up');
+  }
+  // An answer that covers the piece is an ack of it.
+  const k = run(true);
+  await k.wait(4000);
+  k.relayAck({ s: 1, n: 5, e: 'e1', p: 'nX' });
+  assert.equal(k.st.termSent[0].acked, true, 'an answer covering a piece acks it');
+  assert.equal(k.st.lastAckAt, k.ctx.Date.now(), 'and is this count\'s last ack');
+});
+
 test('the page wires it: every place that changes what rttSync looks at calls it, and the answers reach it', () => {
+  // Every ping on the page's socket goes through relayPing (pongs carry no
+  // id: the readout must know what else is out); only a warm socket's is
+  // its own.
+  const pings = app.split("JSON.stringify({ type: 'ping' })").length - 1;
+  assert.equal(pings, 2, 'a ping is sent in relayPing and for warm sockets only');
+  assert.ok(/JSON\.stringify\(\{ type: 'ping' \}\)/.test(need('relayPing')), 'relayPing sends it');
+  for (const n of ['silenceStep', 'probeSocket', 'viewerTick', 'rttTick']) assert.ok(/relayPing\(/.test(need(n)), n + ' pings through relayPing');
+  assert.ok(/termAckQuick\(o\)/.test(need('onTermAckRelay')), 'an ack on the relay says whether it answers a round trip');
   const has = (re, what) => assert.ok(re.test(app), what);
   const body = (name) => need(name);
   has(/getElementById\('host'\)\.addEventListener\('toggle', \(e\) => \{[\s\S]*?rttSync\(\)[\s\S]*?\n    \}\);/, 'the Host menu toggle calls rttSync');
