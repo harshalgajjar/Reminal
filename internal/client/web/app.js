@@ -2758,8 +2758,9 @@
       if (i.load1 !== undefined && i.load5 !== undefined && i.load15 !== undefined) foot.push('load ' + i.load1.toFixed(2) + ' ' + i.load5.toFixed(2) + ' ' + i.load15.toFixed(2));
       if (i.uptime) foot.push('up ' + fmtUptime(i.uptime));
       if (foot.length) html += '<div class="host-foot">' + foot.join('  ·  ') + '</div>';
-      // The connection: round trips to the relay and to this computer, and
-      // the way keys go (rttTick keeps it current between renders).
+      // The connection: round trips to the relay and to this computer, as a
+      // bar in sections, and the way keys go (rttTick keeps it current
+      // between renders).
       html += '<div class="host-rtt" id="host-rtt">' + rttRowsHTML() + '</div>';
       // Spawn a fresh headless shell on this same host and connect to it. Only
       // offered once we have host stats (proves the host runs a reminal new
@@ -2782,7 +2783,15 @@
       // Last: which reminal this machine runs, and the controls for changing it.
       html += hostVersionBlockHTML(i);
       html += '</div>';
+      // The Connection readout drawn before is kept as it is (its bar's
+      // widths mid-transition included), then brought up to date in place.
+      const rttWas = document.getElementById('host-rtt');
       root.innerHTML = html;
+      const rttNow = document.getElementById('host-rtt');
+      if (rttWas && rttNow && rttWas !== rttNow && rttWas.__rttKey && rttNow.replaceWith) {
+        rttNow.replaceWith(rttWas);
+        renderRtt();
+      }
     }
     // ownBlockHTML: the ownership part of the Host panel — the owned line, the
     // enroll box, or the in-page "Remember <machine>?" question that replaced a
@@ -9857,28 +9866,36 @@
     //     One that answers without the nonce, or whose offer did not say rtt,
     //     is older: "update reminal there to see this".
     // A sample whose session or socket changed in flight is dropped.
-    const RTT_EVERY_MS = 2000, RTT_KEEP = 5, RTT_WAIT_MS = 5000;
+    const RTT_EVERY_MS = 2000, RTT_KEEP = 5, RTT_WAIT_MS = 5000, RTT_SCALES = [250, 500, 1000];
     let rttTimer = 0;
     let rtt = rttFresh('');
     // rtt: this session's samples (relay, comp: the computer's, on the path
     // path), the requests out (relayOut, compOut), a wait past RTT_WAIT_MS
-    // (relayLate, compLate), an older computer (old), and one seen to answer
-    // with the nonce (answersP).
+    // (relayLate, compLate), an older computer (old), one seen to answer
+    // with the nonce (answersP), and the bar's full width in ms (scale:
+    // RTT_SCALES, stepped up while the menu is open).
     function rttFresh(sid) {
-      return { sid, relay: [], comp: [], path: '', relayOut: null, compOut: null, relayLate: false, compLate: false, old: false, answersP: false };
+      return { sid, relay: [], comp: [], path: '', relayOut: null, compOut: null, relayLate: false, compLate: false, old: false, answersP: false, scale: RTT_SCALES[0] };
+    }
+    function rttConnected() {
+      return !!ws && ws.readyState === WebSocket.OPEN && !!authed && !!cryptoKey;
     }
     function rttWanted() {
       const h = document.getElementById('host');
-      return !!(h && h.open) && !document.hidden && document.hasFocus() &&
-        !!ws && ws.readyState === WebSocket.OPEN && !!authed && !!cryptoKey;
+      return !!(h && h.open) && !document.hidden && document.hasFocus() && rttConnected();
     }
     // rttSync starts the samples, or stops them (the timer cleared and
-    // nothing left out), to match rttWanted.
+    // nothing left out), to match rttWanted. Not measuring, the last
+    // reading stays; with no connection it is cleared (a new connection is
+    // a new path), and a closed menu starts its scale again.
     function rttSync() {
-      if (rtt.sid !== sessionId) rtt = rttFresh(sessionId);
+      if (rtt.sid !== sessionId || !rttConnected()) rtt = rttFresh(sessionId);
       if (rttWanted()) { if (!rttTimer) rttTick(); return; }
       if (rttTimer) { clearTimeout(rttTimer); rttTimer = 0; }
       rtt.relayOut = null; rtt.compOut = null;
+      const h = document.getElementById('host');
+      if (!(h && h.open)) rtt.scale = RTT_SCALES[0];
+      renderRtt();
     }
     function rttTick() {
       rttTimer = 0;
@@ -10000,30 +10017,116 @@
       const s = list.slice().sort((a, b) => a - b), m = s.length >> 1;
       return s.length % 2 ? s[m] : Math.round((s[m - 1] + s[m]) / 2);
     }
-    // The readout's rows (inside #host-rtt, in the Host menu: renderHost).
-    // All grey, "no answer" too.
-    function rttRowsHTML() {
+    // rttRelayLeg: the computer's round trip to the relay, in ms: the
+    // difference of the page's two medians (c - r, at least 0); null while
+    // either is unknown.
+    function rttRelayLeg() {
+      const r = rttMedian(rtt.relay), c = rttMedian(rtt.comp);
+      return r !== null && c !== null ? Math.max(0, c - r) : null;
+    }
+    // rttScaleFor: the bar's full width, in ms, for sections that add up to
+    // total: RTT_SCALES' first, stepped up while the menu is open, never
+    // down (rttSync starts it again once the menu closes). Over the last,
+    // the bar is full.
+    function rttScaleFor(total) {
+      for (const s of RTT_SCALES) if (rtt.scale < s && total > rtt.scale) rtt.scale = s;
+      return rtt.scale;
+    }
+    // rttView: what the readout shows now, all of it (renderRtt draws it
+    // only when it changes). shape: which rows and sections there are
+    // (relay, relay-old, direct, direct-old, off); top: the top line's
+    // value; w1, w2: the sections' widths in % of the bar; v1, v2: the rows'
+    // values; keys: the way keys go; aria: the bar's label.
+    function rttView() {
+      if (!rttConnected()) return { shape: 'off', top: 'reconnecting', w1: 0, w2: 0, v1: '', v2: '', keys: '', aria: 'Connection reconnecting' };
       const now = Date.now();
       const relayLate = rtt.relayLate || !!(rtt.relayOut && now - rtt.relayOut.at >= RTT_WAIT_MS);
       const compLate = rtt.compLate || !!(rtt.compOut && now - rtt.compOut.at >= RTT_WAIT_MS);
       const r = rttMedian(rtt.relay), c = rttMedian(rtt.comp);
       const word = (m, late) => (late ? 'no answer' : m !== null ? m + ' ms' : 'measuring');
       const path = rtt.path || rttKeysGo();
-      // The one long value may wrap on a phone's narrow menu; the rest
-      // stay one line each.
-      const row = (l, v, long) => '<div class="host-rtt-r"><span class="l">' + l + '</span><span class="v' + (long ? ' long' : '') + '">' + v + '</span></div>';
-      let h = '<div class="host-rtt-h">Connection</div>'
-        + row('To the relay', word(r, relayLate))
-        + row('To your computer', rtt.old ? 'update reminal there to see this' : word(c, compLate), rtt.old)
-        + row('Keys go', path === 'direct' ? 'direct' : path === 'helper' ? 'through a helper server' : 'through the relay');
-      if (path === 'relay' && !rtt.old && !relayLate && !compLate && r !== null && c !== null) {
-        h += '<div class="host-rtt-hint">Relay to your computer: ' + Math.max(0, c - r) + ' ms</div>';
+      const keys = path === 'direct' ? 'direct' : path === 'helper' ? 'through a helper server' : 'through the relay';
+      const OLD = 'update reminal there to see this';
+      const pct = (m, scale) => (m === null ? 0 : Math.min(100, Math.round(m / scale * 1000) / 10));
+      if (path !== 'relay') {
+        // Direct, or through a helper server: one section, no relay part.
+        if (rtt.old) return { shape: 'direct-old', top: '', w1: 0, w2: 0, v1: OLD, v2: '', keys, aria: 'Your computer to this device ' + OLD };
+        const s = compLate ? null : c, v1 = word(c, compLate);
+        return { shape: 'direct', top: v1, w1: pct(s, rttScaleFor(s || 0)), w2: 0, v1, v2: '', keys, aria: 'Your computer to this device ' + v1 };
       }
-      return h;
+      // Through the relay: section 1 the computer to the relay, section 2
+      // the relay to this device, each at its own width on the scale (they
+      // may add up to more than c: not fitted to it). An older computer:
+      // the relay's section alone, and no top value (r is not the whole
+      // trip).
+      const late1 = compLate || relayLate;
+      const leg = rtt.old || late1 ? null : rttRelayLeg();
+      const s2 = relayLate ? null : r;
+      const v1 = rtt.old ? OLD : late1 ? 'no answer' : leg !== null ? leg + ' ms' : 'measuring';
+      const v2 = word(r, relayLate);
+      const top = rtt.old ? '' : compLate || relayLate ? 'no answer' : leg !== null && s2 !== null && c !== null ? c + ' ms' : 'measuring';
+      const scale = rttScaleFor((leg || 0) + (s2 || 0));
+      const w1 = pct(leg, scale), w2 = Math.min(100 - w1, pct(s2, scale));
+      const aria = 'Your computer to the relay ' + v1 + ', the relay to this device ' + v2 + (/ ms$/.test(top) ? ', ' + top + ' in all' : '');
+      return { shape: rtt.old ? 'relay-old' : 'relay', top, w1, w2, v1, v2, keys, aria };
     }
+    function rttTopHTML(top) { return / ms$/.test(top) ? '<b>' + top + '</b>' : top; }
+    // The readout (inside #host-rtt, in the Host menu: renderHost): the
+    // Memory and CPU meter's top line and bar, the bar in sections, a row
+    // for each section with its colour's square, and the way keys go. Grey,
+    // "no answer" too. The one long value may wrap on a phone's narrow
+    // menu; the rest stay one line each.
+    function rttRowsHTML(v) {
+      v = v || rttView();
+      const relay = v.shape === 'relay' || v.shape === 'relay-old';
+      const row = (sq, l, id, val, long) => '<div class="host-rtt-r"><span class="l">' + (sq ? '<i class="sq ' + sq + '"></i>' : '') + l + '</span>'
+        + '<span class="v' + (long ? ' long' : '') + '" id="host-rtt-' + id + '">' + val + '</span></div>';
+      let h = '<div class="host-m"><div class="top"><span class="l">Connection</span><span class="r" id="host-rtt-top">' + rttTopHTML(v.top) + '</span></div>'
+        + '<div class="bar" id="host-rtt-bar" role="img" aria-label="' + v.aria + '">';
+      if (v.shape !== 'off') {
+        h += '<span id="host-rtt-s1" class="s1" style="width:' + v.w1 + '%"></span>';
+        if (relay) h += '<span id="host-rtt-s2" class="s2" style="width:' + v.w2 + '%"></span>';
+      }
+      h += '</div></div>';
+      if (v.shape === 'off') return h; // reconnecting: no rows
+      if (relay) {
+        h += row('s1', 'Your computer to the relay', 'v1', v.v1, v.shape === 'relay-old')
+          + row('s2', 'The relay to this device', 'v2', v.v2);
+      } else {
+        h += row('s1', 'Your computer to this device', 'v1', v.v1, v.shape === 'direct-old');
+      }
+      return h + row('', 'Keys go', 'k', v.keys);
+    }
+    // rttPatch changes, in place, what differs from was to v, of the same
+    // shape: the widths move with the meter's transition. False when a part
+    // is missing (drawn whole instead).
+    function rttPatch(was, v) {
+      const node = (id) => document.getElementById('host-rtt-' + id);
+      const parts = [
+        ['top', 'top', (n) => { n.innerHTML = rttTopHTML(v.top); }],
+        ['aria', 'bar', (n) => { n.setAttribute('aria-label', v.aria); }],
+        ['w1', 's1', (n) => { n.style.width = v.w1 + '%'; }],
+        ['w2', 's2', (n) => { n.style.width = v.w2 + '%'; }],
+        ['v1', 'v1', (n) => { n.textContent = v.v1; }],
+        ['v2', 'v2', (n) => { n.textContent = v.v2; }],
+        ['keys', 'k', (n) => { n.textContent = v.keys; }],
+      ].filter(([k]) => was[k] !== v[k]);
+      const nodes = parts.map(([, id]) => node(id));
+      if (nodes.some((n) => !n)) return false;
+      parts.forEach(([, , set], i) => set(nodes[i]));
+      return true;
+    }
+    // renderRtt draws the readout when what it shows changed (rttView):
+    // the same numbers leave the page untouched, so no transition starts
+    // again.
     function renderRtt() {
       const el = document.getElementById('host-rtt');
-      if (el) el.innerHTML = rttRowsHTML();
+      if (!el) return;
+      const v = rttView(), key = JSON.stringify(v), was = el.__rttView;
+      if (el.__rttKey === key) return;
+      el.__rttKey = key; el.__rttView = v;
+      if (was && was.shape === v.shape && rttPatch(was, v)) return;
+      el.innerHTML = rttRowsHTML(v);
     }
     function noteKeySent(n) {
       unechoed += n;
