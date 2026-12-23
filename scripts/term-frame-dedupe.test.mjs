@@ -79,7 +79,7 @@ async function page() {
     Date: { now: () => 1_000_000 },
     setTimeout: () => 0, clearTimeout() {},
     WebSocket: { OPEN: 1 },
-    DEBUG: false, typeDiag: null, ws: sock, keyComing: null, unparkProbe: null, resumeHold: null,
+    DEBUG: false, typeDiag: null, ws: sock, keyComing: null, sealKept: null, unparkProbe: null, resumeHold: null,
     cryptoKey: 'session key', sealState: { a2v, v2a: a2v, stream: 7, inLast: 0, outCtr: 0 },
     rtcTerm: ch, termCaps: { sid: 'S' }, sessionId: 'S',
     lastSeq: 10, termSeq: 0, wsDataStarted: 0, awaitingSnapshotUntil: 0,

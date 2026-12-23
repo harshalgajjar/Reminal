@@ -49,8 +49,16 @@
 // rtcTerm, typedLedger), as mbb.mjs does.
 import { chromium, devices } from 'playwright';
 import { execSync } from 'node:child_process';
-const url = process.env.URL, label = process.env.LABEL, BIN = process.env.BIN;
+const label = process.env.LABEL, BIN = process.env.BIN;
+// Each case is a phone of its own: its pages reach the relay from an address
+// of their own (127.0.0.N, which proxy.mjs connects from). The relay paces PIN
+// handshakes per address (handshakelimit.go: 10, then one a minute), and the
+// cases before m, run in one go, take more than that from one address: m's
+// handshake after the machine came back was answered busy, and n's page could
+// not open.
+let url = process.env.URL, phone = 1;
 const SID = (url.match(/[?&]s=([A-Za-z0-9]+)/) || [])[1] || '';
+const nextPhone = () => { phone++; url = process.env.URL.replace(/\/\/[^/:]+(?=[:/])/, '//127.0.0.' + phone); };
 const browser = await chromium.launch({ args: ['--disable-background-timer-throttling', '--disable-renderer-backgrounding'] });
 const TEXT = 'abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'; // no letter twice in a row (the page drops a repeat within 5 ms)
 let missed = 0;
@@ -654,22 +662,7 @@ async function caseQ() {
 }
 
 const only = process.env.CASES || 'a,b,c,d,e,f,g,h,i,k';
-if (only.includes('a')) await caseA();
-if (only.includes('b')) await caseB();
-if (only.includes('c')) await caseC();
-if (only.includes('d')) await caseD();
-if (only.includes('e')) await caseE();
-if (only.includes('f')) await caseF();
-if (only.includes('g')) await caseG();
-if (only.includes('h')) await caseH();
-if (only.includes('i')) await caseI();
-if (only.includes('j')) await chipCount(true);
-if (only.includes('k')) await chipCount(false);
-if (only.includes('l')) await caseL();
-if (only.includes('m')) await caseM();
-if (only.includes('n')) await caseN();
-if (only.includes('o')) await caseO();
-if (only.includes('p')) await caseP();
-if (only.includes('q')) await caseQ();
+const CASES = { a: caseA, b: caseB, c: caseC, d: caseD, e: caseE, f: caseF, g: caseG, h: caseH, i: caseI, j: () => chipCount(true), k: () => chipCount(false), l: caseL, m: caseM, n: caseN, o: caseO, p: caseP, q: caseQ };
+for (const [k, run] of Object.entries(CASES)) if (only.includes(k)) { nextPhone(); await run(); }
 await browser.close();
 process.exit(missed ? 1 : 0);

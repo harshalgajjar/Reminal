@@ -27,7 +27,10 @@ const live = new Set();
 if (ctl) setInterval(() => { if (cut()) for (const [x, y] of live) { x.destroy(); y.destroy(); } }, 200);
 net.createServer((a) => {
   if (cut()) { a.destroy(); return; }
-  const b = net.connect(target, '127.0.0.1');
+  // From the loopback address the page reached (stage2.mjs: 127.0.0.N, a
+  // phone per case), so the relay tells the pages of one case from another's.
+  const src = /^127\./.test(a.localAddress || '') ? a.localAddress : '127.0.0.1';
+  const b = net.connect({ port: target, host: '127.0.0.1', localAddress: src });
   const pair = [a, b]; live.add(pair); a.on('close', () => live.delete(pair));
   a.setNoDelay(true); b.setNoDelay(true);
   const pipe = (from, to, down) => {
@@ -51,4 +54,4 @@ net.createServer((a) => {
     from.on('close', () => { ended = true; if (!running) to.destroy(); }); from.on('error', () => {});
   };
   pipe(a, b, false); pipe(b, a, true);
-}).listen(listen, '127.0.0.1');
+}).listen(listen, '0.0.0.0'); // every 127.0.0.N (in the rig's container, nothing published)

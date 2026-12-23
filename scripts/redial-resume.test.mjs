@@ -66,7 +66,7 @@ function page(last) {
     WebSocket: { OPEN: 1 },
     DecompressionStream: undefined,
     DEBUG: false, ownsTerminal: true, viewerId: 'v1', snapPartsOff: false,
-    ws: sock, cryptoKey: 'K', keyComing: null, sealState: null, typeDiag: null,
+    ws: sock, cryptoKey: 'K', keyComing: null, sealKept: null, sealState: null, typeDiag: null,
     lastSeq: last, termSeq: 0, wsDataStarted: 0, awaitingSnapshotUntil: 0,
     snapAsm: null, snapLive: null, bytesReceived: 0,
     sealable: () => true, dbg() {}, keepForSnapshot() {},

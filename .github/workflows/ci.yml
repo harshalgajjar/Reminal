@@ -188,6 +188,13 @@ jobs:
       - name: Test keys held and sent across a dark link
         run: node --test scripts/keys-dark-send.test.mjs
 
+      # When the same machine's relay socket is replaced by the same process,
+      # the page keeps its seal state and direct channel instead of reopening
+      # the terminal and renegotiating; a different process still resets
+      # (functions lifted from app.js): plain Node.
+      - name: Test a same-process socket switch keeps the page's seal state
+        run: node --test scripts/same-process-switch.test.mjs
+
       # A tapped notification opens the session it names: the service worker
       # (sw.js) and the page's handlers (lifted from app.js), plain Node.
       - name: Test that a tapped notification opens its session

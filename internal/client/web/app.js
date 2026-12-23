@@ -4812,9 +4812,7 @@
       );
       // Install the key only for the connection and attempt it was made for.
       if (ws !== kexSock || cryptoKey || kexAttempts.get(msg.ex_id) !== att) return;
-      sealState = st;
-      cryptoKey = key;
-      termOnHandshake(st); // stage 2: acks asked for, and this stream linked to the count before it
+      sealSettle(st, key); // the state kept over a socket switch (the same key), or this one
       dbg('✓ handshake complete — session key set' + (sealState ? ', sealed frames' : ''));
       // In by PIN: not an owner here, even of a machine this device once owned
       // (ownership can be revoked on the host). Owner-only controls go.
@@ -5275,10 +5273,8 @@
       if (ws !== sock || sessionId !== sid || ownerAttempts.get(msg.ex_id) !== att) return false;
       // The PIN won while the key was being opened: recorded, not installed.
       if (cryptoKey) { ownerAttempts.delete(msg.ex_id); await noteOwnedHere(machineB64); return false; }
-      sealState = st;
-      cryptoKey = key;
+      sealSettle(st, key); // the state kept over a socket switch (the same key), or this one
       connMachineKey = machineB64; // verified above, by this connection's own owner answer
-      termOnHandshake(st); // stage 2: acks asked for, and this stream linked to the count before it
       dbg('✓ owner handshake complete — PIN-free' + (sealState ? ', sealed frames' : ''));
       // As the PIN path: a "This machine is busy. Retrying…" on the way is over.
       if (agentLive) setStatus(sessionId, 'connected');
@@ -9187,6 +9183,12 @@
     // A handshake answer being worked on (the key derived, unwrapped): the
     // sealed frames behind it on the same connection wait for it.
     let keyComing = null; // { sock, done }
+    // agent_online with a key held: the handshake state kept until the next
+    // answer says the same process or a new one (sealKeepStart). Sealed frames
+    // wait behind it, no longer than KEY_SETTLE_CAP_MS (then the reset as
+    // before, sealKeptDrop).
+    let sealKept = null; // { sid, sock, st, key, kid, done, release, timer }
+    const KEY_SETTLE_CAP_MS = 10000;
     function sendResume() {
       // Resume rewinds the agent's output cursor, and the agent holds ONE
       // socket to the relay which fans out — so a pane tab asking to resume
@@ -10228,6 +10230,13 @@
       if (prev.keysOnly && m.type !== 'sealed') return;
       if (m.type === 'sealed') {
         if (!prev.st) return;
+        // A key kept over agent_online (sealKept): nothing is opened under
+        // the old frame keys, on this socket either, before the answer.
+        const kept = !cryptoKey && sealKept;
+        if (kept && kept.sid === prev.sid) {
+          await kept.done;
+          if (mbbPrev !== prev || prev.sid !== sessionId) return;
+        }
         m = await prev.open(m);
         if (!m) return;
       } else if (prev.st && sealable(m.type)) {
@@ -10873,6 +10882,14 @@
         await keyComing.done;
         if (ws !== msgSock) return;
       }
+      // After agent_online with a key kept: until the answer says the same
+      // process or a new one, nothing is opened under either key (sealKept),
+      // on any socket of the session.
+      const kept = !cryptoKey && sealKept;
+      if (kept && kept.sid === sessionId && (msg.type === 'sealed' || sealable(msg.type))) {
+        await kept.done;
+        if (ws !== msgSock) return;
+      }
       if (msg.type === 'sealed') {
         if (!sealState) {
           // The agent seals, but this connection's handshake answer said it
@@ -11099,17 +11116,15 @@
               // next handshake, and an ask still open is sent again after it.
               connMachineKey = '';
               keyAskReset();
-              const waitTag = msg.type === 'agent_online' && termProcWaitStart();
-              liveLost(sealState, !waitTag);
-              cryptoKey = null;
-              sealState = null;
+              // agent_online with a key held: perhaps only the machine's own
+              // relay socket switched (the same process). Its handshake state,
+              // count and direct channel are kept until the answer says which
+              // (sealKeepStart, sealSettle); only the key is put aside, so the
+              // handshake runs as on any connect and what comes meanwhile waits.
+              if (msg.type === 'agent_online' && sealKeepStart()) cryptoKey = null;
+              else sealDrop(msg.type === 'agent_online');
               // The agent away: the resume sent with the handshake went with it.
               if (msg.type === 'agent_online') { kexAttempts.clear(); ownerAttempts.clear(); kexExID = ''; ownerCheckingSock = null; earlyResume = null; }
-              // Stage 2: agent_online may be a new process (what it takes is learned
-              // again from its offer); this page's own reconnect to a machine that
-              // links keeps the peer and its open term channel (termKeepPeer).
-              if (msg.type === 'agent_online') { if (!waitTag) termProcGone(); termCapsForget(); }
-              if (!termKeepPeer()) retryWebRTC('agent reattach', 0); // renegotiate P2P with the (possibly new) agent
               // Only when the kex_init auth_ok already sent cannot serve.
               // "connected" is the relay stating the agent was there as we
               // authed, so that kex_init reached it and a second is waste —
@@ -16564,6 +16579,105 @@
       if (!same) termProcGone();
       flushHeldInput(); // the lost socket's pieces first (liveOrphansFlush), then what was held
       typedLedgerChanged();
+    }
+    // A machine's own relay socket switched (it dialled a second one and moved
+    // to it, or reconnected) is not a new machine: its process, its session
+    // key and the streams its handshakes issued are all still there. The relay
+    // says agent_online all the same, and the page cannot tell which it is
+    // until its next handshake is answered: under the same session key (kid)
+    // only the process that had it can answer, and a new process (a restart,
+    // even one in place) has a key of its own. So nothing is reset on
+    // agent_online itself. The handshake state, with its count, its unacked
+    // pieces and its stream, is kept as this page's, the direct channel with
+    // it; only the key is put aside, so that the handshake runs as on any
+    // connect and nothing is opened before the answer (handleMessage waits
+    // for it). The answer:
+    //   - the same kid: the kept state is this page's again, as it was (the
+    //     same object, its stream known to the machine), with its key; the
+    //     direct channel and the terminal go on untouched. What the old socket
+    //     may have lost goes again on the relay by number, and the machine
+    //     drops what it has typed (sealKeptResend). The stream the answer
+    //     issued is left unused.
+    //   - another kid: the reset as it always was on agent_online (sealDrop:
+    //     what was typed and not acked set aside or waited on by tag, the
+    //     caps forgotten, the direct channel renegotiated), then the new state.
+    //   - none within KEY_SETTLE_CAP_MS: the same reset; what waits is let go
+    //     (dropped as before a key, and asked for again by the next resume).
+    function sealKeepStart() {
+      const k = sealKept;
+      if (k && k.sid === sessionId && k.sock === ws && sealState === k.st) return true; // switched again before the answer
+      sealKeptDrop();
+      if (!sealState || !sealState.kid || !cryptoKey || !ws) return false;
+      let release = null;
+      const done = new Promise((r) => { release = r; });
+      const e = { sid: sessionId, sock: ws, st: sealState, key: cryptoKey, kid: sealState.kid, done, release, timer: 0 };
+      e.timer = setTimeout(() => { if (sealKept === e) sealKeptDrop(); }, KEY_SETTLE_CAP_MS);
+      sealKept = e;
+      // Which process is there is waited for from now on, as before: an ack
+      // with another tag ends the wait as a new process (termProcTag), the
+      // old tag proves nothing, and the same kid ends it (sealSettle).
+      termProcWaitStart();
+      return true;
+    }
+    // The wait ends with no proof: what agent_online did before, done now.
+    function sealKeptDrop() {
+      const k = sealKept;
+      if (!k) return;
+      sealKept = null;
+      clearTimeout(k.timer);
+      if (k.sid === sessionId && !cryptoKey && (sealState === k.st || !sealState)) {
+        sealState = k.st;
+        winStreamsNeedRestart = true; // a fresh agent process has no live streams
+        sealDrop(true);
+      }
+      k.release();
+    }
+    // The reset of a key and its handshake state as the agent (re)attaches.
+    // online: agent_online, where the agent may be another process: what this
+    // handshake sent and nothing came back after may be lost with its count,
+    // so it is kept as undelivered (liveLost), unless the process tag is known,
+    // when the next offer's tag says (termProcWaitStart). Its caps are learned
+    // again from its offer; this page's own reconnect to a machine that links
+    // keeps the peer and its open term channel (termKeepPeer).
+    function sealDrop(online) {
+      const waitTag = online && termProcWaitStart();
+      liveLost(sealState, !waitTag);
+      cryptoKey = null;
+      sealState = null;
+      if (online) { if (!waitTag) termProcGone(); termCapsForget(); }
+      if (!termKeepPeer()) retryWebRTC('agent reattach', 0); // renegotiate P2P with the (possibly new) agent
+    }
+    // A handshake's answer, its key made: the state kept over a socket switch
+    // when the answer is under the same key, or this answer's own.
+    function sealSettle(st, key) {
+      const k = sealKept;
+      if (k && st && k.sid === sessionId && k.sock === ws && sealState === k.st && st.kid === k.kid) {
+        sealKept = null;
+        clearTimeout(k.timer);
+        cryptoKey = k.key; // the same session key: its pieces stay sealed as they are
+        termHs = { sid: sessionId, kid: k.kid };
+        sealKeptResend(k.st);
+        if (termProcWaiting()) termProcWaitEnd(true); // the same process: what was held goes, behind what went again
+        k.release();
+        return;
+      }
+      sealKeptDrop();
+      sealState = st;
+      cryptoKey = key;
+      termOnHandshake(st); // stage 2: acks asked for, and this stream linked to the count before it
+    }
+    // The kept count's pieces the switch may have lost, again on the relay on
+    // their own stream and number, before anything typed since (held until
+    // now, behind them in the socket's order). With acks: every unacked one;
+    // without: those from a little before the last thing came back, never a
+    // run from piece 1 (as liveOrphansFlush). The machine types a relay copy
+    // only past the last it typed on that stream: none is typed twice.
+    function sealKeptResend(st) {
+      if (!st || !st.termSent || !st.termSent.length || !ws || ws.readyState !== WebSocket.OPEN || !termRunResendable(st)) return;
+      const acks = st.acks && !st.acksDead, from = (st.inAt || 0) - LIVE_RESEND_MARGIN_MS;
+      const again = st.termSent.filter((p) => p.n > 0 && (acks ? !p.acked : st.numbers && p.at >= from));
+      for (const p of again) { try { ws.send(JSON.stringify({ type: 'data', data: p.data, seq: p.n })); } catch (_) { return; } }
+      if (again.length) st.relayFirst = true;
     }
     // A7: a machine that said it acks, and stopped acking this count. Never on
     // the output alone: the machine acks a piece only once it is typed, and
