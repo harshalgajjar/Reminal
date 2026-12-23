@@ -516,6 +516,16 @@ func (a *Agent) broadcastNotify(message string) error {
 	if message == "" {
 		return errors.New("message required")
 	}
+	if err := a.notifyViewers(message); err != nil {
+		return err
+	}
+	a.broadcastNotice("notified viewers: " + message)
+	return nil
+}
+
+// notifyViewers sends message to every viewer as a notification, and nothing
+// to the session's own output.
+func (a *Agent) notifyViewers(message string) error {
 	payload, err := json.Marshal(struct {
 		Message string `json:"message"`
 	}{Message: message})
@@ -526,11 +536,7 @@ func (a *Agent) broadcastNotify(message string) error {
 	if err != nil {
 		return err
 	}
-	if err := a.toViewers(protocol.Message{Type: protocol.TypeNotify, Data: enc}); err != nil {
-		return err
-	}
-	a.broadcastNotice("notified viewers: " + message)
-	return nil
+	return a.toViewers(protocol.Message{Type: protocol.TypeNotify, Data: enc})
 }
 
 // errNoViewerConn: neither the relay nor a viewer on this machine to write to.
