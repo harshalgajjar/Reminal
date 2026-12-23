@@ -149,7 +149,7 @@ function page(sid = 'AAAA1111') {
   glue += 'function installKey(st, key, kexSock) {\n' + installSrc + '\n}\n';
   glue += 'async function inbound(msg) {\nconst msgSock = ws;\n' + inboundSrc + '\nreturn msg;\n}\n';
   glue += 'var mbbPrev = null;\n';
-  for (const n of ['mbbKeysGo', 'mbbTypeKey', 'mbbLinkAnswered']) glue += fnSrc(app, n) + '\n';
+  for (const n of ['mbbKeysGo', 'mbbTypeKey', 'mbbLinkAnswered', 'mbbOnMessage']) glue += fnSrc(app, n) + '\n';
   vm.runInNewContext(glue, ctx);
 
   const text = (data) => { try { return new TextDecoder().decode(ctx.base64ToU8(data.slice(7))); } catch (_) { return '?'; } };
@@ -335,6 +335,55 @@ test('(c) frames before the answer wait for it, and are opened under the key tha
       assert.equal(after && after.text, 'late-1', 'new: its frames open under its own key');
     }
   }
+});
+
+// The session's other socket: one a redial kept (make before break), its own
+// handshake state under the same session key, its frames opened by its own sealer.
+function keptSocket(p, st) {
+  const prev = { sid: p.ctx.sessionId, st, key: 'K' + st.kid, keysOnly: true,
+    open: async (f) => {
+      if (f.kid !== st.kid || f.ctr <= st.inLast) { p.seen.refused.push(f.text + '@other'); return null; }
+      st.inLast = f.ctr;
+      p.seen.opened.push(f.text + '@other');
+      return { type: f.inner, text: f.text };
+    } };
+  p.ctx.mbbPrev = prev;
+  return prev;
+}
+
+test('(e) a sealed frame on the session\'s other socket during the keep waits, and is opened only after the same-kid answer', async () => {
+  const p = await joined();
+  const st0 = p.ctx.sealState;
+  const prev = keptSocket(p, { stream: 99, kid: st0.kid, inLast: 0 });
+  p.ctx.agentOnline({ type: 'agent_online' });
+  let done = false;
+  const got = p.ctx.mbbOnMessage(prev, p.m.frame('other-1')).then(() => { done = true; });
+  await p.settle();
+  assert.equal(done, false, 'it waits for the answer');
+  assert.deepEqual(p.seen.opened.filter((x) => x.endsWith('@other')), [], 'nothing tried under the old key before the answer');
+  assert.deepEqual(p.seen.refused, []);
+  await p.answer();
+  await got;
+  assert.equal(p.ctx.sealState, st0, 'the same process: kept');
+  assert.deepEqual(p.seen.opened.filter((x) => x.endsWith('@other')), ['other-1@other'], 'opened after the answer, once');
+});
+
+test('(e) a sealed frame on a page socket other than the one kept waits too, and is never tried under the old key', async () => {
+  const p = await joined();
+  p.ctx.agentOnline({ type: 'agent_online' });
+  // The page's own socket made again meanwhile (its old one lost).
+  const sock2 = { readyState: 1, send() {}, sendAs() {} };
+  p.ctx.ws = sock2;
+  let done = false;
+  const got = p.ctx.inbound(p.m.frame('second-1')).then((x) => { done = true; return x; });
+  await p.settle();
+  assert.equal(done, false, 'it waits for the answer');
+  assert.deepEqual(p.seen.opened.filter((x) => x.startsWith('second')), [], 'not opened before the answer');
+  assert.deepEqual(p.seen.refused, [], 'not tried under the old key either');
+  await p.answer(); // on the new socket: not the kept one's, so the reset as before
+  const out = await got;
+  assert.equal(done, true, 'let go once the answer is in');
+  assert.equal(out && out.text, undefined, 'sent before the answer, so the resume asks for it again');
 });
 
 test('(d) an answer that never comes: the wait ends at its cap, into the reset as before; nothing waits forever', async () => {
