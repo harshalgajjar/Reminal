@@ -14053,10 +14053,41 @@
       }
     }, true);
     // While the Host dropdown is open, poll the stats live and refresh the
-    // panel; stop polling when it closes.
+    // panel; stop polling when it closes. Only while it can be read: the
+    // page shown and focused. Hidden (another tab, a phone's screen off) or
+    // in the background, nobody sees the panel, so nothing is asked; shown
+    // and focused again with the menu still open, it asks at once and polls
+    // again (hostWatch).
     let hostPollTimer = null;
+    function hostPollWanted() {
+      const h = document.getElementById('host');
+      return !!(h && h.open) && !document.hidden && document.hasFocus();
+    }
+    // hostPollSync starts or stops the poll to match hostPollWanted; true
+    // when it has just started it.
+    function hostPollSync() {
+      const want = hostPollWanted();
+      if (want && !hostPollTimer) { hostPollTimer = setInterval(hostPollTick, 1500); return true; }
+      if (!want && hostPollTimer) { clearInterval(hostPollTimer); hostPollTimer = null; }
+      return false;
+    }
+    // Poll: re-request the stats AND re-render, so the Loading → "update
+    // the host" transition happens off elapsed time even if a timer stalls.
+    function hostPollTick() {
+      if (!hostPollWanted()) { hostPollSync(); return; }
+      if (typeof sendWin === 'function') sendWin('host_info');
+      if (!lastHostInfo) renderHost();
+    }
+    // The page shown or hidden, focused or not: the poll follows, and asks
+    // at once when it starts again.
+    function hostWatch() {
+      if (hostPollSync() && typeof sendWin === 'function') sendWin('host_info');
+    }
+    document.addEventListener('visibilitychange', hostWatch);
+    window.addEventListener('blur', hostWatch);
+    window.addEventListener('focus', hostWatch);
     document.getElementById('host').addEventListener('toggle', (e) => {
-      if (hostPollTimer) { clearInterval(hostPollTimer); hostPollTimer = null; }
+      hostPollSync();
       // A finished upgrade shows its green "done" while the panel stays open —
       // that is the moment it is read. Closing the panel is the end of that
       // moment: the next open looks like a fresh page load, checks again, and
@@ -14076,13 +14107,7 @@
         // If host_info has not arrived yet the check goes out with the first
         // one that does (see onHostInfo).
         requestUpdateCheck();
-        // Poll: re-request the stats AND re-render, so the Loading → "update
-        // the host" transition happens off elapsed time even if a timer stalls.
-        hostPollTimer = setInterval(() => {
-          if (!document.getElementById('host').open) return;
-          if (typeof sendWin === 'function') sendWin('host_info');
-          if (!lastHostInfo) renderHost();
-        }, 1500);
+        // The poll (hostPollTick) was started above, if the page can be read.
         // Prompt one-shot so the message flips right at the threshold (the poll
         // is the backstop if this ever gets throttled away).
         setTimeout(() => { if (document.getElementById('host').open && !lastHostInfo) renderHost(); }, HOST_WAIT_MS + 50);
