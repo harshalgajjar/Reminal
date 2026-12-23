@@ -680,22 +680,36 @@ func (a *Agent) onTermAckRequest(conn *websocket.Conn, stream uint32, data strin
 		return
 	}
 	a.seal.mu.Lock()
-	if u, ok := a.seal.streams[stream]; ok {
+	u, ok := a.seal.streams[stream]
+	if ok {
 		u.wantAck = true
 	}
 	a.seal.mu.Unlock()
+	// One answer in flight per stream (streamUse.answering): one asked
+	// while the last is still being written gets none, and the viewer just
+	// has no sample for that round.
+	if !ok || !u.answering.CompareAndSwap(false, true) {
+		return
+	}
 	a.termIn.mu.Lock()
 	n := a.termIn.last[a.termIn.count(stream)]
 	a.termIn.mu.Unlock()
 	raw, err := json.Marshal(termAckMsg{Stream: stream, N: n, Epoch: termEpoch, From: termFrom, P: nonce})
 	if err != nil {
+		u.answering.Store(false)
 		return
 	}
-	if enc, err := a.box.Encrypt(raw); err == nil {
-		// Written outside the reader: a slow relay socket's write must not
-		// hold up what comes in after it.
-		go func() { _ = a.writeMsg(conn, protocol.Message{Type: protocol.TypeTermAck, Data: enc}) }()
+	enc, err := a.box.Encrypt(raw)
+	if err != nil {
+		u.answering.Store(false)
+		return
 	}
+	// Written outside the reader: a slow relay socket's write must not hold
+	// up what comes in after it.
+	go func() {
+		defer u.answering.Store(false)
+		_ = a.writeMsg(conn, protocol.Message{Type: protocol.TypeTermAck, Data: enc})
+	}()
 }
 
 // wantTermAcks takes a viewer's TypeTermAck on the relay: its stream (the

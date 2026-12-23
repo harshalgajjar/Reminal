@@ -85,6 +85,10 @@ type streamUse struct {
 	// wantAck: its viewer asked for acknowledgements of its typed input on
 	// the relay (TypeTermAck). Kept with the stream, never cleared for room.
 	wantAck bool
+	// answering: a quick answer to a timed request (onTermAckRequest) is
+	// being written. One at a time per stream: a request that comes while
+	// it is set gets none, so a stalled socket never piles them up.
+	answering atomic.Bool
 	// carried: handed over by the process before (restart_term.go), for
 	// linking and counting its input only. A frame on it is refused: it was
 	// sealed under that process's key.
