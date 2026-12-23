@@ -10230,6 +10230,13 @@
       if (prev.keysOnly && m.type !== 'sealed') return;
       if (m.type === 'sealed') {
         if (!prev.st) return;
+        // A key kept over agent_online (sealKept): nothing is opened under
+        // the old frame keys, on this socket either, before the answer.
+        const kept = !cryptoKey && sealKept;
+        if (kept && kept.sid === prev.sid) {
+          await kept.done;
+          if (mbbPrev !== prev || prev.sid !== sessionId) return;
+        }
         m = await prev.open(m);
         if (!m) return;
       } else if (prev.st && sealable(m.type)) {
@@ -10876,9 +10883,10 @@
         if (ws !== msgSock) return;
       }
       // After agent_online with a key kept: until the answer says the same
-      // process or a new one, nothing is opened under either key (sealKept).
+      // process or a new one, nothing is opened under either key (sealKept),
+      // on any socket of the session.
       const kept = !cryptoKey && sealKept;
-      if (kept && kept.sock === msgSock && (msg.type === 'sealed' || sealable(msg.type))) {
+      if (kept && kept.sid === sessionId && (msg.type === 'sealed' || sealable(msg.type))) {
         await kept.done;
         if (ws !== msgSock) return;
       }

@@ -77,7 +77,7 @@ function page() {
     setTimeout: (f, ms) => { const t = { at: clock + (ms || 0), f, id: ++tid }; timers.push(t); return t.id; },
     clearTimeout: (id) => { const i = timers.findIndex((t) => t.id === id || t === id); if (i >= 0) timers.splice(i, 1); },
     WebSocket: WebSocketStandIn,
-    window: {}, ws: old, authed: true, agentLive: true, cryptoKey: 'K1', sealState: null,
+    window: {}, ws: old, authed: true, agentLive: true, cryptoKey: 'K1', sealState: null, sealKept: null,
     kexAttempts: new Set(), kexExID: '', kexInFlight: false, ownerAttempts: new Set(), ownerTimer: 0,
     keyByPin: false, connMachineKey: '', iOwnThisMachine: false, rtcRetryAt: 0, pakeBusyTries: 0,
     sessionId: 'S1', switchingTo: '', manualClose: false, fatal: false, helloShown: true,
