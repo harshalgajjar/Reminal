@@ -46,7 +46,7 @@ const onlineM = app.match(/window\.addEventListener\('online', (\w+)\);\s*\n\s*w
 // What it does on a change of network kind (navigator.connection's 'change').
 const changeM = app.match(/nc\.addEventListener\('change', (\(\) => (?:\{[\s\S]*?\n\s*\}|[^\n]*?))\);/);
 
-const PAGE = ['socketDead', 'openSocket', 'wireSocket', 'linkOffline', 'linkNewNetwork', 'linkTypeChanged', 'fastReconnect', 'probeSocket',
+const PAGE = ['relayPing', 'socketDead', 'openSocket', 'wireSocket', 'linkOffline', 'linkNewNetwork', 'linkTypeChanged', 'fastReconnect', 'probeSocket',
   'probeDeadline', 'directCarries', 'noteInbound', 'linkNote', 'cancelDial'];
 // Helpers some builds of the page have and others do not: lifted when there.
 const OPTIONAL_PAGE = ['silenceOver'];

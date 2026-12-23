@@ -565,6 +565,7 @@
       const rec = document.getElementById('recents'); if (rec) rec.open = false;
       const h = document.getElementById('host'); if (h) h.open = false;
       if (sessionId && sessionId !== id) userDisconnect({ switching: true });
+      rttSync(); // another session: the Host menu's round trips stop, and start again from nothing
       startConnect();
     }
 
@@ -2753,6 +2754,9 @@
       if (i.load1 !== undefined && i.load5 !== undefined && i.load15 !== undefined) foot.push('load ' + i.load1.toFixed(2) + ' ' + i.load5.toFixed(2) + ' ' + i.load15.toFixed(2));
       if (i.uptime) foot.push('up ' + fmtUptime(i.uptime));
       if (foot.length) html += '<div class="host-foot">' + foot.join('  ·  ') + '</div>';
+      // The connection: round trips to the relay and to this computer, and
+      // the way keys go (rttTick keeps it current between renders).
+      html += '<div class="host-rtt" id="host-rtt">' + rttRowsHTML() + '</div>';
       // Spawn a fresh headless shell on this same host and connect to it. Only
       // offered once we have host stats (proves the host runs a reminal new
       // enough to handle the request). Label reflects the in-flight/error state,
@@ -9660,7 +9664,7 @@
       const now = Date.now(), quiet = now - s.since;
       const due = () => s.pings < LINK_PING_LADDER.length ? LINK_PING_LADDER[s.pings] : s.lastPing - s.since + LINK_PING_EVERY_MS;
       if (quiet >= due()) {
-        try { s.sock.send(JSON.stringify({ type: 'ping' })); } catch (_) {}
+        try { relayPing(s.sock); } catch (_) {}
         s.pings++; s.lastPing = now;
       }
       const hedgeAt = hedgeAfter();
@@ -9751,7 +9755,7 @@
     function probeSocket(why) {
       if (!ws || ws.readyState !== WebSocket.OPEN || probe || manualClose || fatal) return;
       const sock = ws;
-      try { sock.send(JSON.stringify({ type: 'ping' })); } catch (_) {}
+      try { relayPing(sock); } catch (_) {}
       const at = Date.now();
       // The page shown again (or a nudge to the same session): asked, and
       // given up fast if silent. A key with nothing back is judged by the
@@ -9766,6 +9770,195 @@
         socketDead(why, probeDeadline(fast));
       };
       probe = { sock, at, timer: setTimeout(check, probeDeadline(fast)) };
+    }
+    // ---- The Host menu's Connection readout -------------------------------
+    // How long a round trip takes to the relay and to the computer, and the
+    // way keys go, while the Host menu is open with the page shown and
+    // focused, on a live connection (rttWanted; rttSync starts and stops
+    // it). About one sample every RTT_EVERY_MS, each line the median of its
+    // last RTT_KEEP: "measuring" until the first, "no answer" once one has
+    // waited RTT_WAIT_MS.
+    //   - The relay: a ping, timed to the next pong. Pongs carry no id, so
+    //     none goes while any other ping is out (the page's own probe, a
+    //     key's silence, the keepalive: relayPing), and a sample is not
+    //     taken when one went while it was out: their pong could be taken
+    //     for this one's. The pong comes in like anything else
+    //     (noteInbound), so the link's judge sees the socket answer, as it
+    //     did.
+    //   - The computer, on the path keys go now (rttKeysGo): on the relay a
+    //     sealed term_ack whose data is {"p": nonce}, answered at once with
+    //     the usual ack and the nonce (p); on the direct channel {"p": nonce},
+    //     answered {"pong": nonce}, only to a computer whose offer said rtt.
+    //     One that answers without the nonce, or whose offer did not say rtt,
+    //     is older: "update reminal there to see this".
+    // A sample whose session or socket changed in flight is dropped.
+    const RTT_EVERY_MS = 2000, RTT_KEEP = 5, RTT_WAIT_MS = 5000;
+    let rttTimer = 0;
+    let rtt = rttFresh('');
+    // rtt: this session's samples (relay, comp: the computer's, on the path
+    // path), the requests out (relayOut, compOut), a wait past RTT_WAIT_MS
+    // (relayLate, compLate), an older computer (old), and one seen to answer
+    // with the nonce (answersP).
+    function rttFresh(sid) {
+      return { sid, relay: [], comp: [], path: '', relayOut: null, compOut: null, relayLate: false, compLate: false, old: false, answersP: false };
+    }
+    function rttWanted() {
+      const h = document.getElementById('host');
+      return !!(h && h.open) && !document.hidden && document.hasFocus() &&
+        !!ws && ws.readyState === WebSocket.OPEN && !!authed && !!cryptoKey;
+    }
+    // rttSync starts the samples, or stops them (the timer cleared and
+    // nothing left out), to match rttWanted.
+    function rttSync() {
+      if (rtt.sid !== sessionId) rtt = rttFresh(sessionId);
+      if (rttWanted()) { if (!rttTimer) rttTick(); return; }
+      if (rttTimer) { clearTimeout(rttTimer); rttTimer = 0; }
+      rtt.relayOut = null; rtt.compOut = null;
+    }
+    function rttTick() {
+      rttTimer = 0;
+      if (rtt.sid !== sessionId) rtt = rttFresh(sessionId);
+      if (!rttWanted()) { rtt.relayOut = null; rtt.compOut = null; return; }
+      const now = Date.now(), sock = ws, sid = sessionId;
+      // Out on a socket that is gone: dropped. Waited past RTT_WAIT_MS: no
+      // answer, and asked again.
+      for (const [k, late] of [['relayOut', 'relayLate'], ['compOut', 'compLate']]) {
+        const out = rtt[k];
+        if (!out) continue;
+        if (out.sock !== sock || out.sid !== sid) rtt[k] = null;
+        else if (now - out.at >= RTT_WAIT_MS) { rtt[k] = null; rtt[late] = true; }
+      }
+      // Keys go another way now: the computer's numbers start again.
+      const path = rttKeysGo();
+      if (path !== rtt.path) { rtt.path = path; rtt.comp = []; rtt.compOut = null; rtt.compLate = false; rtt.old = false; }
+      if (!rtt.relayOut && !probe && !silence && !relayPingsOut(sock)) {
+        try { relayPing(sock); rtt.relayOut = { sock, sid, at: now, seq: sock.__pingN }; } catch (_) {}
+      }
+      if (!rtt.compOut) rttAskComputer(sock, sid, path);
+      rttTimer = setTimeout(rttTick, RTT_EVERY_MS);
+      renderRtt();
+    }
+    function rttKeysGo() { return directCarries() ? (rtcRelayed ? 'helper' : 'direct') : 'relay'; }
+    async function rttAskComputer(sock, sid, path) {
+      const nonce = (Math.random().toString(36).slice(2) + '0000000000').slice(0, 10);
+      if (path !== 'relay') {
+        const ch = rtcTerm;
+        if (!ch || !ch.__rtt) { rtt.old = true; return; } // its offer did not say rtt
+        rtt.compOut = { sock, sid, ch, nonce, at: Date.now() };
+        try { ch.send(JSON.stringify({ p: nonce })); } catch (_) { rtt.compOut = null; }
+        return;
+      }
+      // Only to a computer that acks: one whose host_info says it does not
+      // is older; before that has come, nothing is known yet.
+      if (!termAcking()) { if (lastHostInfo) rtt.old = true; return; }
+      const out = { sock, sid, nonce, at: Date.now(), stream: sealState ? sealState.stream : 0 };
+      rtt.compOut = out;
+      let data;
+      try { data = await encrypt(cryptoKey, JSON.stringify({ p: nonce })); } catch (_) { if (rtt.compOut === out) rtt.compOut = null; return; }
+      if (rtt.compOut !== out) return;
+      if (ws !== sock || sessionId !== sid || sock.readyState !== WebSocket.OPEN) { rtt.compOut = null; return; }
+      out.at = Date.now();
+      try { sock.send(JSON.stringify({ type: 'term_ack', data })); } catch (_) { rtt.compOut = null; }
+    }
+    // Every ping on the page's socket goes through relayPing (the readout's,
+    // the probe's, a key's silence's, the keepalive), so the readout knows
+    // what else is out on it: pongs carry
+    // no id. The relay answers them in order, one pong each. The readout
+    // pings only with nothing else out (relayPingsOut), and one that went
+    // while its own was out (the socket's count of pings past the readout's
+    // own, seq) makes its sample unknowable: no sample then, and none asked
+    // again until every pong is in. Whose pong it is never matters to the
+    // probe and a key's silence: anything in answers them (noteInbound, before
+    // handleMessage), and the readout takes nothing. Kept on the socket
+    // alone (its pings sent, __pingN; pongs in, __pongN): the senders need
+    // nothing of the readout.
+    function relayPing(sock) {
+      sock.send(JSON.stringify({ type: 'ping' }));
+      sock.__pingN = (sock.__pingN || 0) + 1; sock.__pingAt = Date.now();
+    }
+    // relayPingsOut: the pings out on sock with no pong yet. None answered
+    // for RTT_WAIT_MS are not waited on any more.
+    function relayPingsOut(sock) {
+      if (!sock) return 0;
+      const n = (sock.__pingN || 0) - (sock.__pongN || 0);
+      if (n > 0 && Date.now() - sock.__pingAt >= RTT_WAIT_MS) { sock.__pongN = sock.__pingN; return 0; }
+      return Math.max(0, n);
+    }
+    // The relay's pong (handleMessage), whichever ping it answers.
+    function rttPong(sock) {
+      if (sock) sock.__pongN = Math.min((sock.__pongN || 0) + 1, sock.__pingN || 0);
+      const out = rtt.relayOut;
+      if (!out || out.sock !== sock) return;
+      // Another ping went while the readout's was out: this pong may be
+      // either's. No sample; the readout's ends once all of them are in.
+      if (sock.__pingN !== out.seq) { if (!relayPingsOut(sock)) rtt.relayOut = null; return; }
+      rtt.relayOut = null;
+      if (ws !== sock || sessionId !== out.sid || rtt.sid !== out.sid) return;
+      rttAdd(rtt.relay, Date.now() - out.at);
+      rtt.relayLate = false;
+      renderRtt();
+    }
+    // An ack on the relay (onTermAckRelay), opened: the answer to this
+    // page's request has its nonce. Acks go to every tab: another nonce is
+    // another tab's. An ack of this request's stream without any nonce,
+    // from a computer never seen to answer with one, is an older computer's.
+    function rttOnAck(o) {
+      const out = rtt.compOut;
+      if (!o || !out || out.ch) return;
+      if (typeof o.p === 'string' && o.p) {
+        if (o.p !== out.nonce) return;
+        rtt.compOut = null;
+        if (ws !== out.sock || sessionId !== out.sid || rtt.sid !== out.sid) return;
+        rtt.answersP = true; rtt.old = false; rtt.compLate = false;
+        rttAdd(rtt.comp, Date.now() - out.at);
+        renderRtt();
+        return;
+      }
+      if (!rtt.answersP && out.stream && Number(o.s) === out.stream) { rtt.old = true; renderRtt(); }
+    }
+    // A pong on the direct channel (its onmessage).
+    function rttOnDirect(nonce, ch) {
+      const out = rtt.compOut;
+      if (!out || out.ch !== ch || nonce !== out.nonce) return;
+      rtt.compOut = null;
+      if (ws !== out.sock || sessionId !== out.sid || rtt.sid !== out.sid) return;
+      rtt.compLate = false;
+      rttAdd(rtt.comp, Date.now() - out.at);
+      renderRtt();
+    }
+    function rttAdd(list, ms) {
+      list.push(Math.max(0, Math.round(ms)));
+      while (list.length > RTT_KEEP) list.shift();
+    }
+    function rttMedian(list) {
+      if (!list.length) return null;
+      const s = list.slice().sort((a, b) => a - b), m = s.length >> 1;
+      return s.length % 2 ? s[m] : Math.round((s[m - 1] + s[m]) / 2);
+    }
+    // The readout's rows (inside #host-rtt, in the Host menu: renderHost).
+    // All grey, "no answer" too.
+    function rttRowsHTML() {
+      const now = Date.now();
+      const relayLate = rtt.relayLate || !!(rtt.relayOut && now - rtt.relayOut.at >= RTT_WAIT_MS);
+      const compLate = rtt.compLate || !!(rtt.compOut && now - rtt.compOut.at >= RTT_WAIT_MS);
+      const r = rttMedian(rtt.relay), c = rttMedian(rtt.comp);
+      const word = (m, late) => (late ? 'no answer' : m !== null ? m + ' ms' : 'measuring');
+      const path = rtt.path || rttKeysGo();
+      // The one long value may wrap on a phone's narrow menu; the rest
+      // stay one line each.
+      const row = (l, v, long) => '<div class="host-rtt-r"><span class="l">' + l + '</span><span class="v' + (long ? ' long' : '') + '">' + v + '</span></div>';
+      let h = '<div class="host-rtt-h">Connection</div>'
+        + row('To the relay', word(r, relayLate))
+        + row('To your computer', rtt.old ? 'update reminal there to see this' : word(c, compLate), rtt.old)
+        + row('Keys go', path === 'direct' ? 'direct' : path === 'helper' ? 'through a helper server' : 'through the relay');
+      if (path === 'relay' && !rtt.old && !relayLate && !compLate && r !== null && c !== null) {
+        h += '<div class="host-rtt-hint">Relay to your computer: ' + Math.max(0, c - r) + ' ms</div>';
+      }
+      return h;
+    }
+    function renderRtt() {
+      const el = document.getElementById('host-rtt');
+      if (el) el.innerHTML = rttRowsHTML();
     }
     function noteKeySent(n) {
       unechoed += n;
@@ -9986,7 +10179,7 @@
         if (mbbPrev !== prev || !prev.key) return;
         let o;
         try { o = JSON.parse(new TextDecoder().decode(await decrypt(prev.key, m.data))); } catch (_) { return; }
-        if (o && mbbPrev === prev && prev.sid === sessionId) onTermAck(o.s, o.n, o.e, 0, o.f);
+        if (o && mbbPrev === prev && prev.sid === sessionId) onTermAck(o.s, o.n, o.e, 0, o.f, termAckQuick(o));
         return;
       }
       if (prev.keysOnly) return;
@@ -10569,6 +10762,7 @@
         authed = false;
         agentLive = false;
         ws = null;
+        rttSync(); // the Host menu's round trips stop with the socket
         // Stop the heartbeat — re-armed on the next ws.onopen.
           // Drop any pending predictions: the reconnect path will
         // replay scrollback, which would mismatch and trigger an
@@ -10609,6 +10803,7 @@
 
     async function handleMessage(msg) {
       const msgSock = ws; // the connection this message arrived on
+      if (msg.type === 'pong') rttPong(msgSock); // the Host menu's round trip to the relay
       // Behind a handshake answer still being opened: wait for its key,
       // in arrival order (the waits resume in the order they began).
       if (!cryptoKey && keyComing && keyComing.sock === msgSock && (msg.type === 'sealed' || sealable(msg.type))) {
@@ -11273,6 +11468,7 @@
       setBtnConnect();
       // Clear "current" highlight in recents now that we're not bound.
       renderRecents();
+      rttSync(); // the Host menu's round trips stop
     }
 
     // Serialize all outbound keystrokes/keybar presses into a single chain.
@@ -14053,10 +14249,44 @@
       }
     }, true);
     // While the Host dropdown is open, poll the stats live and refresh the
-    // panel; stop polling when it closes.
+    // panel; stop polling when it closes. Only while it can be read: the
+    // page shown and focused. Hidden (another tab, a phone's screen off) or
+    // in the background, nobody sees the panel, so nothing is asked; shown
+    // and focused again with the menu still open, it asks at once and polls
+    // again (hostWatch).
     let hostPollTimer = null;
+    function hostPollWanted() {
+      const h = document.getElementById('host');
+      return !!(h && h.open) && !document.hidden && document.hasFocus();
+    }
+    // hostPollSync starts or stops the poll to match hostPollWanted; true
+    // when it has just started it.
+    function hostPollSync() {
+      const want = hostPollWanted();
+      if (want && !hostPollTimer) { hostPollTimer = setInterval(hostPollTick, 1500); return true; }
+      if (!want && hostPollTimer) { clearInterval(hostPollTimer); hostPollTimer = null; }
+      return false;
+    }
+    // Poll: re-request the stats AND re-render, so the Loading → "update
+    // the host" transition happens off elapsed time even if a timer stalls.
+    function hostPollTick() {
+      if (!hostPollWanted()) { hostPollSync(); return; }
+      if (typeof sendWin === 'function') sendWin('host_info');
+      if (!lastHostInfo) renderHost();
+      rttSync(); // a connection back while the menu is open: the round trips start again
+    }
+    // The page shown or hidden, focused or not: the poll follows, and asks
+    // at once when it starts again.
+    function hostWatch() {
+      if (hostPollSync() && typeof sendWin === 'function') sendWin('host_info');
+      rttSync();
+    }
+    document.addEventListener('visibilitychange', hostWatch);
+    window.addEventListener('blur', hostWatch);
+    window.addEventListener('focus', hostWatch);
     document.getElementById('host').addEventListener('toggle', (e) => {
-      if (hostPollTimer) { clearInterval(hostPollTimer); hostPollTimer = null; }
+      hostPollSync();
+      rttSync(); // the Connection readout's round trips, with the poll
       // A finished upgrade shows its green "done" while the panel stays open —
       // that is the moment it is read. Closing the panel is the end of that
       // moment: the next open looks like a fresh page load, checks again, and
@@ -14076,13 +14306,7 @@
         // If host_info has not arrived yet the check goes out with the first
         // one that does (see onHostInfo).
         requestUpdateCheck();
-        // Poll: re-request the stats AND re-render, so the Loading → "update
-        // the host" transition happens off elapsed time even if a timer stalls.
-        hostPollTimer = setInterval(() => {
-          if (!document.getElementById('host').open) return;
-          if (typeof sendWin === 'function') sendWin('host_info');
-          if (!lastHostInfo) renderHost();
-        }, 1500);
+        // The poll (hostPollTick) was started above, if the page can be read.
         // Prompt one-shot so the message flips right at the threshold (the poll
         // is the backstop if this ever gets throttled away).
         setTimeout(() => { if (document.getElementById('host').open && !lastHostInfo) renderHost(); }, HOST_WAIT_MS + 50);
@@ -15878,7 +16102,13 @@
     // An ack {s, n, e}: input of stream s is typed up to n (its count's). The
     // current handshake's own stream acked (the machine answers the request at
     // once) proves this relay carries what is new to it: term_link included.
-    function onTermAck(s, n, e, w, f) {
+    // termAckQuick: an ack that answers a Host menu round trip (its p, this
+    // tab's or another's). It says how far the count is typed, as any ack;
+    // but it comes every 2 s while a menu is open, whether anything was typed
+    // or not, so it is no sign that acks still come (termAckCheck): it times
+    // nothing (termLastAckAt, a count's lastAckAt) unless it covers a piece.
+    function termAckQuick(o) { return typeof o.p === 'string' && o.p !== ''; }
+    function onTermAck(s, n, e, w, f, quick) {
       s = Number(s); n = Number(n);
       if (!s || !(n >= 0)) return;
       termProcTag(e, f);
@@ -15888,7 +16118,7 @@
         return;
       }
       const cur = sealState;
-      termLastAckAt = Date.now(); // M1: acks come on the ack paths (an ack of any count)
+      if (!quick) termLastAckAt = Date.now(); // M1: acks come on the ack paths (an ack of any count)
       // This handshake's own stream answered: the machine acks its input,
       // also before anything is typed on it (the answer to the request comes
       // at once, while its count has no pieces yet, so termCountsFor below
@@ -15904,8 +16134,11 @@
       for (const st of counts) {
         if (!st.acksDead) st.acks = true; // one taken as not acking stays stage 1, but its pieces are still matched
         if (!st.termEpoch) st.termEpoch = termCaps.epoch;
-        st.lastAckAt = Date.now(); // M1: this count's last ack
-        for (const p of st.termSent) if (p.n <= n && !p.acked) { p.acked = true; changed = true; }
+        let covers = false;
+        for (const p of st.termSent) if (p.n <= n && !p.acked) { p.acked = true; changed = true; covers = true; }
+        // M1: this count's last ack (a quick one only when it covered a piece).
+        if (!quick || covers) st.lastAckAt = Date.now();
+        if (quick && covers) termLastAckAt = Date.now();
       }
       // A group's pieces covered (also those moved to the chip: by the ack
       // check, or as superseded): out of the chip; all of them: nothing to send
@@ -15949,7 +16182,7 @@
     async function onTermAckRelay(msg) {
       let o;
       try { o = JSON.parse(new TextDecoder().decode(await decrypt(cryptoKey, msg.data))); } catch (_) { return; }
-      if (o) onTermAck(o.s, o.n, o.e, o.w, o.f);
+      if (o) { rttOnAck(o); onTermAck(o.s, o.n, o.e, o.w, o.f, termAckQuick(o)); } // rttOnAck: the Host menu's round trip, if it is its answer
     }
     function termOnHandshake(st) {
       if (!st || !st.stream) return;
@@ -16375,6 +16608,7 @@
         }
         if (ch.label === 'term') {
           rtcTerm = ch;
+          ch.__rtt = !!payload.rtt; // its computer answers {"p"} with {"pong"} (the Host menu's round trips)
           // This handshake's machine types numbered input, and this is its
           // channel (liveOrphansFlush: the only proof it is still the same
           // machine process, as long as it stays open).
@@ -16383,7 +16617,8 @@
             noteDirectInbound(); // ends a key's silence, as the relay's inbound does
             try {
               const o = JSON.parse(typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data));
-              if (o && o.ack) onTermAck(o.ack.s, o.ack.n, o.ack.e, o.ack.w, o.ack.f); // stage 2: an ack, not output
+              if (o && o.pong !== undefined) rttOnDirect(o.pong, ch); // the Host menu's round trip, not output
+              else if (o && o.ack) onTermAck(o.ack.s, o.ack.n, o.ack.e, o.ack.w, o.ack.f); // stage 2: an ack, not output
               else onTermData(o, ch);
             } catch (_) {}
           };
@@ -16540,7 +16775,7 @@
       // costs nothing (see setWebSocketAutoResponse in the Worker).
       if (ws && ws.readyState === WebSocket.OPEN && tnow - lastPingAt >= 30000) {
         lastPingAt = tnow;
-        try { ws.send(JSON.stringify({ type: 'ping' })); } catch (_) {}
+        try { relayPing(ws); } catch (_) {}
       }
       // Warm sockets too, on the same cadence (answered by the relay without
       // waking anything: setWebSocketAutoResponse).

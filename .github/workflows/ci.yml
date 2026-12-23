@@ -109,6 +109,19 @@ jobs:
       - name: Test the no-echo judge hedges and never closes a working link
         run: node --test scripts/judge-hedge.test.mjs
 
+      # The Host menu's Connection readout times the round trips to the relay
+      # and to the computer and names the path keys take, only while the menu
+      # is open with the page shown and focused (host functions from app.js):
+      # plain Node.
+      - name: Test the Host menu Connection readout
+        run: node --test scripts/host-latency.test.mjs
+
+      # The Host menu's 1.5 s stats poll stops while the page is hidden or
+      # blurred and resumes when it is shown and focused again (a battery
+      # fix; the poll lifted from app.js): plain Node.
+      - name: Test the Host menu stats poll pauses while hidden
+        run: node --test scripts/host-poll-pauses.test.mjs
+
       # A covered terminal says it is away though it has no size to report,
       # and again when asked after a leave or on a re-attach (the page's
       # report lifted from app.js): plain Node.

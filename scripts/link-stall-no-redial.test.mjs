@@ -44,7 +44,7 @@ function fnSrc(src, name) {
   throw new Error(name + ': no end');
 }
 const consts = [...app.matchAll(/\n\s*(const (?:LINK_|RELAY_SILENT_MAX|HEDGE_)[^\n]*;)/g)].map((m) => m[1].replace(/^const /, 'var ')).join('\n');
-const FNS = ['linkNote', 'linkP99', 'linkStable', 'linkDeadAfter', 'probeDeadline', 'silenceStep', 'linkOffline', 'linkNewNetwork',
+const FNS = ['relayPing', 'linkNote', 'linkP99', 'linkStable', 'linkDeadAfter', 'probeDeadline', 'silenceStep', 'linkOffline', 'linkNewNetwork',
   'noteInbound', 'directCarries', 'probeSocket', 'noteKeySent', 'socketDead', 'fastReconnect', 'linkTypeChanged',
   'linkRttP90', 'hedgeAfter', 'hedgeAllowed', 'socketHedge', 'silenceOver', 'noteDirectInbound'];
 
