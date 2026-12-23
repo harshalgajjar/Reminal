@@ -12150,7 +12150,8 @@
     // to what is there now.
     // Send, for what a lost socket may have taken: typed again as new input,
     // the person's own choice (it may have reached the session after all).
-    document.getElementById('held-send').addEventListener('click', () => {
+    document.getElementById('held-send').addEventListener('click', () => sendWakeGated());
+    function sendWakeGated() {
       if (wakeGate) endWakeGate(true);
       else if (undeliveredChars()) {
         // The whole queue, in the order typed: the keys held while not
@@ -12160,7 +12161,7 @@
         if (t) sendInput(t);
       }
       term.focus();
-    });
+    }
     function flushHeldInput() {
       // Live again: first what a lost socket may have taken (liveOrphansFlush),
       // then what was held, so they reach the machine in the order typed.
