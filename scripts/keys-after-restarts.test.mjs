@@ -176,9 +176,11 @@ function page(sid = 'AAAA1111') {
     // A handshake: a new stream from the machine, under a new session key
     // (kid), the socket live; the page asks for acks (termOnHandshake), and
     // the machine answers at once with how far that stream's count is typed.
-    async handshake() {
+    // sameKey: the same machine process (its relay socket made again): its
+    // session key is its own for its whole life, so the key is the same.
+    async handshake({ sameKey = false } = {}) {
       const stream = ++m.nextStream;
-      m.kid = 'k' + stream;
+      if (!sameKey || !m.kid) m.kid = 'k' + stream;
       ctx.ws = sock();
       ctx.sealState = { stream, numbers: true, inAt: 0, inLast: 0, agentAt: 0, kid: m.kid };
       ctx.cryptoKey = 'K' + stream;
@@ -327,4 +329,88 @@ test('keys typed during the wait for the tag are held, then queued behind the lo
   assert.equal(p.undelivered(), 'zk1wq2', 'the lost ones are offered, the later keys behind them');
   const t = p.ctx.typedLedgerTake();
   assert.equal(t, 'zk1wq2', 'Send takes them all, in the order typed');
+});
+
+// The machine's own relay socket flaps (a reset, back in about 1.5 s): the
+// same process, its counts in memory, its session key its own. Found in
+// a live test (an agent socket reset): the page waited for the next WebRTC offer
+// to say "the same process", none came within TERM_PROC_WAIT_MS (no direct
+// channel), and every unacked key went to the chip, every later key queued
+// behind it. Acks come at most every 50 ms, so the last keys before a reset
+// are often typed but unacked: Send then typed them a second time.
+// The handshake after agent_online opens under the same session key: that
+// is the proof (a new process has a key of its own).
+async function flap(p, typedMeanwhile = '') {
+  p.ctx.agentOnline({ type: 'agent_online' });
+  p.net.lose = false;
+  if (typedMeanwhile) await p.type(typedMeanwhile);
+  await p.handshake({ sameKey: true });
+  await p.settle();
+}
+
+for (const late of ['none', 'offer']) {
+  test(`the machine's socket flaps and the same process is back (${late === 'none' ? 'no offer comes' : 'its offer late'}): no chip, every key typed once, in order`, async () => {
+    const p = await joined();
+    await p.type('abc');
+    p.ackNow(p.ctx.sealState.stream);
+    p.inbound();
+    // The 50 ms before the reset: typed there, their ack not due yet.
+    await p.type('de');
+    p.inbound(); // their echo
+    // Then the reset: these never reach the machine.
+    p.net.lose = true;
+    await p.type('fg');
+    await flap(p, 'hi');
+    assert.equal(p.chars(), 0, 'no chip');
+    assert.equal(p.ctx.termProcWaiting(), false, 'the same key proves the same process: no wait for an offer');
+    await p.type('jk');
+    p.ackNow(p.ctx.sealState.stream);
+    assert.equal(p.m.program, 'abcdefghijk', 'every key once, in order, none held');
+    await p.advance(p.ctx.TERM_PROC_WAIT_MS + 100);
+    if (late === 'offer') { p.offer(); await p.settle(); }
+    assert.equal(p.chars(), 0, 'no chip later either');
+    assert.equal(p.ctx.typedLedgerTake(), '', 'nothing for Send to type');
+    await p.advance(70000);
+    assert.equal(p.m.program, 'abcdefghijk', 'and never again');
+  });
+}
+
+test('the doubled "o": a key echoed but not acked before the reset is not typed again (Send included)', async () => {
+  const p = await joined();
+  await p.type('g');
+  p.ackNow(p.ctx.sealState.stream);
+  p.inbound();
+  await p.type('o'); // typed 71 ms before the reset, echoed at +8 ms, its ack not due yet
+  p.inbound();
+  p.net.lose = true;
+  await flap(p);
+  await p.advance(p.ctx.TERM_PROC_WAIT_MS + 100); // no offer (no direct channel)
+  if (p.chars()) await p.sendChip(); // the person taps Send if asked
+  p.ackNow(p.ctx.sealState.stream);
+  assert.equal(p.m.program, 'go', 'the "o" typed once');
+  await p.advance(70000);
+  assert.equal(p.m.program, 'go');
+});
+
+test('control: a real restart (a new process, a new tag it does not carry) still sets unacked keys aside for Send or Discard', async () => {
+  const p = await joined();
+  await p.type('ab');
+  p.ackNow(p.ctx.sealState.stream);
+  p.inbound();
+  p.net.lose = true;
+  await p.type('cd');
+  p.inbound();
+  // A new process: its tag new, nothing carried, its counts empty, its key its own.
+  p.m.restart(); p.m.from = []; p.m.last = new Map(); p.m.root = new Map();
+  p.ctx.agentOnline({ type: 'agent_online' });
+  p.net.lose = false;
+  await p.handshake();
+  assert.equal(p.ctx.termProcWaiting(), true, 'another key proves nothing: still waiting for the tag');
+  p.offer();
+  await p.settle();
+  assert.equal(p.undelivered(), 'cd', 'the unacked keys are in the chip');
+  await p.type('ef');
+  assert.equal(p.m.program, 'ab', 'nothing typed ahead of them');
+  await p.sendChip();
+  assert.equal(p.m.program, 'abcdef', 'Send types them once, in order');
 });
