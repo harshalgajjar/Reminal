@@ -16,7 +16,7 @@
 // handshake numbers input (no sealing state): they wait, as they did, and go
 // once, in order, on the new one.
 // Output from both sockets is drawn once, in order (a resume's replay hold).
-// On an offline event, or a socket already closed, there is nothing to keep:
+// Given up as offline (socketDead 'offline'), or a socket already closed, there is nothing to keep:
 // dialled as before.
 //
 // The page's own functions run here (lifted from app.js) on a clock of the
@@ -259,9 +259,9 @@ test('(3) an entry from the old socket while the new one\'s replay is owed fills
   assert.equal(p.text(), run(11, 14), 'drawn: ' + JSON.stringify(p.text()));
 });
 
-test('(4) control: offline, the socket is given up and dialled as before (closed first)', async () => {
+test('(4) control: given up as offline, the socket is closed first and dialled as before', async () => {
   const p = page();
-  p.ctx.linkOffline();
+  p.ctx.socketDead('offline', 0); // the browser's 'offline' only probes now (link-stall-no-redial.test.mjs)
   assert.deepEqual(p.log, ['close old', 'dial new1']);
 });
 
@@ -279,7 +279,7 @@ test('(4) control: a socket that has already closed is dialled again as before',
 // (5) What the person is told: a swap they never
 // saw break (the kept socket carried the screen until the new one had its
 // key) is silent, no "Reconnecting", no overlay, no "Reconnected"; a break
-// they did see (offline, or the kept socket let go before the new one came)
+// they did see (given up as offline, or the kept socket let go before the new one came)
 // still ends in "Reconnected".
 const breakWords = (said) => said.filter((s) => /Reconnect|Connecting/.test(s));
 
@@ -292,9 +292,9 @@ test('(5) a seamless swap says nothing: no Reconnecting, no overlay, no Reconnec
   assert.deepEqual(breakWords(p.said), [], 'told of a break nobody saw: ' + JSON.stringify(p.said));
 });
 
-test('(5) control: offline, a break seen, ends in Reconnected', async () => {
+test('(5) control: given up as offline, a break seen, ends in Reconnected', async () => {
   const p = page();
-  p.ctx.linkOffline();
+  p.ctx.socketDead('offline', 0);
   await p.open('new1');
   await p.keyed();
   assert.ok(p.said.some((s) => /^status: Reconnecting/.test(s)) && p.said.some((s) => /^overlay: Reconnecting/.test(s)), 'the break shown: ' + JSON.stringify(p.said));

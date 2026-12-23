@@ -125,7 +125,7 @@ function page() {
     liveOrphans: [], termCaps: { sid: '', link: false, acks: false, epoch: '', from: [] }, termLastSt: null, termLastSid: '',
     termProcWait: null, termProc: 1, termLastAckAt: 0, rtcTerm: null, rtcPc: null, termInAt: 0,
     notes: [],
-    sleepWaitsAgent: () => false, updateHeldChip: noop, viewerNote: (s) => ctx.notes.push(s), dbg: noop, diag: noop, noteKeySent: noop,
+    sleepWaitsAgent: () => false, updateHeldChip: noop, viewerNote: (s) => ctx.notes.push(s), dbg: noop, diag: noop, noteKeySent: (n) => { ctx.keysNoted += n; }, keysNoted: 0,
     viewOnly: () => false,
     encrypt: async (_k, d) => 'sealed:' + (typeof d === 'string' ? btoa(d) : ctx.u8ToBase64(d)),
     decrypt: async (_k, d) => ctx.base64ToU8(String(d).slice(7)),
@@ -146,7 +146,8 @@ function page() {
   const tag = (text, st) => { const f = JSON.parse(text); if (st && f.type !== 'auth' && f.type !== 'ping') f.stream = st.stream; return JSON.stringify(f); };
   ctx.sessionSend = (raw, text) => raw(tag(text, ctx.sealState));
   ctx.sessionSealer = { send: (raw, text, st) => raw(tag(text, st || ctx.sealState)) };
-  ctx.makeSealer = (getState) => ({ open: async () => null, send: (raw, text, st) => raw(tag(text, st || getState())) });
+  // Opened: a stand-in sealed frame names its inner type and carries its payload.
+  ctx.makeSealer = (getState) => ({ open: async (f) => (f && f.inner ? { type: f.inner, data: f.payload } : null), send: (raw, text, st) => raw(tag(text, st || getState())) });
 
   const text = (data) => { try { return new TextDecoder().decode(ctx.base64ToU8(String(data).slice(7))); } catch (_) { return '?'; } };
   const sealed = (o) => ({ data: 'sealed:' + btoa(JSON.stringify(o)) });
@@ -320,7 +321,7 @@ for (const [fate, set] of Object.entries(fates)) {
 // (d) Controls: nothing usable to keep, keys held as before.
 test('(d) control: an offline swap holds the keys as before, and they go once, in order, after the link', async () => {
   const p = await joined();
-  p.ctx.linkOffline();
+  p.ctx.socketDead('offline', 0); // given up as offline (the browser's word alone only probes now)
   await p.settle();
   const [old] = p.socks;
   assert.ok(old.closed, 'offline: nothing kept');
@@ -368,4 +369,73 @@ test('(d) control: a switch to another session under way holds the keys', async 
   await p.type('c');
   assert.equal(p.keysOn(old).length, 2, 'nothing on the old socket');
   assert.equal(p.held(), 'c');
+});
+
+// (e) The kept socket's acks. Keys typed during a swap go on the kept socket,
+// and the machine acks them on the path they came on: the kept socket. Those
+// acks were ignored there (only output was drawn), so the keys stayed unacked
+// on the old count; when the new stream's link then failed (no answer within
+// TERM_LINK_WAIT_MS on a stalled link), termContinue marked every one of them
+// undelivered, and every later key queued behind them until the person
+// pressed Send or Discard: every key slow.
+// An ack on the kept socket, as the machine seals it (its payload under the
+// kept connection's key).
+const keptAck = (old, s, n, e = 'e1') => old.onmessage({ data: JSON.stringify({ type: 'sealed', inner: 'term_ack', payload: 'sealed:' + btoa(JSON.stringify({ s, n, e })) }) });
+async function swapLinkFails() {
+  const p = await swapped();
+  const [old] = p.socks;
+  await p.type('c');
+  // The new socket's handshake; its ack request and its link never answered
+  // (a stalled link), so the link fails after TERM_LINK_WAIT_MS.
+  const nu = p.socks[1];
+  nu.lose = (f) => f.type === 'term_link' || f.type === 'term_ack';
+  await p.handshake();
+  await p.type('d');
+  return { p, old, nu };
+}
+
+test('(e) keys typed during a swap, acked on the kept socket, then the link fails: none undelivered, later keys not queued', async () => {
+  const { p, old, nu } = await swapLinkFails();
+  assert.equal(p.m.program, 'abcd', 'the kept socket delivered them');
+  assert.equal(p.ctx.keysNoted, 4, 'a, b and the keys sent on the kept socket are counted as sent (noteKeySent): ' + p.ctx.keysNoted);
+  keptAck(old, 1, 4); // the machine's ack, on the path they came on
+  await p.settle();
+  const prev = p.ctx.sealState.linkPending && p.ctx.sealState.linkPending.prev;
+  assert.ok(prev, 'the link is still out');
+  assert.deepEqual([...prev.termSent.filter((x) => !x.acked).map((x) => x.n)], [], 'the kept socket\'s ack applied to the old count');
+  await p.advance(4000); // the link fails
+  assert.equal(p.ctx.sealState.linkPending, null, 'the link given up');
+  assert.deepEqual([...p.ctx.typedLedger().undelivered], [], 'nothing said undelivered');
+  await p.type('e');
+  assert.equal(p.held(), '', 'nothing held');
+  assert.equal(p.ctx.undeliveredWaitsHere(), false, 'nothing for later keys to queue behind');
+  assert.deepEqual(p.keysOn(nu).map((k) => k[2]), ['e'], 'the next key went out at once on the new socket');
+  assert.equal(p.m.program, 'abcde');
+});
+
+test('(e) control: keys the kept socket lost, nothing acked, are marked undelivered when the link fails, as before', async () => {
+  const p = await swapped();
+  const [old] = p.socks;
+  old.lose = (f) => f.type === 'data' && f.seq > 2;
+  await p.type('c');
+  p.socks[1].lose = (f) => f.type === 'term_link' || f.type === 'term_ack';
+  await p.handshake();
+  await p.type('d');
+  await p.advance(4000);
+  assert.deepEqual([...p.ctx.typedLedger().undelivered.map((x) => x.text)], ['c', 'd'], 'both undelivered, as before');
+});
+
+test('(e) a key the kept socket really lost (never acked) is still marked undelivered; the ones acked there are not', async () => {
+  const p = await swapped();
+  const [old] = p.socks;
+  old.lose = (f) => f.type === 'data' && f.seq === 4;
+  await p.type('c');
+  const nu = p.socks[1];
+  nu.lose = (f) => f.type === 'term_link' || f.type === 'term_ack';
+  await p.handshake();
+  await p.type('d');
+  keptAck(old, 1, 3); // up to c only: d never arrived
+  await p.settle();
+  await p.advance(4000);
+  assert.deepEqual([...p.ctx.typedLedger().undelivered.map((x) => x.text)], ['d'], 'd, never acked, is undelivered as before');
 });

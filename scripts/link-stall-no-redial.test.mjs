@@ -12,8 +12,12 @@
 //     unanswered and the silence is past what the link has shown it needs;
 //   - a link shown steady gets a short wait, so a dead one there is noticed
 //     soon; a link that stalled and came back gets a longer one;
-//   - the browser's own word (offline; online or another kind of network)
-//     is acted on at once.
+//   - the browser's own word (offline, online, another kind of network) has
+//     the socket asked at once, a quick probe: given up only if it does not
+//     answer, and then kept while the new one is made. A phone's 'offline'
+//     and its connection type flap (cellular, none, cellular) while its
+//     socket lives on: given up on the word alone, the socket was closed and
+//     keys waited ("waiting for it to connect"), or it was swapped twice.
 //
 // The page's own functions run here (lifted from app.js) on a clock of the
 // test's own, against a stand-in socket.
@@ -40,14 +44,15 @@ function fnSrc(src, name) {
 }
 const consts = [...app.matchAll(/\n\s*(const (?:LINK_|RELAY_SILENT_MAX)[^\n]*;)/g)].map((m) => m[1].replace(/^const /, 'var ')).join('\n');
 const FNS = ['linkNote', 'linkP99', 'linkStable', 'linkDeadAfter', 'probeDeadline', 'silenceStep', 'linkOffline', 'linkNewNetwork',
-  'noteInbound', 'directCarries', 'probeSocket', 'noteKeySent', 'socketDead'];
+  'noteInbound', 'directCarries', 'probeSocket', 'noteKeySent', 'socketDead', 'fastReconnect', 'linkTypeChanged'];
 
 // A page with one live socket; time is the test's.
 function page() {
   let clock = 0, seq = 0;
   const timers = [], notes = [], pings = [];
   const dials = [];
-  const sock = () => ({ readyState: 1, send(d) { if (/ping/.test(d)) pings.push(clock); } });
+  const closed = [];
+  const sock = () => { const s = { readyState: 1, send(d) { if (/ping/.test(d)) pings.push(clock); }, close() { s.readyState = 3; closed.push(clock); } }; return s; };
   const ctx = {
     console, Math, JSON, navigator: {},
     Date: { now: () => clock },
@@ -61,15 +66,15 @@ function page() {
     liveLost() {}, dbg() {}, cancelReconnect() {},
     viewerNote: (t) => notes.push(t),
     openSocket: () => { dials.push(clock); ctx.ws = sock(); },
-    fastReconnect: () => { dials.push(clock); ctx.ws = sock(); },
   };
   vm.createContext(ctx);
   const fns = FNS.map((n) => fnSrc(app, n)).filter(Boolean).join('\n');
   vm.runInContext(consts + '\n' + fns + '\nthis.__f = { noteInbound, noteKeySent, probeSocket,' +
-    ' linkOffline: typeof linkOffline === "function" ? linkOffline : null, linkNewNetwork: typeof linkNewNetwork === "function" ? linkNewNetwork : null };', ctx);
+    ' linkOffline: typeof linkOffline === "function" ? linkOffline : null, linkNewNetwork: typeof linkNewNetwork === "function" ? linkNewNetwork : null,' +
+    ' fastReconnect, linkTypeChanged: typeof linkTypeChanged === "function" ? linkTypeChanged : null };', ctx);
   const f = ctx.__f;
   const p = {
-    ctx, notes, pings, dials, now: () => clock,
+    ctx, notes, pings, dials, closed, now: () => clock,
     advance(ms) {
       const end = clock + ms;
       for (;;) {
@@ -131,15 +136,60 @@ test('a link that stalled and came back gets a longer wait: a 7 s stall after a 
   assert.deepEqual(p.dials, [], 'the longer stall, shown before to come back, was given up');
 });
 
-test('the browser says offline: given up at once; online or another network: dialled at once', () => {
+// The connection type's change event, as the page handles it (a page with
+// the handler inline: as it was written there).
+function typeChange(p, t) {
+  if (p.f.linkTypeChanged) { p.f.linkTypeChanged(t); return; }
+  if (t && p.ctx.linkType && t !== p.ctx.linkType) { p.ctx.linkType = t; p.f.linkNewNetwork(); } else if (t) p.ctx.linkType = t;
+}
+
+test('offline then online within 2 s, the socket still answering: not given up, not closed, keys flow', () => {
   const p = page();
-  assert.ok(p.f.linkOffline, 'the page acts on the offline event');
+  const first = p.ctx.ws;
   p.key();
   p.f.linkOffline();
-  assert.deepEqual(p.dials, [0], 'given up and dialled at once');
+  p.advance(300);
+  p.inbound();            // the key's echo: the socket lives
+  p.advance(1200);
+  p.f.fastReconnect();    // 'online'
+  p.advance(200);
+  p.inbound();            // the probe answered
+  p.advance(30000);
+  assert.deepEqual(p.dials, [], 'redialled on the browser\'s word alone');
+  assert.deepEqual(p.closed, [], 'the live socket was closed');
+  assert.equal(p.ctx.ws, first, 'the same socket carries on');
+  assert.deepEqual(p.notes, [], 'nothing said lost');
+});
+
+test('a connection type flap (cellular, none, cellular), the socket answering: no swap', () => {
+  const p = page();
+  const first = p.ctx.ws;
+  typeChange(p, 'cellular');
+  p.advance(1000);
+  typeChange(p, 'none');
+  p.advance(200);
+  typeChange(p, 'cellular');
+  p.advance(200);
+  p.inbound();            // the socket answers
+  p.advance(30000);
+  assert.deepEqual(p.dials, [], 'swapped on a type flap');
+  assert.deepEqual(p.closed, []);
+  assert.equal(p.ctx.ws, first);
+});
+
+test('control: offline, and the socket really died: given up after the probe\'s deadline, kept while the new one is made', () => {
+  const p = page();
+  p.key();
+  p.f.linkOffline();
+  p.advance(30000);
+  assert.equal(p.dials.length, 1, 'given up once');
+  assert.ok(p.dials[0] >= 1000 && p.dials[0] <= 3000, 'after the probe\'s deadline: ' + p.dials[0] + ' ms');
+  assert.ok(p.pings.length >= 1, 'asked first');
   const q = page();
   q.f.linkNewNetwork();
-  assert.deepEqual(q.dials, [0], 'a new network: dialled at once');
+  q.advance(30000);
+  assert.equal(q.dials.length, 1, 'a new network, the socket silent: given up');
+  assert.ok(q.dials[0] >= 1000 && q.dials[0] <= 3000, 'after the probe\'s deadline: ' + q.dials[0] + ' ms');
 });
 
 test('late answers are learnt, capped: a 12 s stall after a 7 s one is waited out, and counted as 10 s', () => {
