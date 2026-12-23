@@ -93,6 +93,14 @@ jobs:
       # socket, not dialled again; a dead one is still given up.
       - name: Test a link stall is waited out, not redialled
         run: node --test scripts/link-stall-no-redial.test.mjs
+      # Keys typed during a make-before-break swap go on the kept socket at
+      # once, numbered on its count, never held for the new one's link.
+      - name: Test keys keep flowing through a socket swap
+        run: node --test scripts/swap-keys-flow.test.mjs
+      # The browser's 'online' asks an open socket before giving it up; only
+      # another kind of network swaps at once.
+      - name: Test 'online' probes the open socket first
+        run: node --test scripts/online-probes-first.test.mjs
 
       # A covered terminal says it is away though it has no size to report,
       # and again when asked after a leave or on a re-attach (the page's

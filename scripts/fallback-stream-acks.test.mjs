@@ -103,6 +103,9 @@ function page() {
   // Helpers some builds of the page have and others do not (the queue behind
   // keys that wait for Send or Discard): lifted when there.
   for (const n of ['undeliveredWaitsHere', 'queueBehindUndelivered', 'heldIsText']) glue += fnSrc(app, n) + '\n';
+  // A swap's kept socket (make before break): none here.
+  glue += 'var mbbPrev = null;\n';
+  for (const n of ['mbbKeysGo', 'mbbTypeKey', 'mbbLinkAnswered']) glue += fnSrc(app, n) + '\n';
   vm.runInNewContext(glue, ctx);
 
   const text = (data) => { try { return new TextDecoder().decode(ctx.base64ToU8(data.slice(7))); } catch (_) { return '?'; } };
