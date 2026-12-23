@@ -9593,22 +9593,28 @@
       const wait = Math.min(due(), Math.max(dead, quiet + 1)) - quiet;
       echoWatch = setTimeout(silenceStep, Math.max(50, wait));
     }
-    // The browser's own word: offline, the socket is given up at once; on
-    // another kind of network (wifi to cell), dialled again at once. Back
-    // online, an open socket is asked first (fastReconnect: probeSocket
-    // 'back') and given up only if silent past the probe's deadline: a
-    // phone's 'online' fires while its socket lives on, and a swap each time
-    // was for nothing. None open: dialled at once. A change of speed alone
-    // is not a new network.
+    // The browser's own word (offline, online, another kind of network): an
+    // open socket is asked at once (probeSocket 'back', the fast deadline)
+    // and given up only if silent past it, then kept while the new one is
+    // made. A phone's 'offline' and its connection type flaps (cellular,
+    // none, cellular) come while its socket lives on: given up on the word
+    // alone, it was closed (no make before break: keys waited, "waiting for
+    // it to connect"), or swapped once per flap. A network really gone does
+    // not answer, and the probe gives it up within its deadline. None open:
+    // dialled at once (not while offline). A change of speed alone is not a
+    // new network.
     let linkType = (navigator.connection || {}).type || '';
     function linkOffline() {
       if (manualClose || fatal || !helloShown) return;
-      if (ws && ws.readyState === WebSocket.OPEN) socketDead('offline', 0);
+      if (ws && ws.readyState === WebSocket.OPEN) probeSocket('back');
     }
     function linkNewNetwork() {
       if (manualClose || fatal || !helloShown) return;
-      if (ws && ws.readyState === WebSocket.OPEN) { socketDead('network changed', 0); return; }
+      if (ws && ws.readyState === WebSocket.OPEN) { probeSocket('back'); return; }
       fastReconnect();
+    }
+    function linkTypeChanged(t) {
+      if (t && linkType && t !== linkType) { linkType = t; linkNewNetwork(); } else if (t) linkType = t;
     }
     function noteInbound(sock) {
       if (sock !== ws) return;
@@ -9670,7 +9676,9 @@
       unechoed += n;
       // The first key with nothing back starts its silence: the pings'
       // ladder, and the link's judgement (silenceStep).
-      if (!echoWatch && ws) {
+      // Only on an open socket: a key that went on the kept one during a swap
+      // is counted, and the new one, still connecting, is not judged by it.
+      if (!echoWatch && ws && ws.readyState === WebSocket.OPEN) {
         silence = { sock: ws, since: Date.now(), pings: 0, lastPing: 0 };
         echoWatch = setTimeout(silenceStep, LINK_PING_LADDER[0]);
       }
@@ -9809,12 +9817,16 @@
       st.relayFirst = false;
       if (direct) { try { rtcTerm.send(JSON.stringify({ s: st.stream, n, data: enc })); } catch (_) {} }
       bytesSent += bytes.byteLength;
+      noteKeySent(data.length); // sent like any key: counted, so a drop says how many
       return true;
     }
     // An output entry on the kept socket: drawn past what is drawn, in order
     // with a replay owed on the new one. Nothing else on it is acted on.
     async function mbbOnMessage(prev, m) {
-      if (mbbPrev !== prev || prev.sid !== sessionId || prev.keysOnly) return;
+      if (mbbPrev !== prev || prev.sid !== sessionId) return;
+      // Kept for keys only (the new stream live, its link unanswered): its
+      // acks still count, nothing else on it is drawn.
+      if (prev.keysOnly && m.type !== 'sealed') return;
       if (m.type === 'sealed') {
         if (!prev.st) return;
         m = await prev.open(m);
@@ -9822,6 +9834,19 @@
       } else if (prev.st && sealable(m.type)) {
         return; // the unsealed copy the agent writes for viewers that predate sealing
       }
+      // An ack of the keys that went on it: applied as a live socket's are
+      // (onTermAck), to the count they were numbered on. Ignored, those keys
+      // stayed unacked, and a link that then failed marked every one of them
+      // undelivered, with every later key queued behind them. Never the
+      // machine's ask for missing pieces (w): those go again after the link.
+      if (m.type === 'term_ack') {
+        if (mbbPrev !== prev || !prev.key) return;
+        let o;
+        try { o = JSON.parse(new TextDecoder().decode(await decrypt(prev.key, m.data))); } catch (_) { return; }
+        if (o && mbbPrev === prev && prev.sid === sessionId) onTermAck(o.s, o.n, o.e, 0, o.f);
+        return;
+      }
+      if (prev.keysOnly) return;
       if (m.type !== 'data' || typeof m.seq !== 'number') return;
       if (snapAsm || awaitingSnapshotUntil || !lastSeq) return;
       if (m.seq <= lastSeq || (termSeq && m.seq <= termSeq)) return;
@@ -9882,10 +9907,7 @@
     window.addEventListener('offline', linkOffline);
     try {
       const nc = navigator.connection;
-      if (nc && nc.addEventListener) nc.addEventListener('change', () => {
-        const t = nc.type || '';
-        if (t && linkType && t !== linkType) { linkType = t; linkNewNetwork(); } else if (t) linkType = t;
-      });
+      if (nc && nc.addEventListener) nc.addEventListener('change', () => linkTypeChanged(nc.type || ''));
     } catch (_) {}
 
     function scheduleReconnect() {

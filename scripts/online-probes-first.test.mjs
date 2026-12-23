@@ -44,9 +44,9 @@ const constOf = (name) => (app.match(new RegExp(name + ' = (\\d+)')) || [])[1] |
 // What the session's link does on 'online': the handler bound next to its 'offline' one.
 const onlineM = app.match(/window\.addEventListener\('online', (\w+)\);\s*\n\s*window\.addEventListener\('offline', linkOffline\);/);
 // What it does on a change of network kind (navigator.connection's 'change').
-const changeM = app.match(/nc\.addEventListener\('change', (\(\) => \{[\s\S]*?\n\s*\})\);/);
+const changeM = app.match(/nc\.addEventListener\('change', (\(\) => (?:\{[\s\S]*?\n\s*\}|[^\n]*?))\);/);
 
-const PAGE = ['socketDead', 'openSocket', 'wireSocket', 'linkOffline', 'linkNewNetwork', 'fastReconnect', 'probeSocket',
+const PAGE = ['socketDead', 'openSocket', 'wireSocket', 'linkOffline', 'linkNewNetwork', 'linkTypeChanged', 'fastReconnect', 'probeSocket',
   'probeDeadline', 'directCarries', 'noteInbound', 'linkNote', 'cancelDial'];
 const MBB = ['mbbKeep', 'mbbDrop', 'mbbOnMessage'];
 
@@ -154,10 +154,27 @@ test("control: 'online' with no socket open dials at once", async () => {
   assert.deepEqual(p.log, ['dial new1']);
 });
 
-test('control: another kind of network (wifi to cell) still swaps at once', async () => {
+// Another kind of network (wifi to cell; on Android a type flap, cellular,
+// none, cellular) is asked first too: it swapped at once, once per flap,
+// while the socket lived on (the owner's ruling: as 3.2.66, which swapped on
+// none of these words; the probe still finds a socket really gone).
+test('another kind of network (wifi to cell): asked first; an answering socket is kept', async () => {
   const p = page();
   p.ctx.nc.type = 'cellular';
   p.ctx.onKindChange();
-  assert.equal(p.log[0], 'dial new1', 'swapped at once: ' + JSON.stringify(p.log));
   assert.equal(p.ctx.linkType, 'cellular');
+  assert.equal(p.pings(p.old), 1, 'asked');
+  assert.deepEqual(p.log, [], 'not swapped at once: ' + JSON.stringify(p.log));
+  p.advance(200);
+  p.answer(p.old);
+  p.advance(60000);
+  assert.deepEqual(p.log, [], 'kept: ' + JSON.stringify(p.log));
+});
+
+test('control: another kind of network, the socket silent: given up after the probe\'s deadline', async () => {
+  const p = page();
+  p.ctx.nc.type = 'cellular';
+  p.ctx.onKindChange();
+  p.advance(p.ctx.probeDeadline(true) + 1);
+  assert.equal(p.log[0], 'dial new1', 'given up and dialled again: ' + JSON.stringify(p.log));
 });

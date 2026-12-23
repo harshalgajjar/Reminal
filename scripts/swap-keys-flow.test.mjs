@@ -321,7 +321,7 @@ for (const [fate, set] of Object.entries(fates)) {
 // (d) Controls: nothing usable to keep, keys held as before.
 test('(d) control: an offline swap holds the keys as before, and they go once, in order, after the link', async () => {
   const p = await joined();
-  p.ctx.linkOffline();
+  p.ctx.socketDead('offline', 0); // given up as offline (the browser's word alone only probes now)
   await p.settle();
   const [old] = p.socks;
   assert.ok(old.closed, 'offline: nothing kept');
