@@ -5,6 +5,7 @@ package client
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
@@ -492,6 +493,15 @@ type Agent struct {
 	// to readDeadline (60s) for the read to time out.
 	currentConnMu sync.Mutex
 	currentConn   *websocket.Conn
+	// relayLinkNow watches the relay socket runConnection serves; relayNext
+	// is a second socket it switched to, for the next runConnection; the
+	// last switch and how many came close together set the next link's
+	// floor (relaylink.go).
+	relayLinkNow  atomic.Pointer[relayLink]
+	relayNextMu   sync.Mutex
+	relayNext     *relayHandoff
+	relaySwitchAt atomic.Int64
+	relayDamp     atomic.Int32
 	// localConns are the viewers attached on this machine (serveAttach,
 	// under currentConnMu). They take no relay traffic, so what is pushed to
 	// viewers rather than pulled from the screen (a notify, a download) is
@@ -1361,6 +1371,8 @@ func closeRelayConn(conn *websocket.Conn, why string) {
 // and the machine channel (shellExit = the daemon is stopping).
 func (a *Agent) serveRelay(shellExit <-chan struct{}) error {
 	backoff := initialBackoff
+	var downSince time.Time // when the relay last stopped being reachable at all
+	defer a.dropRelayNext("session ended")
 	for {
 		select {
 		case <-shellExit:
@@ -1374,6 +1386,7 @@ func (a *Agent) serveRelay(shellExit <-chan struct{}) error {
 		// let the PTY pumps continue serving the host terminal as a
 		// plain local shell until shell exit / Ctrl-].
 		if a.paused.Load() {
+			a.dropRelayNext("paused")
 			a.releaseResume() // no try at the relay while paused: nothing to wait for
 			select {
 			case <-shellExit:
@@ -1391,6 +1404,13 @@ func (a *Agent) serveRelay(shellExit <-chan struct{}) error {
 		case <-a.hostEscape:
 			return nil
 		default:
+		}
+
+		// The connection ended because a second socket answered when it
+		// did not (relaylink.go): on with that one, nothing to wait for and
+		// no outage to tell.
+		if a.relayNextReady() {
+			continue
 		}
 
 		// Release the `reminal new` parent when the relay is UNREACHABLE (offline
@@ -1448,16 +1468,14 @@ func (a *Agent) serveRelay(shellExit <-chan struct{}) error {
 			agentNotify("  reminal: %s Retrying until it is back.\n", humanize(err))
 		}
 
+		var wait time.Duration
+		wait, backoff = relayWait(err, backoff, &downSince)
 		select {
 		case <-shellExit:
 			return nil
 		case <-a.hostEscape:
 			return nil
-		case <-time.After(backoff):
-		}
-		backoff *= 2
-		if backoff > maxBackoff {
-			backoff = maxBackoff
+		case <-time.After(wait):
 		}
 	}
 }
@@ -3529,23 +3547,11 @@ func (a *Agent) runConnection(shellExit <-chan struct{}) (err error) {
 			err = fmt.Errorf("recovered from panic in connection handler: %v", r)
 		}
 	}()
-	wsURL := config.SessionWS(a.sessionID, string(protocol.RoleAgent))
-	conn, resp, err := websocket.DefaultDialer.Dial(wsURL, nil)
-	if err != nil {
-		// Cloudflare throttles workers.dev WS upgrades aggressively and
-		// returns 429 (a fresh HTML page, no Worker invocation at all).
-		// Surface that distinctly so the user sees "throttled — back off
-		// 10 min" instead of the misleading "session ended". Re-attempts
-		// at sub-minute cadence keep the IP/domain on the bad list.
-		if resp != nil && resp.StatusCode == 429 {
-			return &rateLimitedError{retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
-		}
-		return fmt.Errorf("dial relay: %w", err)
-	}
 	// Relay-only setup — none of this applies to a local (same-machine) attach,
 	// which has no relay to register with and is its own audience (see serveConn
 	// and serveAttach):
-	//   - authenticate: prove control to the RELAY with our token.
+	//   - authenticate: prove control to the RELAY with our token. A second
+	//     socket the last connection switched to (relaylink.go) has already.
 	//   - currentConn: the live relay conn `reminal stop` closes on pause.
 	//   - signalRegistered: release the spawn handshake once the relay has us —
 	//     doing it here (not at Run start) closes the race where the web "new
@@ -3554,10 +3560,24 @@ func (a *Agent) runConnection(shellExit <-chan struct{}) (err error) {
 	//     most damagingly stale-high — streaming to a relay with nobody attached,
 	//     each chunk a billable Durable Object request. Start at zero and let a
 	//     surviving viewer re-prove itself with TypeResume.
-	if err := a.authenticate(conn); err != nil {
-		_ = conn.Close()
-		return err
+	//   - relayLinkNow: the link watch that notices this socket going dark.
+	next := a.takeRelayNext()
+	if next == nil {
+		t0 := time.Now()
+		conn, err := a.dialRelay(context.Background())
+		if err != nil {
+			return err
+		}
+		if err := a.authenticate(conn); err != nil {
+			_ = conn.Close()
+			return err
+		}
+		next = &relayHandoff{conn: conn, took: time.Since(t0)}
 	}
+	conn := next.conn
+	link := a.newRelayLink(conn, next.took)
+	a.relayLinkNow.Store(link)
+	defer a.endRelayLink(link)
 	a.currentConnMu.Lock()
 	a.currentConn = conn
 	a.currentConnMu.Unlock()
@@ -3575,7 +3595,7 @@ func (a *Agent) runConnection(shellExit <-chan struct{}) (err error) {
 	a.viewerCount = 0
 	a.viewerSizeMu.Unlock()
 
-	return a.serveConn(conn, shellExit, false)
+	return a.serveConn(conn, shellExit, false, link)
 }
 
 // serveConn runs the session protocol — the reader, sender, and ping pumps —
@@ -3583,8 +3603,10 @@ func (a *Agent) runConnection(shellExit <-chan struct{}) (err error) {
 // the connection drops. Shared by the relay path (runConnection) and the local
 // attach listener (serveAttach). local=true marks a same-machine attach: its
 // sender streams regardless of the relay's viewer count, since a local viewer
-// is its own audience with no billable relay hop to gate on.
-func (a *Agent) serveConn(conn *websocket.Conn, shellExit <-chan struct{}, local bool) (err error) {
+// is its own audience with no billable relay hop to gate on. link, on the
+// relay path, watches the socket and pings it (relaylink.go); without one, a
+// plain keepalive ping.
+func (a *Agent) serveConn(conn *websocket.Conn, shellExit <-chan struct{}, local bool, link *relayLink) (err error) {
 	// The read-loop dispatch processes untrusted viewer input; a handler panic
 	// must not crash the agent (it would kill the host shell and every viewer).
 	// Recover it into an error — the relay loop reconnects; a local attach just
@@ -3634,7 +3656,11 @@ func (a *Agent) serveConn(conn *websocket.Conn, shellExit <-chan struct{}, local
 	pingStop := make(chan struct{})
 	var pingOnce sync.Once
 	closePing := func() { pingOnce.Do(func() { close(pingStop) }) }
-	go a.runPing(conn, pingStop)
+	if link != nil {
+		go link.run(pingStop)
+	} else {
+		go a.runPing(conn, pingStop)
+	}
 
 	defer closeStop()
 	defer closePing()
@@ -3666,11 +3692,22 @@ func (a *Agent) authenticate(conn *websocket.Conn) error {
 	if a.sendPinHash {
 		auth.PinHash = a.pinHash
 	}
-	if err := a.writeMsg(conn, auth); err != nil {
+	// Written without writeMu: nothing else writes to a socket before it is
+	// authenticated, and a write stuck on the socket it replaces (a second
+	// socket, relaylink.go) holds writeMu until that one is closed.
+	data, err := json.Marshal(auth)
+	if err != nil {
+		return err
+	}
+	if err := a.writeRaw(conn, data); err != nil {
 		return err
 	}
 
+	// The answer within a bound: a relay that took the socket and then
+	// says nothing would otherwise hold this try for good.
+	_ = conn.SetReadDeadline(time.Now().Add(relayHandshakeTimeout))
 	_, raw, err := conn.ReadMessage()
+	_ = conn.SetReadDeadline(time.Time{})
 	if err != nil {
 		return fmt.Errorf("auth: %w", err)
 	}
@@ -3734,6 +3771,9 @@ func (a *Agent) runReader(conn *websocket.Conn, cursorCh chan uint64) error {
 		mt, raw, err := conn.ReadMessage()
 		if err != nil {
 			return err
+		}
+		if l := a.relayLinkFor(conn); l != nil {
+			l.heard(raw)
 		}
 		// Peers send JSON text; nothing else is a message.
 		if mt != websocket.TextMessage || !exactTypeKey(raw) {
@@ -4989,7 +5029,13 @@ func exactTypeKey(raw []byte) bool {
 // writeRaw writes one encoded message. Callers hold writeMu.
 func (a *Agent) writeRaw(conn *websocket.Conn, data []byte) error {
 	_ = conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
-	return conn.WriteMessage(websocket.TextMessage, data)
+	if err := conn.WriteMessage(websocket.TextMessage, data); err != nil {
+		return err
+	}
+	if l := a.relayLinkFor(conn); l != nil {
+		l.wrote(data)
+	}
+	return nil
 }
 
 func (a *Agent) runPing(conn *websocket.Conn, stop <-chan struct{}) {
