@@ -386,6 +386,50 @@ test('(e) a sealed frame on a page socket other than the one kept waits too, and
   assert.equal(out && out.text, undefined, 'sent before the answer, so the resume asks for it again');
 });
 
+test('(f) during the keep the process tag is waited for as before: an old-tag ack proves nothing, the same-kid answer ends the wait', async () => {
+  const p = await joined();
+  await p.type('ab');
+  p.ackNow(p.ctx.sealState.stream);
+  const st0 = p.ctx.sealState;
+  p.ctx.agentOnline({ type: 'agent_online' });
+  assert.equal(p.ctx.termProcWaiting(), true, 'which process is there is waited for from agent_online on');
+  // The old process's ack, read after agent_online (its tag the one waited for).
+  p.ackNow(st0.stream);
+  assert.equal(p.ctx.termProcWaiting(), true, 'the same tag says nothing: still waiting');
+  await p.type('cd');
+  assert.equal(p.m.program, 'ab', 'held while waiting');
+  await p.answer();
+  await p.live();
+  p.ackNow(st0.stream);
+  assert.equal(p.ctx.termProcWaiting(), false, 'the same key ends the wait');
+  assert.equal(p.ctx.sealState, st0, 'kept');
+  assert.equal(p.seen.retry, 0, 'no renegotiation');
+  assert.equal(p.m.program, 'abcd', 'every key once, in order');
+  assert.equal(p.chars(), 0);
+});
+
+test('(f) during the keep an ack with another process\'s tag ends the wait as a new process: the old count is old, its unacked keys in the chip', async () => {
+  const p = await joined();
+  await p.type('ab');
+  p.ackNow(p.ctx.sealState.stream);
+  const st0 = p.ctx.sealState;
+  p.net.lose = true;
+  await p.type('cd');
+  p.net.lose = false;
+  p.inbound();
+  p.m.fresh();
+  p.ctx.agentOnline({ type: 'agent_online' });
+  p.ctx.onTermAck(st0.stream, 0, p.m.epoch, 0, []); // the new process's tag
+  assert.equal(p.ctx.termProcWaiting(), false, 'another tag: the wait is over');
+  assert.equal(st0.termOld, true, 'the kept count is the old process\'s');
+  await p.answer();
+  p.offer();
+  await p.settle();
+  assert.equal(p.seen.retry, 1, 'the reset, as before');
+  assert.equal(p.ctx.undeliveredChars(), 2, '"cd" in the chip');
+  assert.equal(p.m.program, 'ab', 'none typed twice or ahead');
+});
+
 test('(d) an answer that never comes: the wait ends at its cap, into the reset as before; nothing waits forever', async () => {
   const p = await joined();
   await p.type('ab');
