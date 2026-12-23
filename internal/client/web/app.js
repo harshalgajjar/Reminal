@@ -9651,21 +9651,35 @@
     // kept), so a socket gone silently dead is found before anyone types.
     // Hidden, never (the battery; probeSocket 'back' runs on return). Rides
     // viewerTick, not a timer of its own.
+    //   It watches the RELAY socket's own inbound (lastInAt: its frames, its
+    // pongs), never the direct channel's: while that carries every key the
+    // machine sends the relay nothing, and a relay that died silently then
+    // sat there unrenewed (~105 s on a 5G soak) until a direct-channel stall
+    // had nothing live to fall back on. So the relay is pinged after
+    // IDLE_BEAT_MS of its own silence even while the direct channel carries,
+    // and a missed pong hedges it in the background: the direct channel goes
+    // on carrying, nothing is closed, nothing changes for keys.
     const IDLE_BEAT_MS = 10000, IDLE_BEAT_MIN_WAIT_MS = 2000;
     function beatDeadline() { return Math.max(IDLE_BEAT_MIN_WAIT_MS, hedgeAfter()); }
     function idleBeat() {
       if (document.visibilityState === 'hidden' || manualClose || fatal || !helloShown) return;
       if (!ws || ws.readyState !== WebSocket.OPEN || !authed || !cryptoKey) return;
-      if (probe || silence || mbbPrev) return;
+      if (probe || mbbPrev) return;
+      // A key's silence is the judge's (silenceStep), unless the direct
+      // channel carries: then it says nothing of the relay.
+      if (silence && !directCarries()) return;
       if (Date.now() - lastInAt < IDLE_BEAT_MS) return;
       probeSocket('heartbeat');
     }
-    function hedgeAllowed() {
+    // relay: a hedge of the relay socket alone (the heartbeat's), allowed
+    // while the direct channel carries; the judge's is not (its silence is
+    // the terminal's, and the direct channel answers it).
+    function hedgeAllowed(relay) {
       if (manualClose || fatal || !helloShown || switchingTo || mbbPrev) return false;
       // Only a socket make before break keeps (mbbKeep): else a hedge would
       // close one that may be alive.
       if (!ws || ws.readyState !== WebSocket.OPEN || !cryptoKey || !(lastSeq > 0)) return false;
-      if (directCarries()) return false; // the terminal is on the direct channel
+      if (!relay && directCarries()) return false; // the terminal is on the direct channel
       const now = Date.now(), last = hedgeTimes.length ? hedgeTimes[hedgeTimes.length - 1] : -Infinity;
       if (now - last < HEDGE_BACKOFF_MS) return false;
       if (keyByPin && hedgeTimes.filter((t) => now - t < HEDGE_PIN_WINDOW_MS).length >= HEDGE_PIN_MAX) return false;
@@ -9674,7 +9688,7 @@
     // A new socket dialled alongside the page's own, which is kept. False:
     // none may go now (hedgeAllowed).
     function socketHedge(why, waited) {
-      if (!hedgeAllowed()) return false;
+      if (!hedgeAllowed(why === 'heartbeat')) return false;
       const now = Date.now();
       hedgeTimes.push(now);
       while (hedgeTimes.length > 1 && now - hedgeTimes[0] > HEDGE_PIN_WINDOW_MS) hedgeTimes.shift();
@@ -9796,7 +9810,9 @@
         if (ws !== sock || !probe || probe.sock !== sock) return;
         // The direct channel carrying: relay silence is not death (the
         // machine sends the relay nothing then), however long it lasts.
-        if (directCarries()) { probe.timer = setTimeout(check, wait()); return; }
+        // The heartbeat asks of the relay itself: answered or not, whatever
+        // the direct channel does.
+        if (!beat && directCarries()) { probe.timer = setTimeout(check, wait()); return; }
         probe = null;
         if (beat) { socketHedge(why, Date.now() - at); return; }
         socketDead(why, probeDeadline(fast));
