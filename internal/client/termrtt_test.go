@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"os"
 	"regexp"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -97,6 +99,82 @@ func TestANoncedAckRequestIsAnsweredAtOnce(t *testing.T) {
 	a.onTermAckRequest(agentEnd, m.Stream, m.Data)
 	if ack, ok := readAck(t, v, viewerEnd, 100*time.Millisecond); ok && ack.P != "" {
 		t.Errorf("a 200-character nonce was echoed: %q", ack.P)
+	}
+	a.termAck.mu.Lock()
+	a.termAck.owed = nil
+	a.termAck.mu.Unlock()
+}
+
+// quickAnswersWaiting counts the goroutines writing a quick answer
+// (onTermAckRequest's), from every goroutine's stack.
+func quickAnswersWaiting() int {
+	buf := make([]byte, 1<<22)
+	buf = buf[:runtime.Stack(buf, true)]
+	n := 0
+	for _, g := range strings.Split(string(buf), "\n\n") {
+		if strings.Contains(g, "onTermAckRequest.func") {
+			n++
+		}
+	}
+	return n
+}
+
+// One quick answer in flight per stream: on a relay socket whose writes
+// stall, 50 requests leave at most one answer waiting to be written, never
+// one per request (those that come while it waits get none). Once the
+// write returns none waits, and the next request is answered again.
+func TestOneQuickAnswerInFlightPerStream(t *testing.T) {
+	saved := termAckEvery
+	termAckEvery = time.Hour // only quick answers are written here
+	defer func() { termAckEvery = saved }()
+	a, v := sealedPair(t)
+	agentEnd, viewerEnd := wsPair(t)
+	m := ackRequest(t, a, v, `{"p":"stall"}`)
+
+	a.writeMu.Lock() // the socket stalls: every write waits
+	for i := 0; i < 50; i++ {
+		a.onTermAckRequest(agentEnd, m.Stream, m.Data)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for quickAnswersWaiting() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond) // any more would be started by now
+	waiting := quickAnswersWaiting()
+	a.writeMu.Unlock()
+	if waiting == 0 {
+		t.Fatal("no quick answer was waiting on the stalled socket: the test shows nothing")
+	}
+	if waiting > 1 {
+		t.Errorf("%d quick answers waiting on a stalled socket, want at most 1", waiting)
+	}
+	if ack, ok := readAck(t, v, viewerEnd, time.Second); !ok || ack.P != "stall" {
+		t.Fatalf("the answer in flight: %+v (%v), want p stall", ack, ok)
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for quickAnswersWaiting() > 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if n := quickAnswersWaiting(); n != 0 {
+		t.Errorf("%d quick answers still waiting after the write returned, want 0", n)
+	}
+	// The next request is answered again (past any more of "stall": a read
+	// that times out ends the socket's reads, so none is waited out here).
+	m = ackRequest(t, a, v, `{"p":"again"}`)
+	a.onTermAckRequest(agentEnd, m.Stream, m.Data)
+	stalls := 0
+	for {
+		ack, ok := readAck(t, v, viewerEnd, time.Second)
+		if !ok {
+			t.Fatal("after the stall the next request was not answered")
+		}
+		if ack.P == "again" {
+			break
+		}
+		stalls++
+	}
+	if stalls > 0 {
+		t.Errorf("%d more answers of the stalled requests came, want none (dropped while one was in flight)", stalls)
 	}
 	a.termAck.mu.Lock()
 	a.termAck.owed = nil
