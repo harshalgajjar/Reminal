@@ -185,8 +185,8 @@ test('2. a sample whose session or socket changed in flight is dropped', async (
   await p.advance(40);
   p.ctx.rttPong(s);
   p.ctx.rttOnAck({ s: 1, n: 0, e: 'e1', p: nonce });
-  assert.deepEqual(p.ctx.rtt.relay, [], 'no relay sample across a new socket');
-  assert.deepEqual(p.ctx.rtt.comp, [], 'no computer sample across a new socket');
+  assert.equal(p.ctx.rtt.relay.length, 0, 'no relay sample across a new socket');
+  assert.equal(p.ctx.rtt.comp.length, 0, 'no computer sample across a new socket');
   const q = page();
   await q.open();
   const n2 = q.lastNonce();
@@ -194,8 +194,8 @@ test('2. a sample whose session or socket changed in flight is dropped', async (
   await q.advance(40);
   q.ctx.rttPong(q.ctx.ws);
   q.ctx.rttOnAck({ s: 1, n: 0, e: 'e1', p: n2 });
-  assert.deepEqual(q.ctx.rtt.relay, [], 'no relay sample across another session');
-  assert.deepEqual(q.ctx.rtt.comp, [], 'no computer sample across another session');
+  assert.equal(q.ctx.rtt.relay.length, 0, 'no relay sample across another session');
+  assert.equal(q.ctx.rtt.comp.length, 0, 'no computer sample across another session');
 });
 
 test('3. the relay and computer numbers, their medians and the hint, in the exact words', async () => {
@@ -205,7 +205,7 @@ test('3. the relay and computer numbers, their medians and the hint, in the exac
     'measuring until the first sample');
   // Another tab's answer (another nonce) is not this page's.
   p.ctx.rttOnAck({ s: 7, n: 0, e: 'e1', p: 'other-tab' });
-  assert.deepEqual(p.ctx.rtt.comp, []);
+  assert.equal(p.ctx.rtt.comp.length, 0);
   const relay = [40, 50, 30, 60, 45], comp = [120, 130, 110, 140, 125];
   for (let i = 0; i < 5; i++) await p.round(relay[i], comp[i]);
   assert.deepEqual(p.text(), ['Connection', 'To the relay', '45 ms', 'To your computer', '125 ms', 'Keys go', 'through the relay',
@@ -285,7 +285,7 @@ test('6. no reply for 5 s: "no answer", in grey', async () => {
   await p.open();
   await p.advance(4900);
   assert.deepEqual(p.text().slice(0, 5), ['Connection', 'To the relay', 'measuring', 'To your computer', 'measuring']);
-  await p.advance(1200);
+  await p.advance(1100); // to the tick at 6 s
   assert.deepEqual(p.text().slice(0, 5), ['Connection', 'To the relay', 'no answer', 'To your computer', 'no answer']);
   assert.ok(!/#f85149|#d29922|red|amber|style=/i.test(p.rows.innerHTML), 'no colour of its own');
   // An answer brings the number back.
@@ -301,7 +301,9 @@ test('the page wires it: every place that changes what rttSync looks at calls it
   assert.ok(/rttSync\(\)/.test(body('userDisconnect')), 'userDisconnect calls rttSync');
   assert.ok(/rttSync\(\)/.test(body('connectToSession')), 'connectToSession calls rttSync');
   assert.ok(/onclose = \(e\) => \{[\s\S]*?rttSync\(\)/.test(body('wireSocket')), 'the socket\'s close calls rttSync');
-  assert.ok(/'pong'[\s\S]{0,80}rttPong\(/.test(body('handleMessage')), 'a pong reaches rttPong');
+  // handleMessage's start (its whole body has regular expressions the lift does not read).
+  const hm = app.indexOf('async function handleMessage(msg) {');
+  assert.ok(hm >= 0 && /'pong'[\s\S]{0,80}rttPong\(/.test(app.slice(hm, hm + 400)), 'a pong reaches rttPong');
   assert.ok(/rttOnAck\(o\)/.test(body('onTermAckRelay')), 'an ack on the relay reaches rttOnAck');
   has(/o\.pong[\s\S]{0,80}rttOnDirect\(/, 'a pong on the direct channel reaches rttOnDirect');
   has(/__rtt = !!payload\.rtt/, 'the direct channel knows whether its computer answers {"p"}');

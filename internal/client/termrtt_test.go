@@ -151,7 +151,9 @@ func rtcTermPair(t *testing.T, a *Agent) (*rtcPeer, *webrtc.DataChannel, chan st
 	if err != nil {
 		t.Fatal(err)
 	}
-	peer := &rtcPeer{id: "p1", term: term, termAck: true}
+	// Its viewer takes no acks here: what the channel brings back is the
+	// answer to a ping, or nothing.
+	peer := &rtcPeer{id: "p1", term: term}
 	term.OnMessage(func(m webrtc.DataChannelMessage) { a.onRTCTerm(peer, append([]byte(nil), m.Data...)) })
 	offerer.OnICECandidate(func(c *webrtc.ICECandidate) {
 		if c != nil {
@@ -213,9 +215,6 @@ func nextOn(got chan string, wait time.Duration) (string, bool) {
 // On the direct channel: {"p": nonce} is answered {"pong": nonce} and types
 // nothing, whatever else it carries; input without p is typed as today.
 func TestATermChannelPingIsAnsweredAndTypesNothing(t *testing.T) {
-	saved := termAckEvery
-	termAckEvery = time.Hour
-	defer func() { termAckEvery = saved }()
 	a, v := sealedPair(t)
 	a.typedHolding = true // what is typed is kept here, not written to a terminal
 	s := v.seal.stream

@@ -556,7 +556,24 @@ func (a *Agent) onRTCTerm(peer *rtcPeer, data []byte) {
 		}
 	}()
 	var in termInMsg
-	if json.Unmarshal(data, &in) != nil || in.N == 0 || in.Data == "" || !a.streamKnown(in.Stream) {
+	if json.Unmarshal(data, &in) != nil {
+		return
+	}
+	// A round trip timed by the viewer (its Host menu, the offer's rtt):
+	// {"p": nonce}, answered {"pong": nonce} at once. Never input: nothing
+	// in it is typed.
+	var ping termPing
+	if json.Unmarshal(data, &ping) == nil && ping.P != "" {
+		if nonce := ping.nonce(); nonce != "" && peer != nil && peer.term != nil && peer.term.ReadyState() == webrtc.DataChannelStateOpen {
+			if out, err := json.Marshal(struct {
+				Pong string `json:"pong"`
+			}{nonce}); err == nil {
+				_ = peer.term.SendText(string(out))
+			}
+		}
+		return
+	}
+	if in.N == 0 || in.Data == "" || !a.streamKnown(in.Stream) {
 		return
 	}
 	// A restored session's replay still under way: input waits for it, as
@@ -623,6 +640,62 @@ type termAckMsg struct {
 	// Want, on an ack that asks for what is missing (askTermGap): the
 	// number of the piece wanted, after n. Zero on a plain ack.
 	Want uint64 `json:"w,omitempty"`
+	// P, on the answer to a request that carried a nonce (onTermAckRequest):
+	// that nonce, so the viewer can time the round trip. Empty otherwise.
+	P string `json:"p,omitempty"`
+}
+
+// termPingMax is the longest nonce answered: a viewer's is a few
+// characters, and nothing longer is echoed back.
+const termPingMax = 64
+
+// termPing is the nonce a viewer's request or channel message carries
+// (its "p"), or "" for none or one too long.
+type termPing struct {
+	P string `json:"p"`
+}
+
+func (p termPing) nonce() string {
+	if len(p.P) > termPingMax {
+		return ""
+	}
+	return p.P
+}
+
+// onTermAckRequest takes a viewer's TypeTermAck on the relay. Its data,
+// sealed, may carry a nonce ({"p": nonce}): the viewer is timing a round
+// trip to this computer (its Host menu), so the request is answered at
+// once, outside the batch of acks (termAckEvery), with the usual ack
+// fields and the nonce. Without one it is today's request (wantTermAcks).
+func (a *Agent) onTermAckRequest(conn *websocket.Conn, stream uint32, data string) {
+	var p termPing
+	if data != "" {
+		if pt, err := a.box.Decrypt(data); err == nil {
+			_ = json.Unmarshal(pt, &p)
+		}
+	}
+	nonce := p.nonce()
+	if nonce == "" || stream == 0 || conn == nil || !a.streamKnown(stream) {
+		a.wantTermAcks(conn, stream)
+		return
+	}
+	a.seal.mu.Lock()
+	if u, ok := a.seal.streams[stream]; ok {
+		u.wantAck = true
+	}
+	a.seal.mu.Unlock()
+	a.termIn.mu.Lock()
+	n := a.termIn.last[a.termIn.count(stream)]
+	a.termIn.mu.Unlock()
+	raw, err := json.Marshal(termAckMsg{Stream: stream, N: n, Epoch: termEpoch, From: termFrom, P: nonce})
+	if err != nil {
+		return
+	}
+	if enc, err := a.box.Encrypt(raw); err == nil {
+		// Written outside the reader: a slow relay socket's write must not
+		// hold up what comes in after it.
+		go func() { _ = a.writeMsg(conn, protocol.Message{Type: protocol.TypeTermAck, Data: enc}) }()
+	}
 }
 
 // wantTermAcks takes a viewer's TypeTermAck on the relay: its stream (the

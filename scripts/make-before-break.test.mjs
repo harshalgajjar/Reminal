@@ -121,6 +121,7 @@ function page({ last = 10 } = {}) {
     // Where the page's stand-ins draw and what they ignore.
     enqueueData: (b) => drawn.push(dec.decode(b)),
     snapshotPaint: (b) => b, keepForSnapshot: noop,
+    rttSync: noop, // the Host menu's round trips (host-latency.test.mjs)
     // An entry is opened only under the key it was sealed for.
     decrypt: async (k, d) => { if (typeof d !== 'string' || !d.startsWith(k + ':')) throw new Error('not under ' + k); return enc.encode(d.slice(k.length + 1)); },
     encrypt: async (_k, b) => (typeof b === 'string' ? b : dec.decode(b)),
