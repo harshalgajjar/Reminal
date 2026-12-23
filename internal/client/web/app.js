@@ -779,6 +779,10 @@
     // machine did not answer this device as an owner here, whatever it did
     // before (an owner list can drop it). Reset with each socket.
     let keyByPin = false;
+    // The session this page last keyed as its owner (own_init), '' once a PIN
+    // keys it: its redial sends no PIN handshake alongside until the owner's
+    // whole wait is over (sendOwnerInit), so an owner's redials spend none.
+    let ownerKeyedSid = '';
     let ownFp = null;        // this browser's short device fingerprint (dv_…), shown so you can match it in `reminal owners`
 
     // deviceFingerprint mirrors Go's: "dv_" + hex(first 4 bytes of SHA-256(pub)).
@@ -4815,6 +4819,7 @@
       // In by PIN: not an owner here, even of a machine this device once owned
       // (ownership can be revoked on the host). Owner-only controls go.
       keyByPin = true;
+      ownerKeyedSid = '';
       connMachineKey = ''; // a key by the PIN: this connection is not an owner's
       if (iOwnThisMachine) { iOwnThisMachine = false; if (typeof renderHost === 'function') renderHost(); }
       pakeTimeouts = 0;
@@ -5171,7 +5176,10 @@
           frames: 1,
         }));
         sendEarlyResume(sock, exID);
-        if (pinValue) setTimeout(() => racePinHandshake(sock), Math.max(OWNER_RACE_MS, 2 * (observedRTT || 0) + 100));
+        // A session last keyed here as its owner: the PIN only once the owner's
+        // whole wait is over, so its redials spend none of the PIN handshakes
+        // (the relay's 10 then one a minute per address, the machine's 8).
+        if (pinValue) setTimeout(() => racePinHandshake(sock), ownerKeyedSid === sessionId ? ownerWaitMs() : Math.max(OWNER_RACE_MS, 2 * (observedRTT || 0) + 100));
         if (ownerTimer) clearTimeout(ownerTimer);
         ownerTimer = setTimeout(() => ownerWaitEnd(sock), ownerWaitMs());
         return true;
@@ -5288,6 +5296,7 @@
       // We're connected PIN-free → we own this machine; hide the enroll offer.
       settleHeldOwnWarning(); // verified: a warning held from the last connection goes
       iOwnThisMachine = true;
+      ownerKeyedSid = sessionId; // keyed with no PIN: its redials race none (sendOwnerInit)
       if (typeof renderHost === 'function') renderHost();
       return true;
     }
@@ -9634,6 +9643,23 @@
       return s[Math.min(s.length - 1, Math.floor(s.length * 0.9))];
     }
     function hedgeAfter() { return Math.min(HEDGE_MAX_MS, Math.max(HEDGE_MIN_MS, HEDGE_RTT_K * linkRttP90())); }
+    // ---- The idle heartbeat ----
+    // Shown, connected, with nothing in for IDLE_BEAT_MS: a light ping (the
+    // relay answers it itself, waking nothing: setWebSocketAutoResponse).
+    // Unanswered within beatDeadline (max(2 s, hedgeAfter): 2-3 s), the
+    // socket is hedged as a silent key's is (a new one alongside, the old
+    // kept), so a socket gone silently dead is found before anyone types.
+    // Hidden, never (the battery; probeSocket 'back' runs on return). Rides
+    // viewerTick, not a timer of its own.
+    const IDLE_BEAT_MS = 10000, IDLE_BEAT_MIN_WAIT_MS = 2000;
+    function beatDeadline() { return Math.max(IDLE_BEAT_MIN_WAIT_MS, hedgeAfter()); }
+    function idleBeat() {
+      if (document.visibilityState === 'hidden' || manualClose || fatal || !helloShown) return;
+      if (!ws || ws.readyState !== WebSocket.OPEN || !authed || !cryptoKey) return;
+      if (probe || silence || mbbPrev) return;
+      if (Date.now() - lastInAt < IDLE_BEAT_MS) return;
+      probeSocket('heartbeat');
+    }
     function hedgeAllowed() {
       if (manualClose || fatal || !helloShown || switchingTo || mbbPrev) return false;
       // Only a socket make before break keeps (mbbKeep): else a hedge would
@@ -9761,15 +9787,21 @@
       // given up fast if silent. A key with nothing back is judged by the
       // link instead (silenceStep).
       const fast = why === 'back';
+      // The idle heartbeat (idleBeat): unanswered within beatDeadline, a
+      // hedge, never a close (the judge's rule). Refused by a guard, the
+      // probe ends and the next beat asks again.
+      const beat = why === 'heartbeat';
+      const wait = () => (beat ? beatDeadline() : probeDeadline(fast));
       const check = () => {
         if (ws !== sock || !probe || probe.sock !== sock) return;
         // The direct channel carrying: relay silence is not death (the
         // machine sends the relay nothing then), however long it lasts.
-        if (directCarries()) { probe.timer = setTimeout(check, probeDeadline(fast)); return; }
+        if (directCarries()) { probe.timer = setTimeout(check, wait()); return; }
         probe = null;
+        if (beat) { socketHedge(why, Date.now() - at); return; }
         socketDead(why, probeDeadline(fast));
       };
-      probe = { sock, at, timer: setTimeout(check, probeDeadline(fast)) };
+      probe = { sock, at, timer: setTimeout(check, wait()) };
     }
     // ---- The Host menu's Connection readout -------------------------------
     // How long a round trip takes to the relay and to the computer, and the
@@ -16777,6 +16809,7 @@
         lastPingAt = tnow;
         try { relayPing(ws); } catch (_) {}
       }
+      idleBeat(); // shown and idle: a dead socket found before anyone types
       // Warm sockets too, on the same cadence (answered by the relay without
       // waking anything: setWebSocketAutoResponse).
       for (const e of warmSockets.values()) {
