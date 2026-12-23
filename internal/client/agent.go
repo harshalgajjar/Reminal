@@ -1246,6 +1246,10 @@ func (a *Agent) run() error {
 	go a.metaFlushLoop(shellExit)
 	go a.restoreLoop(shellExit)
 
+	// Say at once when Windows puts up a prompt that blocks remote control
+	// (administrator, sign-in, passkey), and when it is gone. No-op elsewhere.
+	go a.watchSystemPrompts(shellExit)
+
 	// Closed-lid mode's display watcher (macOS; no-op elsewhere): keeps a
 	// virtual display up while the machine is headless so remote view/control
 	// survive "unplug everything and shut the lid". Gated at runtime by the
