@@ -16613,6 +16613,10 @@
       const e = { sid: sessionId, sock: ws, st: sealState, key: cryptoKey, kid: sealState.kid, done, release, timer: 0 };
       e.timer = setTimeout(() => { if (sealKept === e) sealKeptDrop(); }, KEY_SETTLE_CAP_MS);
       sealKept = e;
+      // Which process is there is waited for from now on, as before: an ack
+      // with another tag ends the wait as a new process (termProcTag), the
+      // old tag proves nothing, and the same kid ends it (sealSettle).
+      termProcWaitStart();
       return true;
     }
     // The wait ends with no proof: what agent_online did before, done now.
@@ -16653,6 +16657,7 @@
         cryptoKey = k.key; // the same session key: its pieces stay sealed as they are
         termHs = { sid: sessionId, kid: k.kid };
         sealKeptResend(k.st);
+        if (termProcWaiting()) termProcWaitEnd(true); // the same process: what was held goes, behind what went again
         k.release();
         return;
       }
