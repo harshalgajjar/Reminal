@@ -321,10 +321,16 @@ test('3. the scale: 250 ms, stepping up to 500 then 1000 while open, never back;
   for (let i = 0; i < 5; i++) await p.round(500, 1500);
   assert.deepEqual([p.shown().w1, p.shown().w2], ['100%', '0%'], 'over 1000: full width');
   assert.equal(p.ctx.rtt.scale, 1000, 'no step past 1000');
-  // Closed, and opened again: the scale starts at 250.
+  // Small numbers again: still 1000 while open; once the menu closes, the
+  // scale starts again from 250 (and steps only as far as they need).
+  p.ctx.rtt.relay = [20, 20, 20, 20, 20]; p.ctx.rtt.comp = [60, 60, 60, 60, 60];
+  p.ctx.renderRtt();
+  assert.equal(p.ctx.rtt.scale, 1000, 'never shrinks while open');
+  assert.deepEqual([p.shown().w1, p.shown().w2], ['4%', '2%']);
   p.host.open = false; p.ctx.rttSync();
   assert.equal(p.ctx.rtt.scale, 250, 'a closed menu starts its scale again');
   assert.equal(p.ctx.rtt.relay.length, 5, 'and keeps its last reading');
+  assert.deepEqual([p.shown().w1, p.shown().w2], ['16%', '8%'], 'drawn on 250 again');
 });
 
 test('3. the same medians never touch the page; a changed one changes only its own parts', async () => {
