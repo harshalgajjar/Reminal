@@ -185,7 +185,7 @@ function page() {
       // none on the relay while the direct channel carries the output (the
       // machine sends the relay nothing then: runSender).
       const out = m.program.slice(before);
-      if (out && !p.rtcCarries) back(s, { type: 'sealed', inner: 'data', seq: ++outSeq, payload: 'sealed:' + btoa(out) });
+      if (out && (!p.rtcCarries || clock < p.rtcStallUntil)) back(s, { type: 'sealed', inner: 'data', seq: ++outSeq, payload: 'sealed:' + btoa(out) });
     }
     if (f.type === 'term_ack') answer(() => ctx.onTermAck(f.stream, m.ack(f.stream), m.epoch, 0, []));
     if (f.type === 'term_link') {
@@ -213,9 +213,11 @@ function page() {
       const before = m.program.length;
       m.take(o.s, o.n, text(o.data));
       const out = m.program.slice(before);
-      if (out) timers.push({ at: after(p.delay), id: ++tid, f: () => { p.rtcIn(out); } });
+      if (out) timers.push({ at: Math.max(after(p.delay), p.rtcStallUntil), id: ++tid, f: () => { p.rtcIn(out); } });
     };
-    if (clock < p.stallUntil) timers.push({ at: p.stallUntil, id: ++tid, f: go }); else go();
+    // The direct channel stalls with the link (p.stallUntil) or alone (p.rtcStallUntil).
+    const until = Math.max(p.stallUntil, p.rtcStallUntil);
+    if (clock < until) timers.push({ at: until, id: ++tid, f: go }); else go();
   } };
   WebSocketStandIn.OPEN = 1; WebSocketStandIn.CONNECTING = 0; WebSocketStandIn.CLOSED = 3;
   ctx.WebSocket = WebSocketStandIn;
@@ -231,7 +233,7 @@ function page() {
   const settle = async () => { for (let i = 0; i < 12; i++) { await ctx.sendChain; await new Promise((r) => setImmediate(r)); } };
   const p = {
     ctx, m, socks, drawn, delay: 300, rtt: null, autoHandshake: false, dialMs: 0, lastIn: 0, settle, now: () => clock,
-    stallUntil: 0, rtcCarries: false,
+    stallUntil: 0, rtcStallUntil: 0, rtcCarries: false,
     // Something on the direct channel: as the page's term channel handler.
     rtcIn(out) {
       ctx.termInAt = clock;
@@ -427,6 +429,70 @@ test('heartbeat: a slow pong (the link stalled, then back) hedges at most once a
   await p.advance(20000);
   assert.ok(!old.closed, 'the old link, back, was closed');
   assert.ok(p.socks.length <= 2, 'at most one hedge: ' + p.socks.length);
+  noToast(p);
+});
+
+// The relay's own heartbeat while the direct channel carries (a 5G soak of
+// a released viewer): the relay socket died silently while the direct channel carried
+// every key; nothing hedged while it carried, so the dead relay sat there
+// ~105 s, and a 1.8 s direct-channel stall then had no live relay to fall
+// back on (echoes 8-11 s). The heartbeat watches the relay socket's own
+// inbound: ~10 s of relay silence, a light ping; a missed pong hedges the
+// relay in the background while the direct channel keeps carrying.
+async function rtcTyping(p, seconds) {
+  let typed = '';
+  for (let i = 0; i < seconds / 2; i++) { const c = String.fromCharCode(99 + (i % 24)); typed += c; await p.type(c, 2000); }
+  return typed;
+}
+
+test('relay heartbeat: the direct channel carrying, the relay silently dead: hedged within ~13 s, nothing closed', async () => {
+  const p = await joined();
+  const [old] = p.socks;
+  p.useRtc();
+  p.tick();
+  await p.advance(1000);
+  old.lose = true;                 // the relay socket dies silently
+  const dead = p.now(), lastIn = p.lastIn;
+  const typed = await rtcTyping(p, 20); // the direct channel carries every key and echo
+  assert.ok(p.socks.length >= 2, 'the dead relay was never renewed while the direct channel carried');
+  const at = p.dials()[0];
+  assert.ok(at - lastIn <= 13500, 'hedged ' + (at - lastIn) + ' ms after the relay last brought anything (' + (at - dead) + ' ms after it died)');
+  assert.deepEqual({ ...p.socks[1].sent[0] }, { type: 'auth', why: 'heartbeat' });
+  noToast(p);
+  await p.advance(5000);
+  typedOnce(p, 'ab' + typed);
+});
+
+test('relay heartbeat control: the direct channel carrying, the relay alive (pongs answered): no hedge', async () => {
+  const p = await joined();
+  p.useRtc();
+  p.tick();
+  const typed = await rtcTyping(p, 60);
+  assert.equal(p.socks.length, 1, 'a live relay was hedged: ' + p.dials());
+  assert.ok(p.socks[0].sent.some((f) => f.type === 'ping'), 'the relay was pinged while the direct channel carried');
+  typedOnce(p, 'ab' + typed);
+});
+
+test('relay heartbeat: a direct-channel stall after the relay was renewed: keys and echoes go on the new relay within about a round trip', async () => {
+  const p = await joined();
+  const [old] = p.socks;
+  p.useRtc();
+  p.tick();
+  await p.advance(1000);
+  old.lose = true;
+  let typed = await rtcTyping(p, 24);
+  assert.ok(p.socks.length >= 2 && p.ctx.ws === p.socks.at(-1) && p.ctx.authed && p.ctx.cryptoKey, 'the relay renewed and live');
+  await p.advance(5000);
+  p.rtcStallUntil = p.now() + 1800; // the direct channel stalls 1.8 s
+  const t0 = p.now(), before = p.drawn.length;
+  await p.type('Z', 10);
+  typed += 'Z';
+  await p.advance(2 * p.delay + 100);
+  const zAt = p.m.at.find((x) => x[0] === 'Z');
+  assert.ok(zAt && zAt[1] - t0 <= p.delay + 50, 'the key reached the machine on the new relay at once: ' + (zAt && zAt[1] - t0));
+  assert.ok(p.drawn.slice(before).includes('Z'), 'its echo came back on the new relay within about a round trip');
+  await p.advance(5000);
+  assert.equal(p.m.program, 'ab' + typed, 'every key once, in order');
   noToast(p);
 });
 
