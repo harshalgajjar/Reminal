@@ -108,7 +108,7 @@ function page() {
     document: { dispatchEvent() {}, getElementById() { return null; } }, Event: class {},
     window: { __demoMode: false }, DEBUG: false, ownsTerminal: true, viewerId: 'v1', term: { cols: 80, rows: 24 },
     // The connection (made by openSocket below).
-    ws: null, authed: false, agentLive: false, cryptoKey: null, sealState: null, keyComing: null, typeDiag: null,
+    ws: null, authed: false, agentLive: false, cryptoKey: null, sealState: null, keyComing: null, sealKept: null, typeDiag: null,
     earlyResume: null, droppedBeforeKey: null, keyExID: '', kexAttempts: new Set(), kexExID: '', kexInFlight: false,
     ownerAttempts: new Set(), ownerTimer: 0, keyByPin: false, connMachineKey: '', iOwnThisMachine: false, rtcRetryAt: 0, pakeBusyTries: 0,
     sessionId: 'AAAA1111', switchingTo: '', manualClose: false, fatal: false, helloShown: true, fatalWords: '', helloNoteEl: null,

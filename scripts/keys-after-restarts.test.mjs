@@ -47,15 +47,15 @@ const need = (name) => { const s = fnSrc(app, name); assert.ok(s, name + ' is in
 // A one-line const of app.js (an arrow function or a number), as it is.
 const line = (name) => { const m = app.match(new RegExp('\\n\\s*(const ' + name + ' = [^\\n]*;)')); assert.ok(m, name + ' is in app.js'); return m[1]; };
 const num = (name) => { const m = app.match(new RegExp('\\b' + name + ' = (\\d+)')); assert.ok(m, name + ' is in app.js'); return Number(m[1]); };
-// What the page does on agent_online for a machine it knows the tag of, as
-// app.js has it (from the wait for the tag to the forgetting of the caps).
+// What the page does on agent_online to its key and handshake state, as
+// app.js has it (from the machine key forgotten to the handshake started again).
 const onlineSrc = (() => {
-  const a = app.indexOf("const waitTag = msg.type === 'agent_online' && termProcWaitStart();");
-  assert.ok(a > 0, 'agent_online starts the wait for the tag');
-  const end = 'termCapsForget(); }';
-  const b = app.indexOf(end, a);
-  assert.ok(b > a, 'agent_online forgets the caps');
-  return app.slice(a, b + end.length);
+  const from = '// next handshake, and an ask still open is sent again after it.';
+  const a = app.indexOf(from);
+  assert.ok(a > 0, 'agent_online puts the key aside');
+  const b = app.indexOf('// Only when the kex_init auth_ok already sent cannot serve.', a);
+  assert.ok(b > a, 'then handshakes again');
+  return app.slice(a + from.length, b);
 })();
 
 const FUNCS = ['u8ToBase64', 'base64ToU8', 'send', 'deliverInput', 'holdInput', 'dropHeldInput', 'keepHeldFor', 'flushHeldInput', 'reholdRetry',
@@ -66,7 +66,8 @@ const FUNCS = ['u8ToBase64', 'base64ToU8', 'send', 'deliverInput', 'holdInput', 
   'termLinkFail', 'termLinkRelease', 'termContinue', 'termResendOld', 'termLinkHold', 'termLinkFlush', 'termProcGone', 'termProcWaiting',
   'termProcWaitStart', 'termProcTag', 'termProcWaitEnd', 'termAckCheck', 'termMergedPieces', 'termMergedDrop', 'termCapUndelivered'];
 const CONSTS = ['TERM_RESEND_MS', 'TERM_RESEND_MAX', 'LIVE_RESEND_MARGIN_MS', 'TERM_LINK_WAIT_MS', 'TERM_LINK_CAP_MS', 'TERM_LINK_DRAIN_MS',
-  'TERM_UNACKED_MAX', 'TERM_PROC_WAIT_MS', 'TERM_ACK_STALE_MS', 'TERM_UNDELIVERED_GROUPS', 'INPUT_HOLD_MS', 'INPUT_HOLD_BYTES', 'REHOLD_TRIES'];
+  'TERM_UNACKED_MAX', 'TERM_PROC_WAIT_MS', 'TERM_ACK_STALE_MS', 'TERM_UNDELIVERED_GROUPS', 'INPUT_HOLD_MS', 'INPUT_HOLD_BYTES', 'REHOLD_TRIES',
+  'KEY_SETTLE_CAP_MS'];
 
 // A stand-in machine: its process tag, the tags it carries on from (a hot
 // restart hands its counts over), its counts (stream -> last typed) and the
@@ -108,6 +109,7 @@ function page(sid = 'AAAA1111') {
     liveOrphans: [], termCaps: { sid: '', link: false, acks: false, epoch: '', from: [] }, termHs: { sid: '', kid: '' }, termLastSt: null, termLastSid: '',
     termProcWait: null, termProc: 1, termLastAckAt: 0, term: { cols: 80, rows: 24 },
     kexAttempts: new Set(), ownerAttempts: new Set(), kexExID: '', ownerCheckingSock: null, earlyResume: null,
+    sealKept: null, winStreamsNeedRestart: false, keyAskReset() {}, retryWebRTC() {},
     notes: [],
     updateHeldChip() {}, viewerNote: (s) => ctx.notes.push(s), dbg() {}, noteKeySent() {},
     encrypt: async (_k, d) => 'sealed:' + (typeof d === 'string' ? btoa(d) : ctx.u8ToBase64(d)),
@@ -116,6 +118,7 @@ function page(sid = 'AAAA1111') {
   let glue = 'function inputLive() { return !!(live && agentLive && authed && cryptoKey && ws && ws.readyState === 1); }\n';
   for (const n of ['termCapable', 'termAcking', 'termRunResendable']) glue += line(n).replace(/^const /, 'var ') + '\n';
   for (const n of FUNCS) glue += need(n) + '\n';
+  for (const n of ['sealKeepStart', 'sealKeptDrop', 'sealDrop', 'sealSettle', 'sealKeptResend']) glue += need(n) + '\n';
   glue += 'function agentOnline(msg) {\n' + onlineSrc + '\n}\n';
   // A swap's kept socket (make before break): none here.
   glue += 'var mbbPrev = null;\n';
@@ -182,9 +185,9 @@ function page(sid = 'AAAA1111') {
       const stream = ++m.nextStream;
       if (!sameKey || !m.kid) m.kid = 'k' + stream;
       ctx.ws = sock();
-      ctx.sealState = { stream, numbers: true, inAt: 0, inLast: 0, agentAt: 0, kid: m.kid };
-      ctx.cryptoKey = 'K' + stream;
-      ctx.termOnHandshake(ctx.sealState);
+      // Installed as completeKex does (sealSettle): a socket of its own here,
+      // so a state kept over agent_online is never this one's.
+      ctx.sealSettle({ stream, numbers: true, inAt: 0, inLast: 0, agentAt: 0, kid: m.kid }, 'K' + stream);
       await p.settle();
       return stream;
     },

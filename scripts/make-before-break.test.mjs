@@ -100,7 +100,7 @@ function page({ last = 10 } = {}) {
     WebSocket: WebSocketStandIn,
     window: {}, DEBUG: false, ownsTerminal: true, viewerId: 'v1', snapPartsOff: false,
     // The connection: live, keyed, its machine there.
-    ws: old, authed: true, agentLive: true, cryptoKey: 'K1', sealState: null, keyComing: null, typeDiag: null,
+    ws: old, authed: true, agentLive: true, cryptoKey: 'K1', sealState: null, keyComing: null, sealKept: null, typeDiag: null,
     handshakeSock: old, earlyResume: null, droppedBeforeKey: null, keyExID: 'x1', unparkProbe: null,
     kexAttempts: new Set(), kexExID: '', kexInFlight: false, ownerAttempts: new Set(), ownerTimer: 0,
     keyByPin: false, connMachineKey: '', iOwnThisMachine: false, rtcRetryAt: 0, pakeBusyTries: 0,
