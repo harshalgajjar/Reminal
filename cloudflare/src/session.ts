@@ -761,6 +761,16 @@ export class SessionRoom {
         if (prior === ws) continue;
         const att = prior.deserializeAttachment() as Attachment;
         if (att?.rejected) continue;
+        // A prior agent socket is marked first (Attachment.superseded): the
+        // runtime has no way to drop one at once, and lists it until its
+        // close completes, which behind a dead path is minutes. Marked, it is
+        // no agent to the room: what it still says is dropped (it would reach
+        // every viewer), and its close or error changes nothing. A tunnel
+        // socket keeps its own bookkeeping for its close (its requests fail,
+        // its visitors end) and carries only what rides its tunnelId.
+        if (attachment.role === "agent") {
+          try { prior.serializeAttachment({ ...att, rejected: true, superseded: true } satisfies Attachment); } catch { /* already gone */ }
+        }
         try {
           prior.send(JSON.stringify({ type: "error", error: "superseded by a fresh agent connection" }));
           prior.close(4000, "superseded");

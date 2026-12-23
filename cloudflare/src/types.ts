@@ -5,6 +5,12 @@ export type Attachment = {
   // closing; webSocketClose must skip the normal presence-cleanup path for
   // them so they don't disturb the legitimate peer.
   rejected?: boolean;
+  // superseded, on an agent socket: a fresh connection of the same agent
+  // authenticated, and this one was told so and closed. It is rejected from
+  // then on too: behind a dead path its close can take minutes to finish,
+  // and the runtime lists it until then, so the mark (kept in the attachment,
+  // which outlasts the room sleeping) is what keeps it out of the room.
+  superseded?: boolean;
   // streamId is set only on role === "visitor" sockets — a proxied WebSocket
   // through `reminal expose`. It correlates the visitor's socket with the
   // backend connection the agent dialed, so frames route to the right peer.
