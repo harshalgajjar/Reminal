@@ -16131,6 +16131,11 @@
     // that process's tag (epoch: the offer's termEpoch, or the first ack's e).
     let termCaps = { sid: '', link: false, acks: false, epoch: '', from: [] };
     let termLastSt = null, termLastSid = '';  // the handshake state that last numbered input, and its session
+    // The session key (its digest) of this page's last handshake, and its
+    // session: whatever was typed on it (termLastSt is set only once a key is
+    // numbered), so a handshake under the same key after agent_online is
+    // known as the same process on a fresh page's first flap too.
+    let termHs = { sid: '', kid: '' };
     const termCapable = () => !!(termCaps.link && termCaps.sid === sessionId);
     const termAcking = () => !!(termCaps.acks && termCaps.sid === sessionId);
     // The offer: what this machine takes, and its process's tag. Another tag
@@ -16306,7 +16311,9 @@
       // Said here, as the handshake opens, never waited for from an offer:
       // with no direct channel (?p2p=0, a network that blocks it) none comes,
       // and the wait ran out into the chip, every later key queued behind it.
-      if (termProcWaiting() && termProcWait.kid && st.kid === termProcWait.kid) {
+      const same = termProcWaiting() && termProcWait.kid && st.kid === termProcWait.kid;
+      termHs = { sid: sessionId, kid: st.kid || '' };
+      if (same) {
         termCaps = Object.assign({}, termProcWait.caps, { sid: sessionId });
         st.termEpoch = termCaps.epoch;
         termAskAcks(st);
@@ -16516,9 +16523,11 @@
       if (termProcWait) clearTimeout(termProcWait.timer);
       // kid: the session key the process had (its digest); caps: what it
       // takes, kept for the handshake that shows it is the same (termOnHandshake).
-      const kst = sealState || termLastSt;
+      // The last handshake's (termHs), typed on or not: the one the process
+      // would have, not the last that numbered a key (termLastSt may be older).
+      const kid = (sealState && sealState.kid) || (termHs.sid === sessionId && termHs.kid) || (termLastSt && termLastSt.kid) || '';
       termProcWait = { sid: sessionId, epoch: termCaps.epoch, at: Date.now(), timer: setTimeout(() => termProcWaitEnd(false), TERM_PROC_WAIT_MS),
-        kid: (kst && kst.kid) || '', caps: Object.assign({}, termCaps, { from: (termCaps.from || []).slice() }) };
+        kid, caps: Object.assign({}, termCaps, { from: (termCaps.from || []).slice() }) };
       return true;
     }
     // A tag on an ack or a link answer while waiting may only say that another
