@@ -97,7 +97,13 @@ async function page() {
   glue += handlerSrc() + '\n';
   // A socket kept through a make-before-break swap, with its own sealer.
   glue += constSrc('MBB_KEEP_MS') + '\nvar mbbPrev = null, switchingTo = null;\n';
-  for (const n of ['mbbKeep', 'mbbDrop', 'mbbOnMessage']) glue += need(n) + '\n';
+  // mbbKeep records the kept connection's handshake state into prev (so it can
+  // be itself again if it answers first); these globals were added by the
+  // swap/hedge work after this test was first written. Declare them so the
+  // extracted mbbKeep can read them; their values do not affect what this test
+  // checks (the kept frame is opened, not skipped; the new socket unmoved).
+  glue += 'var keyByPin = false, iOwnThisMachine = false, connMachineKey = "", keyExID = "", hedgeSince = 0;\n';
+  for (const n of ['mbbKeep', 'mbbDrop', 'mbbOnMessage', 'mbbLive', 'mbbKeysGo', 'mbbTypeKey', 'mbbLinkAnswered', 'mbbCanRevert', 'mbbRevert']) glue += need(n) + '\n';
   // Every decode counted.
   glue += 'var __b64 = base64ToU8; base64ToU8 = function (s) { __count.b64++; return __b64(s); };\n';
   ctx.__count = count;
