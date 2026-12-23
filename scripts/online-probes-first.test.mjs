@@ -48,7 +48,9 @@ const changeM = app.match(/nc\.addEventListener\('change', (\(\) => (?:\{[\s\S]*
 
 const PAGE = ['socketDead', 'openSocket', 'wireSocket', 'linkOffline', 'linkNewNetwork', 'linkTypeChanged', 'fastReconnect', 'probeSocket',
   'probeDeadline', 'directCarries', 'noteInbound', 'linkNote', 'cancelDial'];
-const MBB = ['mbbKeep', 'mbbDrop', 'mbbOnMessage'];
+// Helpers some builds of the page have and others do not: lifted when there.
+const OPTIONAL_PAGE = ['silenceOver'];
+const MBB = ['mbbKeep', 'mbbDrop', 'mbbOnMessage', 'mbbCanRevert', 'mbbRevert'];
 
 function page() {
   let clock = 1_000_000, tid = 0;
@@ -81,7 +83,7 @@ function page() {
     sessionId: 'S1', switchingTo: '', manualClose: false, fatal: false, helloShown: true,
     reconnectMessagePending: false, winStreamsNeedRestart: false, backoffMs: 1000, reconnectTimer: null, dialTimer: null,
     DIAL_TIMEOUT_MS: 1e9, lastDialMs: 0, observedRTT: 0, lastPingAt: 0,
-    probe: null, echoWatch: 0, unechoed: 0, silence: null, wsRtt: 0, rtcTerm: null, termInAt: 0,
+    probe: null, echoWatch: 0, unechoed: 0, silence: null, nextDialWhy: '', hedgeSince: 0, lastInAt: 0, setBtnDisconnect: () => {}, keyExID: '', liveOrphans: [], typedLedgerChanged: () => {}, wsRtt: 0, rtcTerm: null, termInAt: 0,
     linkRtts: [], linkStalls: [], notShownTimer: 0, linkType: 'wifi',
     lastSeq: 10, snapAsm: null, snapLive: null, snapPartsOff: false, mbbPrev: null, resumeHold: null,
     dbg: noop, diag: noop, liveLost: noop, viewerNote: noop, cancelReconnect() { ctx.reconnectTimer = null; },
@@ -97,6 +99,7 @@ function page() {
     ', LINK_SAMPLE_CAP_MS = ' + constOf('LINK_SAMPLE_CAP_MS') + ', MBB_KEEP_MS = ' + constOf('MBB_KEEP_MS') + ';\n';
   for (const n of PAGE) glue += need(n) + '\n';
   for (const n of MBB) glue += fnSrc(app, n) + '\n';
+  for (const n of OPTIONAL_PAGE) glue += fnSrc(app, n) + '\n';
   for (const n of ['mbbLive', 'mbbKeysGo', 'mbbTypeKey', 'mbbLinkAnswered']) glue += fnSrc(app, n) + '\n';
   assert.ok(onlineM, "the session link's 'online' handler is in app.js");
   assert.ok(changeM, "the session link's network-kind change handler is in app.js");

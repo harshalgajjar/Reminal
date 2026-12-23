@@ -102,6 +102,13 @@ jobs:
       - name: Test 'online' probes the open socket first
         run: node --test scripts/online-probes-first.test.mjs
 
+      # A silent key's socket is hedged (a new one dialled, the old kept) past
+      # 3x the link's p90, never closed; inbound ends the silence and there is
+      # no "may not have reached" toast on a hedge (judge functions from
+      # app.js): plain Node.
+      - name: Test the no-echo judge hedges and never closes a working link
+        run: node --test scripts/judge-hedge.test.mjs
+
       # A covered terminal says it is away though it has no size to report,
       # and again when asked after a leave or on a re-attach (the page's
       # report lifted from app.js): plain Node.

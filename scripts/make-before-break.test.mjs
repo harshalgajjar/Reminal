@@ -62,7 +62,7 @@ const PAGE = ['socketDead', 'openSocket', 'wireSocket', 'startSessionFlow', 'lin
   'resumeHoldStart', 'resumeHoldEnd', 'resumeHoldTake', 'resumeHoldRelease', 'drawEntry',
   'sendInput', 'inputLive', 'holdInput', 'dropHeldInput', 'flushHeldInput', 'deliverInput', 'send', 'reholdRetry', 'cancelDial'];
 // The make-before-break part (absent from a page without it).
-const MBB = ['mbbKeep', 'mbbDrop', 'mbbOnMessage', 'mbbLive', 'mbbKeysGo', 'mbbTypeKey', 'mbbLinkAnswered'];
+const MBB = ['mbbKeep', 'mbbDrop', 'mbbOnMessage', 'mbbLive', 'mbbKeysGo', 'mbbTypeKey', 'mbbLinkAnswered', 'mbbCanRevert', 'mbbRevert'];
 
 const enc = new TextEncoder(), dec = new TextDecoder();
 
@@ -107,7 +107,7 @@ function page({ last = 10 } = {}) {
     sessionId: 'S1', switchingTo: '', manualClose: false, fatal: false, helloShown: true, fatalWords: '',
     reconnectMessagePending: false, winStreamsNeedRestart: false, backoffMs: 1000, reconnectTimer: null, dialTimer: null,
     DIAL_TIMEOUT_MS: 10000, lastDialMs: 0, observedRTT: 0, lastPingAt: 0, staleScreen: false, redialNow: false,
-    probe: null, echoWatch: 0, unechoed: 0, silence: null,
+    probe: null, echoWatch: 0, unechoed: 0, silence: null, nextDialWhy: '', hedgeSince: 0, lastInAt: 0, setBtnDisconnect: () => {}, typedLedgerChanged: () => {},
     lastSeq: last, termSeq: 0, wsDataStarted: 0, awaitingSnapshotUntil: 0, snapAsm: null, snapLive: null, bytesReceived: 0,
     // Keys.
     inputSerial: 0, heldInput: [], heldBytes: 0, heldSince: 0, heldOverflow: false, heldLateTimer: 0,
@@ -226,37 +226,36 @@ test('(2) without numbered input, keys typed during the switch are held and arri
   assert.equal(keysOf(p.keysOn(p.old)) + keysOf(p.keysOn(n1)), 'abcd');
 });
 
-test('(3) output from both sockets during the overlap is drawn once, in order', async () => {
+// (3) The old socket answering before the new one has its key (the owner's
+// rule: the judge never closes a working link): the old connection is the
+// page's again and the new one is dropped; its output drawn once, in order.
+test('(3) the old socket answers first: it stays the page\'s, the new one is dropped, its output drawn in order', async () => {
   const p = page({ last: 10 });
   p.ctx.socketDead('no echo', 9000);
   await p.open('new1');
   const n1 = p.sock('new1');
   const resume = n1.sent.find((m) => m.type === 'resume');
   assert.equal(resume && resume.from_seq, 10, 'the new socket resumes from the last entry drawn');
-  // The old socket still brings what the machine sent it.
   await p.entry(p.old, 11, 'K1');
+  assert.equal(p.ctx.ws, p.old, 'the old socket is the page\'s again');
+  assert.ok(n1.closed, 'the new one dropped');
+  assert.ok(!p.old.closed, 'the old one never closed');
+  assert.equal(p.ctx.cryptoKey, 'K1', 'with its own key');
   await p.entry(p.old, 12, 'K1');
-  assert.equal(p.text(), run(11, 12), 'what the old socket still brings is drawn while the new one is made');
-  await p.keyed();
-  // On the new one: live output that overtook the replay, then the replay.
-  await p.entry(n1, 15, 'K2');
-  for (let s = 11; s <= 15; s++) await p.entry(n1, s, 'K2');
-  await p.entry(n1, 16, 'K2');
-  assert.equal(p.text(), run(11, 16), 'every entry once, in order (drawn: ' + JSON.stringify(p.text()) + ')');
+  await p.entry(p.old, 13, 'K1');
+  assert.equal(p.text(), run(11, 13), 'every entry once, in order (drawn: ' + JSON.stringify(p.text()) + ')');
 });
 
-test('(3) an entry from the old socket while the new one\'s replay is owed fills the gap in order', async () => {
+test('(3) the new socket live first: the old one is let go, as make before break does', async () => {
   const p = page({ last: 10 });
   p.ctx.socketDead('no echo', 9000);
   await p.open('new1');
-  await p.entry(p.old, 11, 'K1');
-  await p.entry(p.old, 13, 'K1');   // 12 lost on the old socket
-  await p.entry(p.old, 12, 'K1');
-  assert.equal(p.text(), run(11, 13), 'the old socket\'s entries drawn in order meanwhile: ' + JSON.stringify(p.text()));
   await p.keyed();
   const n1 = p.sock('new1');
-  for (let s = 11; s <= 14; s++) await p.entry(n1, s, 'K2');
-  assert.equal(p.text(), run(11, 14), 'drawn: ' + JSON.stringify(p.text()));
+  assert.ok(p.old.closed, 'the old one let go once the new one is live');
+  assert.equal(p.ctx.ws, n1);
+  for (let s = 11; s <= 13; s++) await p.entry(n1, s, 'K2');
+  assert.equal(p.text(), run(11, 13), 'drawn: ' + JSON.stringify(p.text()));
 });
 
 test('(4) control: given up as offline, the socket is closed first and dialled as before', async () => {
@@ -309,4 +308,26 @@ test('(5) a kept socket let go before the new one came (the cap): the break is s
   assert.ok(p.said.some((s) => /^overlay: Reconnecting/.test(s)), 'the break shown once the kept socket went: ' + JSON.stringify(p.said));
   await p.keyed();
   assert.ok(p.said.includes('note: Reconnected to S1'), 'and its end said: ' + JSON.stringify(p.said));
+});
+
+// (6) Why it redialled, said in the new socket's first message (auth, an
+// optional field the relay keeps): the relay tells the machine with the old
+// socket's close, so its log says why viewers' sockets go (viewerCloseLine).
+for (const why of ['no echo', 'back', 'offline']) {
+  test(`(6) a socket given up (${why}): the new one's first message says why`, async () => {
+    const p = page();
+    p.ctx.socketDead(why, 9000);
+    await p.open('new1');
+    const first = p.sock('new1').sent[0];
+    assert.deepEqual({ ...first }, { type: 'auth', why }, 'its first message: ' + JSON.stringify(first));
+  });
+}
+
+test('(6) control: a dial for no reason given (a first connect) sends auth as before, and a reason is said once', async () => {
+  const p = page();
+  p.ctx.socketDead('no echo', 9000);
+  await p.open('new1');
+  p.ctx.openSocket(); // another dial, by the page's other paths
+  await p.open('new2');
+  assert.deepEqual({ ...p.sock('new2').sent[0] }, { type: 'auth' }, 'no reason carried over to a later dial');
 });

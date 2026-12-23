@@ -3966,6 +3966,12 @@ func (a *Agent) runReader(conn *websocket.Conn, cursorCh chan uint64) error {
 			a.viewerSizeMu.Unlock()
 			a.viewerJoined()
 		case protocol.TypeClosed:
+			// Why it went, on one line (the relay's code, reason and idle time,
+			// and the page's reasons for that socket and for the one after
+			// it): a silent socket on a phone's link told from a page closed
+			// on purpose. In the session's events log (its only log; bounded),
+			// never on the host's terminal.
+			session.LogRestore(a.sessionID, "%s", viewerCloseLine(msg))
 			// The count this close drops from, read first: the last viewer's
 			// branch below forgets the sizes and the count with them
 			// (resetViewerSize), and read after it, it was always 0, so the

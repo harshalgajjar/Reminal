@@ -66,7 +66,7 @@ const TERM = ['termNumber', 'termRemember', 'termRekey', 'termResend', 'liveLost
   'termProcWaitStart', 'termProcTag', 'termProcWaitEnd', 'termAckCheck', 'termMergedPieces', 'termMergedDrop', 'termCapUndelivered',
   'onTermLinkAnswer'];
 // Helpers some builds of the page have and others do not: lifted when there.
-const OPTIONAL = ['undeliveredWaitsHere', 'queueBehindUndelivered', 'heldIsText', 'mbbKeysGo', 'mbbTypeKey', 'mbbLive', 'mbbLinkAnswered'];
+const OPTIONAL = ['undeliveredWaitsHere', 'queueBehindUndelivered', 'heldIsText', 'mbbKeysGo', 'mbbTypeKey', 'mbbLive', 'mbbLinkAnswered', 'mbbCanRevert', 'mbbRevert'];
 const CONSTS = ['TERM_RESEND_MS', 'TERM_RESEND_MAX', 'LIVE_RESEND_MARGIN_MS', 'TERM_LINK_WAIT_MS', 'TERM_LINK_CAP_MS', 'TERM_LINK_DRAIN_MS',
   'TERM_UNACKED_MAX', 'TERM_PROC_WAIT_MS', 'TERM_ACK_STALE_MS', 'TERM_UNDELIVERED_GROUPS', 'INPUT_HOLD_MS', 'INPUT_HOLD_BYTES', 'REHOLD_TRIES',
   'MBB_KEEP_MS'];
@@ -114,7 +114,7 @@ function page() {
     sessionId: 'AAAA1111', switchingTo: '', manualClose: false, fatal: false, helloShown: true, fatalWords: '', helloNoteEl: null,
     reconnectMessagePending: false, winStreamsNeedRestart: false, backoffMs: 1000, reconnectTimer: null, dialTimer: null,
     DIAL_TIMEOUT_MS: 1e9, lastDialMs: 0, observedRTT: 0, lastPingAt: 0, staleScreen: false,
-    probe: null, echoWatch: 0, unechoed: 0, silence: null,
+    probe: null, echoWatch: 0, unechoed: 0, silence: null, nextDialWhy: '', hedgeSince: 0, lastInAt: 0, setBtnDisconnect: () => {},
     lastSeq: 10, termSeq: 0, wsDataStarted: 0, awaitingSnapshotUntil: 0, snapAsm: null, snapLive: null, snapPartsOff: false,
     resumeHold: null, mbbPrev: null,
     // Keys.

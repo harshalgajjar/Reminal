@@ -7,11 +7,12 @@
 // 3 s of silence, dialled again and sent the whole screen down the same slow
 // link: "Reconnecting", "the last character you typed may not have reached
 // the session", at every stall. Now:
-//   - a stall of a few seconds is waited out (light pings meanwhile);
-//   - a socket that is really gone is given up once several pings went
-//     unanswered and the silence is past what the link has shown it needs;
-//   - a link shown steady gets a short wait, so a dead one there is noticed
-//     soon; a link that stalled and came back gets a longer one;
+//   - a stall of a few seconds is waited out (light pings meanwhile), and
+//     learnt once it comes back;
+//   - the judge never closes a socket (the owner's rules, traces from
+//     a released viewer): past a few round trips it dials a new one alongside and keeps
+//     the old (a hedge, judge-hedge.test.mjs); no hedge allowed, it pings on;
+//   - a key sent while output streams anyway is no round trip;
 //   - the browser's own word (offline, online, another kind of network) has
 //     the socket asked at once, a quick probe: given up only if it does not
 //     answer, and then kept while the new one is made. A phone's 'offline'
@@ -42,9 +43,10 @@ function fnSrc(src, name) {
   }
   throw new Error(name + ': no end');
 }
-const consts = [...app.matchAll(/\n\s*(const (?:LINK_|RELAY_SILENT_MAX)[^\n]*;)/g)].map((m) => m[1].replace(/^const /, 'var ')).join('\n');
+const consts = [...app.matchAll(/\n\s*(const (?:LINK_|RELAY_SILENT_MAX|HEDGE_)[^\n]*;)/g)].map((m) => m[1].replace(/^const /, 'var ')).join('\n');
 const FNS = ['linkNote', 'linkP99', 'linkStable', 'linkDeadAfter', 'probeDeadline', 'silenceStep', 'linkOffline', 'linkNewNetwork',
-  'noteInbound', 'directCarries', 'probeSocket', 'noteKeySent', 'socketDead', 'fastReconnect', 'linkTypeChanged'];
+  'noteInbound', 'directCarries', 'probeSocket', 'noteKeySent', 'socketDead', 'fastReconnect', 'linkTypeChanged',
+  'linkRttP90', 'hedgeAfter', 'hedgeAllowed', 'socketHedge', 'silenceOver', 'noteDirectInbound'];
 
 // A page with one live socket; time is the test's.
 function page() {
@@ -63,6 +65,7 @@ function page() {
     rtcTerm: null, termInAt: 0, sealState: null, notShownTimer: 0, chipRefreshThrottled() {},
     authed: true, agentLive: true, helloShown: true, reconnectMessagePending: false, winStreamsNeedRestart: false, backoffMs: 1000,
     linkRtts: [], linkStalls: [], silence: null, linkType: '',
+    hedgeTimes: [], hedgeSince: 0, lastInAt: 0, nextDialWhy: '', cryptoKey: 'K1', lastSeq: 10, mbbPrev: null, switchingTo: '', keyByPin: false,
     liveLost() {}, dbg() {}, cancelReconnect() {},
     viewerNote: (t) => notes.push(t),
     openSocket: () => { dials.push(clock); ctx.ws = sock(); },
@@ -94,42 +97,67 @@ function page() {
   return p;
 }
 
+// The judge never closes a socket (the owner's rules): past hedgeAfter it
+// dials a new one alongside and keeps the old (judge-hedge.test.mjs for the
+// old answering first). Here the stand-in openSocket only counts the dial.
+// A hedge not allowed (its backoff never over): the silence goes on, pinged.
+const noHedge = (p) => { p.ctx.hedgeTimes = [Number.MAX_SAFE_INTEGER]; };
+
 for (const stall of [3000, 4000, 5000]) {
-  test(`a key typed into a ${stall / 1000} s stall on a phone's link is waited out: no redial, nothing said lost`, () => {
+  test(`a key typed into a ${stall / 1000} s stall on a phone's link: never closed, at most one hedge, nothing said lost`, () => {
     const p = page();
     p.key();
     p.advance(stall);
     p.inbound();
     p.advance(30000);
-    assert.deepEqual(p.dials, [], 'redialled during a ' + stall + ' ms stall');
+    assert.ok(p.dials.length <= 1, 'more than one new socket during a ' + stall + ' ms stall: ' + p.dials);
+    assert.deepEqual(p.closed, [], 'the stalled socket closed');
+    assert.deepEqual(p.notes, []);
+    assert.ok(p.pings.length >= 1, 'a light ping went meanwhile: ' + p.pings.length);
+  });
+  test(`with no hedge allowed, a ${stall / 1000} s stall is waited out: no redial, pinged, learnt`, () => {
+    const p = page();
+    noHedge(p);
+    p.key();
+    p.advance(stall);
+    p.inbound();
+    p.advance(30000);
+    assert.deepEqual(p.dials, []);
     assert.deepEqual(p.notes, []);
     assert.ok(p.pings.length >= 2, 'light pings went meanwhile: ' + p.pings.length);
+    assert.ok(p.ctx.linkStalls.includes(stall), 'the stall that came back is learnt: ' + JSON.stringify(p.ctx.linkStalls));
   });
 }
 
-test('a socket really gone is given up, after unanswered pings, within the link\'s deadline', () => {
+test('a socket really gone: a new one is dialled alongside within about a second, the old one never closed', () => {
   const p = page();
   p.key();
   p.advance(30000);
-  assert.equal(p.dials.length, 1, 'never given up');
-  assert.ok(p.dials[0] >= 8000 && p.dials[0] <= 10000, 'given up at ' + p.dials[0] + ' ms (unknown link: the mobile floor, 8 s)');
-  assert.ok(p.pings.filter((t) => t < p.dials[0]).length >= 3, 'after at least 3 unanswered pings');
-  assert.match(p.notes[0] || '', /the last 1 character you typed may not have reached the session/);
+  assert.equal(p.dials.length, 1, 'dialled once');
+  assert.ok(p.dials[0] >= 1000 && p.dials[0] <= 1500, 'dialled at ' + p.dials[0] + ' ms');
+  assert.deepEqual(p.closed, [], 'the judge closed a socket');
+  assert.deepEqual(p.notes, [], 'a hedge says nothing lost (the old may yet answer)');
 });
 
-test('a steady desk link: a dead socket is noticed soon (short learned deadline)', () => {
+test('with no hedge allowed, the judge never gives a silent socket up: it pings on', () => {
   const p = page();
-  p.steady(10, 40);            // ten quick round trips, no stall
-  const at = p.now();
+  noHedge(p);
   p.key();
   p.advance(30000);
-  assert.equal(p.dials.length, 1);
-  const took = p.dials[0] - at;
-  assert.ok(took >= 3000 && took <= 4500, 'given up after ' + took + ' ms (steady link: 3 s floor, 3 pings at 1, 2, 4 s)');
+  assert.deepEqual(p.dials, []);
+  assert.deepEqual(p.closed, []);
+  assert.ok(p.pings.length >= 6, 'pinged on: ' + p.pings.length);
+});
+
+test('a busy session: keys answered by output already streaming are not round trips (the link not taken as steady)', () => {
+  const p = page();
+  for (let i = 0; i < 12; i++) { p.inbound(); p.advance(50); p.key(); p.advance(30); p.inbound(); p.advance(400); }
+  assert.ok(!p.ctx.linkRtts.some((x) => x <= 30), 'busy samples learnt as round trips: ' + JSON.stringify(p.ctx.linkRtts));
 });
 
 test('a link that stalled and came back gets a longer wait: a 7 s stall after a 6 s one is waited out', () => {
   const p = page();
+  noHedge(p);
   p.key(); p.advance(6000); p.inbound(); p.advance(500); // a 6 s stall, came back
   p.key(); p.advance(7000); p.inbound();
   p.advance(30000);
@@ -194,6 +222,7 @@ test('control: offline, and the socket really died: given up after the probe\'s 
 
 test('late answers are learnt, capped: a 12 s stall after a 7 s one is waited out, and counted as 10 s', () => {
   const p = page();
+  noHedge(p);
   p.key(); p.advance(7000); p.inbound(); p.advance(500);  // a late answer, under the 8 s floor
   assert.ok(p.ctx.linkRtts.includes(7000), 'learnt: ' + JSON.stringify(p.ctx.linkRtts));
   p.key(); p.advance(12000); p.inbound();                // the wait it learnt (3 x 7 s) covers it
