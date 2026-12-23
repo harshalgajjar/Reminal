@@ -9577,25 +9577,76 @@
     // The network back or the page shown again (fast: it may well be dead,
     // and a new one is dialled soon); else the link's own judgement.
     function probeDeadline(fast) { return fast ? Math.max(1500, 2 * (wsRtt || 0) + 1000) : linkDeadAfter(); }
-    // One step of a key's silence: a ping when the ladder says, and the
-    // socket given up once the link says it is dead.
+    // ---- The judge hedges, it never closes ----
+    // A phone's link (412 Android, a busy session, netem and stalls) showed
+    // every drop was this judge: it gave up (closed, or swapped and said
+    // "may not have reached") links that were already back, or that the
+    // direct channel was carrying, and the screen and the keys waited on a
+    // new connection each time. So (the owner's rules):
+    //   - the judge never closes a socket. Past hedgeAfter (three of the
+    //     link's usual round trips, p90, so one slow sample does not push it
+    //     out; at least HEDGE_MIN_MS, at most HEDGE_MAX_MS) it dials a new
+    //     one alongside and keeps the old (make before break, mbbKeep). The
+    //     old answering first stays the page's and the new is dropped
+    //     (mbbRevert); the new live first, the old is let go as before;
+    //   - while the direct channel carries keys and echoes, relay silence is
+    //     not death: inbound there ends a key's silence (noteDirectInbound),
+    //     and no hedge goes while it carries (directCarries);
+    //   - never a storm: at most one in flight (none while a swap is under
+    //     way), none within HEDGE_BACKOFF_MS of the last, and a page keyed by
+    //     PIN at most HEDGE_PIN_MAX in HEDGE_PIN_WINDOW_MS (each new socket
+    //     spends a PIN handshake: the relay paces them per address, 10 then
+    //     one a minute, and the machine, 8 then one every 10 s). Refused, the
+    //     silence goes on (pings), asked again at its next step.
+    const HEDGE_MIN_MS = 1000, HEDGE_RTT_K = 3, HEDGE_MAX_MS = 3000, HEDGE_BACKOFF_MS = 10000;
+    const HEDGE_PIN_MAX = 3, HEDGE_PIN_WINDOW_MS = 300000;
+    let hedgeTimes = [];  // when the last hedges went (HEDGE_PIN_WINDOW_MS of them)
+    let hedgeSince = 0;   // when the silence a socket was given up in began (mbbRevert learns it)
+    let lastInAt = 0;     // when anything last came in on the page's socket
+    function linkRttP90() {
+      if (!linkRtts.length) return 0;
+      const s = linkRtts.slice().sort((a, b) => a - b);
+      return s[Math.min(s.length - 1, Math.floor(s.length * 0.9))];
+    }
+    function hedgeAfter() { return Math.min(HEDGE_MAX_MS, Math.max(HEDGE_MIN_MS, HEDGE_RTT_K * linkRttP90())); }
+    function hedgeAllowed() {
+      if (manualClose || fatal || !helloShown || switchingTo || mbbPrev) return false;
+      // Only a socket make before break keeps (mbbKeep): else a hedge would
+      // close one that may be alive.
+      if (!ws || ws.readyState !== WebSocket.OPEN || !cryptoKey || !(lastSeq > 0)) return false;
+      if (directCarries()) return false; // the terminal is on the direct channel
+      const now = Date.now(), last = hedgeTimes.length ? hedgeTimes[hedgeTimes.length - 1] : -Infinity;
+      if (now - last < HEDGE_BACKOFF_MS) return false;
+      if (keyByPin && hedgeTimes.filter((t) => now - t < HEDGE_PIN_WINDOW_MS).length >= HEDGE_PIN_MAX) return false;
+      return true;
+    }
+    // A new socket dialled alongside the page's own, which is kept. False:
+    // none may go now (hedgeAllowed).
+    function socketHedge(why, waited) {
+      if (!hedgeAllowed()) return false;
+      const now = Date.now();
+      hedgeTimes.push(now);
+      while (hedgeTimes.length > 1 && now - hedgeTimes[0] > HEDGE_PIN_WINDOW_MS) hedgeTimes.shift();
+      socketDead(why, waited, true);
+      return true;
+    }
+    // One step of a key's silence: a ping when the ladder says, and a hedge
+    // once it is past hedgeAfter (asked again each step while refused).
     function silenceStep() {
       echoWatch = 0;
       const s = silence;
       if (!s || ws !== s.sock || manualClose || fatal) return;
-      const now = Date.now(), quiet = now - s.since, dead = linkDeadAfter();
-      if (s.pings >= LINK_PINGS_UNANSWERED && quiet >= dead && !(directCarries() && quiet < RELAY_SILENT_MAX)) {
-        silence = null;
-        socketDead('no echo', quiet);
-        return;
-      }
+      const now = Date.now(), quiet = now - s.since;
       const due = () => s.pings < LINK_PING_LADDER.length ? LINK_PING_LADDER[s.pings] : s.lastPing - s.since + LINK_PING_EVERY_MS;
       if (quiet >= due()) {
         try { s.sock.send(JSON.stringify({ type: 'ping' })); } catch (_) {}
         s.pings++; s.lastPing = now;
       }
-      const wait = Math.min(due(), Math.max(dead, quiet + 1)) - quiet;
-      echoWatch = setTimeout(silenceStep, Math.max(50, wait));
+      const hedgeAt = hedgeAfter();
+      if (quiet >= hedgeAt && socketHedge('no echo', quiet)) return;
+      // Refused (a guard): asked again within a second, the pings going on.
+      const next = Math.min(due(), quiet >= hedgeAt ? quiet + 1000 : hedgeAt);
+      echoWatch = setTimeout(silenceStep, Math.max(50, next - quiet));
     }
     // The browser's own word (offline, online, another kind of network): an
     // open socket is asked at once (probeSocket 'back', the fast deadline)
@@ -9620,20 +9671,37 @@
     function linkTypeChanged(t) {
       if (t && linkType && t !== linkType) { linkType = t; linkNewNetwork(); } else if (t) linkType = t;
     }
-    function noteInbound(sock) {
-      if (sock !== ws) return;
-      if (sealState) sealState.inAt = Date.now();
-      if (notShownTimer) chipRefreshThrottled(); // the echo clears "not shown yet" (throttled to <=1/250ms)
+    // A key's silence over (anything back on the page's socket, or on the
+    // direct channel): how long it took is a round trip of the link; one
+    // long enough to have been a stall, a silence that came back. A key sent
+    // while output was streaming anyway (a busy session: silence.busy) is
+    // not a round trip: what came back was the stream, not its answer, and
+    // such near-zero samples kept the link "steady" (linkStable) and its
+    // threshold at the floor, however it stalled. Its stall, though, is real
+    // and learned.
+    function silenceOver(own) {
       unechoed = 0;
-      // A key's silence over: how long it took is a round trip of the link;
-      // one long enough to have been a stall, a silence that came back.
       if (echoWatch) { clearTimeout(echoWatch); echoWatch = 0; }
-      if (silence && silence.sock === sock) {
+      if (silence && own) {
         const took = Date.now() - silence.since;
-        linkNote(linkRtts, took);
+        if (!silence.busy || took > 1500) linkNote(linkRtts, took);
         if (took > 1500) linkNote(linkStalls, took);
       }
       silence = null;
+    }
+    // Inbound on the direct channel (its term channel): ends a key's silence
+    // as the relay's does. While it carries, the relay is sent nothing of the
+    // terminal by the machine (runSender), so relay silence is by design.
+    function noteDirectInbound() {
+      termInAt = Date.now();
+      silenceOver(!!silence);
+    }
+    function noteInbound(sock) {
+      if (sock !== ws) return;
+      lastInAt = Date.now();
+      if (sealState) sealState.inAt = Date.now();
+      if (notShownTimer) chipRefreshThrottled(); // the echo clears "not shown yet" (throttled to <=1/250ms)
+      silenceOver(silence && silence.sock === sock);
       if (probe) {
         clearTimeout(probe.timer);
         // A late answer is a round trip too: the link it came over is that
@@ -9652,9 +9720,9 @@
     // direct channel is carrying the terminal. Dropping it would take the
     // direct channel down with it (a new socket renegotiates WebRTC) and
     // restart the input's numbering: the typing would wait on the slowest
-    // path at the moment it matters. It is given up only after RELAY_SILENT_MAX
-    // of silence; with no other path, after the probe as before.
-    const RELAY_SILENT_MAX = 30000;
+    // path at the moment it matters. While it carries, the relay socket is
+    // never given up for its silence (the machine sends it nothing then);
+    // with no other path, after the probe as before.
     let termInAt = 0;      // when the direct channel last brought anything
     function directCarries() {
       return !!(rtcTerm && rtcTerm.readyState === 'open' && Date.now() - termInAt < Math.max(5000, 4 * (wsRtt || 0)));
@@ -9670,7 +9738,9 @@
       const fast = why === 'back';
       const check = () => {
         if (ws !== sock || !probe || probe.sock !== sock) return;
-        if (directCarries() && Date.now() - at < RELAY_SILENT_MAX) { probe.timer = setTimeout(check, probeDeadline(fast)); return; }
+        // The direct channel carrying: relay silence is not death (the
+        // machine sends the relay nothing then), however long it lasts.
+        if (directCarries()) { probe.timer = setTimeout(check, probeDeadline(fast)); return; }
         probe = null;
         socketDead(why, probeDeadline(fast));
       };
@@ -9683,7 +9753,8 @@
       // Only on an open socket: a key that went on the kept one during a swap
       // is counted, and the new one, still connecting, is not judged by it.
       if (!echoWatch && ws && ws.readyState === WebSocket.OPEN) {
-        silence = { sock: ws, since: Date.now(), pings: 0, lastPing: 0 };
+        // busy: output was streaming in anyway (silenceOver).
+        silence = { sock: ws, since: Date.now(), pings: 0, lastPing: 0, busy: Date.now() - lastInAt < 250 };
         echoWatch = setTimeout(silenceStep, LINK_PING_LADDER[0]);
       }
     }
@@ -9724,7 +9795,9 @@
       // and kept on it, the one object liveLost's group and the link
       // (termLastSt, linkPending.prev) read; never on the copy, whose count
       // and frame counter nobody else would see.
-      const prev = { sock, sid: sessionId, key: cryptoKey, orig: sealState, st: sealState ? Object.assign({}, sealState) : null, chain: Promise.resolve(), timer: 0, keysOnly: false, send: null };
+      const prev = { sock, sid: sessionId, key: cryptoKey, orig: sealState, st: sealState ? Object.assign({}, sealState) : null, chain: Promise.resolve(), timer: 0, keysOnly: false, send: null,
+        // What this connection was, to be it again should it answer first (mbbRevert).
+        byPin: keyByPin, iOwn: iOwnThisMachine, machKey: connMachineKey, exID: keyExID, since: hedgeSince };
       const sealer = makeSealer(() => prev.st, () => prev.key);
       prev.open = (m) => sealer.open(m);
       if (sealState && sock.sendRaw) prev.send = (text) => sealer.send(sock.sendRaw, text, prev.orig);
@@ -9732,6 +9805,9 @@
       sock.onerror = null;
       sock.onclose = () => { if (mbbPrev === prev) { clearTimeout(prev.timer); mbbPrev = null; } };
       sock.onmessage = (ev) => {
+        // It answered before the new one is live: it stays the page's, the new
+        // one is dropped, and this message is the page's as any other.
+        if (mbbCanRevert(prev)) { mbbRevert(prev); if (sock.onmessage) sock.onmessage(ev); return; }
         let m;
         try { m = JSON.parse(ev.data); } catch { return; }
         prev.chain = prev.chain.then(() => mbbOnMessage(prev, m)).catch(() => {});
@@ -9743,6 +9819,48 @@
         if (ws && !(authed && agentLive && cryptoKey) && !manualClose && !fatal) showOverlay('Reconnecting…');
       }, MBB_KEEP_MS);
       mbbPrev = prev;
+    }
+    // The kept socket answered first (a hedge, or a redial, on a link that
+    // was only slow): before the new one has its key, the old connection is
+    // the page's again, as it was, and the new socket is dropped. Its keys
+    // went on it all along (mbbTypeKey, on its own count) and its acks were
+    // taken (mbbOnMessage), so nothing waits and nothing is said lost. How
+    // long its silence lasted is learnt (a stall that came back).
+    function mbbCanRevert(prev) {
+      return mbbPrev === prev && prev.sid === sessionId && !prev.keysOnly && !cryptoKey && !switchingTo && !manualClose && !fatal &&
+        !!prev.key && prev.sock.readyState === WebSocket.OPEN;
+    }
+    function mbbRevert(prev) {
+      const nu = ws;
+      mbbPrev = null;
+      clearTimeout(prev.timer);
+      cancelDial();
+      if (nu && nu !== prev.sock) { try { nu.onopen = null; nu.onmessage = null; nu.onclose = null; nu.onerror = null; nu.close(); } catch (_) {} }
+      ws = prev.sock;
+      cryptoKey = prev.key;
+      sealState = prev.orig;
+      if (sealState && prev.st) sealState.inLast = Math.max(sealState.inLast || 0, prev.st.inLast || 0);
+      authed = true;
+      agentLive = true;
+      keyByPin = prev.byPin; iOwnThisMachine = prev.iOwn; connMachineKey = prev.machKey; keyExID = prev.exID;
+      handshakeSock = ws;
+      kexAttempts.clear(); kexExID = ''; kexInFlight = false;
+      ownerAttempts.clear();
+      if (ownerTimer) { clearTimeout(ownerTimer); ownerTimer = 0; }
+      // Its keys are its own count's again: nothing of it to send again on another.
+      liveOrphans = liveOrphans.filter((g) => !(g.st === sealState && g.state === 'pending'));
+      reconnectMessagePending = false;
+      winStreamsNeedRestart = false;
+      if (prev.since) {
+        const took = Date.now() - prev.since;
+        linkNote(linkRtts, took);
+        if (took > 1500) linkNote(linkStalls, took);
+      }
+      wireSocket(ws);
+      hideOverlay();
+      setBtnDisconnect();
+      typedLedgerChanged();
+      dbg('the kept socket answered first: it stays, the new one is dropped');
     }
     function mbbDrop() {
       const prev = mbbPrev;
@@ -9877,15 +9995,23 @@
       }
       if (bytes) drawEntry(m.seq, bytes);
     }
-    function socketDead(why, waited) {
+    // hedge: from the judge (socketHedge): the socket is kept and may still
+    // answer first (mbbRevert).
+    // "May not have reached" is said only of keys nothing can tell about:
+    // numbered keys (a machine that acks them) go again at the new stream's
+    // link, and those really lost are shown in the chip as undelivered
+    // (termContinue); a hedge says nothing (the old socket may yet answer).
+    function socketDead(why, waited, hedge) {
+      const numbered = !!(sealState && sealState.numbers && sealState.termSent && termCapable());
       liveLost(sealState);
-      dbg('socket given up after ' + (waited || 0) + 'ms (' + why + ') — dialling again');
+      dbg((hedge ? 'socket hedged after ' : 'socket given up after ') + (waited || 0) + 'ms (' + why + ') — dialling again');
       if (echoWatch) { clearTimeout(echoWatch); echoWatch = 0; }
+      hedgeSince = silence ? silence.since : 0;
       silence = null;
       nextDialWhy = why;
       const lost = unechoed;
       unechoed = 0;
-      if (lost) viewerNote('The connection dropped: the last ' + lost + ' character' + (lost === 1 ? '' : 's') + ' you typed may not have reached the session.');
+      if (lost && !hedge && !numbered) viewerNote('The connection dropped: the last ' + lost + ' character' + (lost === 1 ? '' : 's') + ' you typed may not have reached the session.');
       const sock = ws;
       ws = null;
       // Make before break: a socket that may still be alive (silent, a probe
@@ -16226,7 +16352,7 @@
           // machine process, as long as it stays open).
           if (sealState) { sealState.numbers = true; sealState.termCh = ch; }
           ch.onmessage = (ev) => {
-            termInAt = Date.now();
+            noteDirectInbound(); // ends a key's silence, as the relay's inbound does
             try {
               const o = JSON.parse(typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data));
               if (o && o.ack) onTermAck(o.ack.s, o.ack.n, o.ack.e, o.ack.w, o.ack.f); // stage 2: an ack, not output

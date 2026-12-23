@@ -1,30 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Harshal Gajjar
 //
-// A silently dead socket is found, and a new one dialled, within about a
-// second, not eight; and before anyone types.
+// The no-echo judge hedges; it never closes a working link.
 //
-// On 5G a handover changes the phone's address: the page's relay socket goes
-// dead with no close. The page found out only when typed keys got nothing
-// back, and gave the socket up only after three unanswered pings and at least
-// LINK_FLOOR_MOBILE_MS (8 s); every key meanwhile went into the dead socket
-// ("The connection dropped: the last 45 characters you typed may not have
-// reached the session", about once a minute).
-//
-// Now (the owner's ruling: dial early, keep the old):
-//   (a) a hedged redial: once a key's silence is past hedgeAfter (a second,
-//       or three of the link's usual round trips, at most three seconds), a
-//       new socket is dialled at once while the old one is kept (make before
-//       break). Whatever the old one still brings is drawn; keys go on it and
-//       again on the new stream at its link, so each is typed once, in order.
-//       At most one hedge in flight, none again within HEDGE_BACKOFF_MS, and
-//       a page keyed by PIN spends at most HEDGE_PIN_MAX of the machine's PIN
-//       handshakes on hedges in HEDGE_PIN_WINDOW_MS. The 'no echo' verdict
-//       stays for when no hedge may go;
-//   (b) an idle heartbeat: visible and connected, with nothing in for
-//       IDLE_BEAT_MS, a light ping (the relay answers it without waking
-//       anything); unanswered within max(2 s, the hedge's wait), the socket is
-//       hedged as a silent key's is. Hidden: no ping.
+// On a released viewer (a phone's link: 412 Android, 4x CPU, a busy session, netem
+// and stalls) every drop was the page's own judge (silenceStep, 'no echo'):
+// it gave up links that were already back, or that the direct channel was
+// carrying, and said "may not have reached" of keys whose echoes all came
+// back. Now (the owner's rules):
+//   - once a key's silence is past hedgeAfter (a second, or three of the
+//     link's usual round trips, at most three seconds) a new socket is
+//     dialled alongside and the old one kept (make before break). The old
+//     answering first stays the page's and the new one is dropped
+//     (mbbRevert); the new live first, the old is let go. Keys go on the old
+//     one meanwhile and again on the new stream at its link: typed once, in
+//     order. At most one hedge in flight, none within HEDGE_BACKOFF_MS, and
+//     a PIN-keyed page at most HEDGE_PIN_MAX in HEDGE_PIN_WINDOW_MS;
+//   - inbound on the direct channel ends a key's silence, and no hedge goes
+//     while it carries: relay silence then is by design;
+//   - nothing is said lost of numbered keys (they go again at the link, or
+//     show in the chip as undelivered).
 //
 // The page's own functions run here (lifted from app.js) against stand-in
 // sockets and a stand-in machine, on a clock of the test's own.
@@ -74,7 +69,7 @@ const TERM = ['termNumber', 'termRemember', 'termRekey', 'termResend', 'liveLost
   'onTermLinkAnswer'];
 // Helpers some builds of the page have and others do not: lifted when there.
 const OPTIONAL = ['undeliveredWaitsHere', 'queueBehindUndelivered', 'heldIsText', 'mbbKeysGo', 'mbbTypeKey', 'mbbLive', 'mbbLinkAnswered',
-  'linkRttP90', 'hedgeAfter', 'hedgeAllowed', 'socketHedge', 'idleBeat', 'beatDeadline', 'mbbCanRevert', 'mbbRevert', 'noteDirectInbound'];
+  'linkRttP90', 'hedgeAfter', 'hedgeAllowed', 'socketHedge', 'idleBeat', 'beatDeadline', 'mbbCanRevert', 'mbbRevert', 'noteDirectInbound', 'silenceOver'];
 const CONSTS = ['TERM_RESEND_MS', 'TERM_RESEND_MAX', 'LIVE_RESEND_MARGIN_MS', 'TERM_LINK_WAIT_MS', 'TERM_LINK_CAP_MS', 'TERM_LINK_DRAIN_MS',
   'TERM_UNACKED_MAX', 'TERM_PROC_WAIT_MS', 'TERM_ACK_STALE_MS', 'TERM_UNDELIVERED_GROUPS', 'INPUT_HOLD_MS', 'INPUT_HOLD_BYTES', 'REHOLD_TRIES',
   'MBB_KEEP_MS'];
@@ -321,7 +316,7 @@ test('1. keys typed into a silently dead socket: a new one is dialled within ~1 
   const dialAt = p.dials()[0] - t0;
   assert.ok(dialAt >= 900 && dialAt <= 1500, 'dialled ' + dialAt + ' ms after the first unanswered key');
   assert.ok(!old.closed, 'the old socket kept while the new one is made');
-  assert.deepEqual({ ...p.socks[1].sent[0] }, { type: 'auth', why: 'hedge' }, 'the new socket says why it was dialled, in its first message');
+  assert.deepEqual({ ...p.socks[1].sent[0] }, { type: 'auth', why: 'no echo' }, 'the new socket says why it was dialled, in its first message');
   await p.type('gh', 150);
   await p.advance(20000);
   typedOnce(p, 'abcdefgh');

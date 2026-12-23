@@ -66,7 +66,7 @@ const TERM = ['termNumber', 'termRemember', 'termRekey', 'termResend', 'liveLost
   'termProcWaitStart', 'termProcTag', 'termProcWaitEnd', 'termAckCheck', 'termMergedPieces', 'termMergedDrop', 'termCapUndelivered',
   'onTermLinkAnswer'];
 // Helpers some builds of the page have and others do not: lifted when there.
-const OPTIONAL = ['undeliveredWaitsHere', 'queueBehindUndelivered', 'heldIsText', 'mbbKeysGo', 'mbbTypeKey', 'mbbLive', 'mbbLinkAnswered'];
+const OPTIONAL = ['undeliveredWaitsHere', 'queueBehindUndelivered', 'heldIsText', 'mbbKeysGo', 'mbbTypeKey', 'mbbLive', 'mbbLinkAnswered', 'mbbCanRevert', 'mbbRevert'];
 const CONSTS = ['TERM_RESEND_MS', 'TERM_RESEND_MAX', 'LIVE_RESEND_MARGIN_MS', 'TERM_LINK_WAIT_MS', 'TERM_LINK_CAP_MS', 'TERM_LINK_DRAIN_MS',
   'TERM_UNACKED_MAX', 'TERM_PROC_WAIT_MS', 'TERM_ACK_STALE_MS', 'TERM_UNDELIVERED_GROUPS', 'INPUT_HOLD_MS', 'INPUT_HOLD_BYTES', 'REHOLD_TRIES',
   'MBB_KEEP_MS'];
