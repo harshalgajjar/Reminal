@@ -138,7 +138,7 @@ function page(sid = 'AAAA1111') {
     live: true, agentLive: true, rtcTerm: null, rtcPc: null, termInAt: 0, typeDiag: null,
     heldInput: [], heldBytes: 0, heldSince: 0, heldOverflow: false, heldLateTimer: 0, reholdTries: 0, reholdTimer: 0,
     sendChain: Promise.resolve(), bytesSent: 0, termLive: false, termStream: 0, termN: 0, inputSerial: 0,
-    liveOrphans: [], termCaps: { sid: '', link: false, acks: false, epoch: '', from: [] }, termLastSt: null, termLastSid: '',
+    liveOrphans: [], termCaps: { sid: '', link: false, acks: false, epoch: '', from: [] }, termHs: { sid: '', kid: '' }, termLastSt: null, termLastSid: '',
     termProcWait: null, termProc: 1, termLastAckAt: 0, term: { cols: 80, rows: 24, focus() {} },
     kexAttempts: new Set(), ownerAttempts: new Set(), kexExID: '', ownerCheckingSock: null, earlyResume: null,
     notes: [],
@@ -239,11 +239,14 @@ function page(sid = 'AAAA1111') {
     },
     // The machine's link is back (agent_online on the page's socket), and
     // the page handshakes again with the same process (its key the same).
-    async online() {
+    // keysWhile: keys typed between agent_online and the handshake (a busy
+    // PIN handshake answered again: about 6 s in a live test).
+    async online(keysWhile = 0) {
       p.inbound(); // agent_online came on the socket
       ctx.agentOnline({ type: 'agent_online' });
       net.lose = false;
       await p.advance(100);
+      if (keysWhile) await p.typeFor(keysWhile);
       await p.handshake({ sameKey: true });
     },
     chars: () => ctx.undeliveredChars(),
@@ -315,15 +318,15 @@ test('75 s dark on an open socket, the chip never acted on: every key is typed o
 // The page knew: it gave up its socket at +1 s and made another, which
 // could not handshake while the machine was dark (Reconnecting, "N
 // characters typed, waiting for it to connect").
-async function darkNotLive(p, onChip) {
+async function darkNotLive(p, onChip, before = 8, ms = 90300) {
   p.net.lose = true;
-  await p.typeFor(8, 130, onChip);
+  await p.typeFor(before, 130, onChip);
   p.ctx.liveLost(p.ctx.sealState); // socketDead
   p.ctx.ws.dead = true;
   p.ctx.authed = false; p.ctx.agentLive = false;
   p.ctx.ws = { readyState: 1, send() {}, sendAs() {} }; // the new socket: authed, no handshake answered
   p.ctx.sealState = null; p.ctx.cryptoKey = null; p.ctx.authed = true; p.ctx.agentLive = true;
-  await p.typeFor(Math.round(90300 / 130), 130, onChip);
+  await p.typeFor(Math.round(ms / 130), 130, onChip);
 }
 
 for (const act of ['send', 'discard', 'none']) {
@@ -444,4 +447,26 @@ test('control: the doubled "o" (typed and echoed, its ack not due, then the rese
   await p.typeFor(3);
   await p.advance(70000);
   assert.equal(p.m.program, p.typed);
+});
+
+// The same key is known on a fresh page's first flap even when nothing was
+// typed on its handshake: the key recorded is the last handshake's (termHs),
+// not that of the last handshake a key was numbered on (none here). Not
+// known, the page waited TERM_PROC_WAIT_MS for a tag that never comes with
+// no direct channel, every key held meanwhile, and then took the machine for
+// a new process. A dark shorter than INPUT_HOLD_MS, typing only during it.
+test('a fresh page, nothing typed before a 20 s dark (not live through it), the same key back: known at once, every key once, in order, no chip', async () => {
+  const p = await joined();
+  let chip = false;
+  const seen = async () => { if (p.chars()) chip = true; };
+  await darkNotLive(p, seen, 0, 20000);
+  await p.online();
+  assert.equal(p.ctx.termProcWaiting(), false, 'the same key: no wait for a tag');
+  await p.advance(1000);
+  assert.equal(p.m.program, p.typed, 'what was held is typed at once, in order');
+  await p.typeFor(30, 130, seen);
+  await p.advance(70000);
+  await seen();
+  assert.equal(chip, false, 'no chip');
+  assert.equal(p.m.program, p.typed, 'every key once, in order');
 });

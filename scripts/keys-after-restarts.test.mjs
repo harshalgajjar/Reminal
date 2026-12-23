@@ -105,7 +105,7 @@ function page(sid = 'AAAA1111') {
     live: true, agentLive: true, rtcTerm: null, rtcPc: null, termInAt: 0, typeDiag: null,
     heldInput: [], heldBytes: 0, heldSince: 0, heldOverflow: false, heldLateTimer: 0, reholdTries: 0, reholdTimer: 0,
     sendChain: Promise.resolve(), bytesSent: 0, termLive: false, termStream: 0, termN: 0,
-    liveOrphans: [], termCaps: { sid: '', link: false, acks: false, epoch: '', from: [] }, termLastSt: null, termLastSid: '',
+    liveOrphans: [], termCaps: { sid: '', link: false, acks: false, epoch: '', from: [] }, termHs: { sid: '', kid: '' }, termLastSt: null, termLastSid: '',
     termProcWait: null, termProc: 1, termLastAckAt: 0, term: { cols: 80, rows: 24 },
     kexAttempts: new Set(), ownerAttempts: new Set(), kexExID: '', ownerCheckingSock: null, earlyResume: null,
     notes: [],
