@@ -176,6 +176,18 @@ jobs:
       - name: Test owner answers that come late
         run: node --test scripts/owner-answer-late.test.mjs
 
+      # An owner's redial after a dead idle socket spends no PIN handshake and
+      # the same session proves the same process (functions lifted from
+      # app.js): plain Node.
+      - name: Test owner redial spends no PIN
+        run: node --test scripts/owner-redial-no-pin.test.mjs
+
+      # Keys typed into a long dark link are held unnumbered, Send while dark
+      # keeps them until the machine is live, and after it returns every key
+      # is typed once and in order (functions lifted from app.js): plain Node.
+      - name: Test keys held and sent across a dark link
+        run: node --test scripts/keys-dark-send.test.mjs
+
       # A tapped notification opens the session it names: the service worker
       # (sw.js) and the page's handlers (lifted from app.js), plain Node.
       - name: Test that a tapped notification opens its session
