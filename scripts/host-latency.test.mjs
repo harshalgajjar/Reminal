@@ -4,11 +4,17 @@
 // The Host menu's "Connection" readout: how long a round trip takes to the
 // relay and to the computer, and which way keys go.
 //
-//   Connection
-//   To the relay              42 ms
-//   To your computer         118 ms
-//   Keys go                  through the relay
-//   Relay to your computer: 76 ms
+//   Connection                                  84 ms
+//   [#### green ####|  ##### grey #####                 ]
+//   ▪ Your computer to the relay                37 ms
+//   ▪ The relay to this device                  47 ms
+//   Keys go                         through the relay
+//
+// The bar: the Memory and CPU meter's, in sections, each at its own width
+// on a scale of 250 ms (stepping to 500, then 1000, while the menu is open).
+// Through the relay, the computer to the relay (c - r) then the relay to
+// this device (r); direct or through a helper server, one section (c). The
+// top value is c. Drawn only when what it shows changes.
 //
 // About one sample every 2 s, each line the median of its last 5, and only
 // while the menu is open with the page shown and focused, on a live
@@ -23,7 +29,7 @@
 //   - a computer that answers without the nonce (or whose offer does not say
 //     rtt) is older: "update reminal there to see this";
 //   - "measuring" until the first sample, "no answer" after 5 s without one;
-//   - the hint line only when keys go through the relay.
+//   - reconnecting: the readings cleared, the track empty, no rows.
 //
 // The page's own functions run here (lifted from app.js) against stand-in
 // sockets, a stand-in document and direct channel, on a clock of the test's own.
@@ -54,19 +60,54 @@ const need = (name) => { const s = fnSrc(app, name); assert.ok(s, name + ' is in
 const line = (re, what) => { const m = app.match(re); assert.ok(m, what + ' is in app.js'); return m[1]; };
 
 const PAGE = ['rttFresh', 'rttWanted', 'rttSync', 'rttTick', 'rttAskComputer', 'rttKeysGo', 'rttPong', 'rttOnAck', 'rttOnDirect',
-  'rttAdd', 'rttMedian', 'rttRowsHTML', 'renderRtt', 'directCarries', 'relayPing', 'relayPingsOut'];
+  'rttAdd', 'rttMedian', 'rttRowsHTML', 'renderRtt', 'rttConnected', 'rttRelayLeg', 'rttScaleFor', 'rttView', 'rttTopHTML', 'rttPatch', 'directCarries', 'relayPing', 'relayPingsOut'];
 // The page's own probe, with what it reads (test 7).
 const BEAT = ['probeSocket', 'noteInbound', 'silenceOver', 'linkNote',
   'probeDeadline', 'linkDeadAfter', 'linkP99', 'linkStable'];
 const BEAT_CONSTS = ['LINK_SAMPLES', 'LINK_FLOOR_STABLE_MS', 'LINK_RTT_K'];
 
+// A stand-in for #host-rtt and the parts of the readout inside it: every
+// write is counted (writes), and the parts with an id are found again by
+// getElementById, as the page draws them, then changes them in place.
+function readoutDom() {
+  const writes = [];
+  let parts = {};
+  const part = (id, attrs, inner) => {
+    const n = { id, attrs };
+    let html = inner, width = ((attrs.style || '').match(/width:([^;]*)/) || [])[1] || '';
+    n.style = {};
+    Object.defineProperty(n.style, 'width', { get: () => width, set: (v) => { writes.push(id + ' width'); width = v; } });
+    Object.defineProperty(n, 'innerHTML', { get: () => html, set: (v) => { writes.push(id + ' html'); html = String(v); } });
+    Object.defineProperty(n, 'textContent', { get: () => html.replace(/<[^>]+>/g, ''), set: (v) => { writes.push(id + ' text'); html = String(v); } });
+    n.setAttribute = (k, v) => { writes.push(id + ' ' + k); attrs[k] = String(v); };
+    n.getAttribute = (k) => attrs[k];
+    return n;
+  };
+  let html = '';
+  const rows = {
+    get innerHTML() { return html; },
+    set innerHTML(v) {
+      writes.push('host-rtt html');
+      html = String(v);
+      parts = {};
+      for (const m of html.matchAll(/<(\w+)((?:\s+[\w-]+="[^"]*")*)>/g)) {
+        const attrs = Object.fromEntries([...m[2].matchAll(/([\w-]+)="([^"]*)"/g)].map((a) => [a[1], a[2]]));
+        if (!attrs.id) continue;
+        const from = m.index + m[0].length, end = html.indexOf('</' + m[1] + '>', from);
+        parts[attrs.id] = part(attrs.id, attrs, m[1] === 'span' ? html.slice(from, end) : '');
+      }
+    },
+  };
+  return { rows, writes, get: (id) => parts[id] || null };
+}
+
 function page({ beat = false } = {}) {
   let clock = 1_000_000, tid = 0;
   const timers = [];
   const host = { open: false };
-  const rows = { innerHTML: '' };
+  const dom = readoutDom(), rows = dom.rows;
   const doc = { hidden: false, focused: true, hasFocus: () => doc.focused,
-    getElementById: (id) => (id === 'host' ? host : id === 'host-rtt' ? rows : null) };
+    getElementById: (id) => (id === 'host' ? host : id === 'host-rtt' ? rows : dom.get(id)) };
   const mkSock = () => { const s = { readyState: 1, sent: [], send(t) { s.sent.push(JSON.parse(t)); } }; return s; };
   const ctx = {
     console, Math, JSON, Number, String, Array, Object, Promise, btoa, atob,
@@ -99,7 +140,18 @@ function page({ beat = false } = {}) {
   ctx.rtt = ctx.rttFresh('');
   const settle = async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r)); };
   const p = {
-    ctx, host, doc, rows, mkSock, settle,
+    ctx, host, doc, rows, dom, mkSock, settle,
+    // The readout as the page shows it now (drawn whole, then changed in
+    // place): the top value, the sections' widths, the rows' values, the
+    // way keys go, the bar's label, and the rows' labels.
+    shown() {
+      const g = (id) => dom.get('host-rtt-' + id), t = (id) => (g(id) ? g(id).textContent : undefined);
+      const labels = [...rows.innerHTML.matchAll(/<span class="l">(.*?)<\/span>/g)].map((m) => m[1].replace(/<[^>]+>/g, ''));
+      return {
+        top: t('top'), w1: g('s1') ? g('s1').style.width : undefined, w2: g('s2') ? g('s2').style.width : undefined,
+        v1: t('v1'), v2: t('v2'), keys: t('k'), aria: g('bar') ? g('bar').getAttribute('aria-label') : undefined, labels,
+      };
+    },
     now: () => clock,
     timers: () => timers.length,
     async advance(ms) {
@@ -120,8 +172,6 @@ function page({ beat = false } = {}) {
     asks: (s = ctx.ws) => s.sent.filter((m) => m.type === 'term_ack'),
     // The nonce of the last request on the relay.
     lastNonce(s = ctx.ws) { const a = p.asks(s); return JSON.parse(atob(a[a.length - 1].data.slice(7))).p; },
-    // The readout, as text lines.
-    text() { return rows.innerHTML.replace(/<[^>]+>/g, '\n').split('\n').map((x) => x.trim()).filter(Boolean); },
     // A direct channel, carrying (its computer's offer said rtt, or not).
     direct({ rttFlag = true, relayed = false } = {}) {
       const ch = { readyState: 'open', __rtt: rttFlag, sent: [], send(t) { ch.sent.push(JSON.parse(t)); } };
@@ -213,24 +263,124 @@ test('2. a sample whose session or socket changed in flight is dropped', async (
   assert.equal(q.ctx.rtt.comp.length, 0, 'no computer sample across another session');
 });
 
-test('3. the relay and computer numbers, their medians and the hint, in the exact words', async () => {
+const RELAY_LABELS = ['Connection', 'Your computer to the relay', 'The relay to this device', 'Keys go'];
+const DIRECT_LABELS = ['Connection', 'Your computer to this device', 'Keys go'];
+
+test('3. through the relay: a bar in two sections, its rows, their medians, in the exact words', async () => {
   const p = page();
   await p.open();
-  assert.deepEqual(p.text(), ['Connection', 'To the relay', 'measuring', 'To your computer', 'measuring', 'Keys go', 'through the relay'],
-    'measuring until the first sample');
+  assert.deepEqual(p.shown(), { top: 'measuring', w1: '0%', w2: '0%', v1: 'measuring', v2: 'measuring', keys: 'through the relay',
+    aria: 'Your computer to the relay measuring, the relay to this device measuring', labels: RELAY_LABELS },
+  'just opened: measuring, the track empty');
   // Another tab's answer (another nonce) is not this page's.
   p.ctx.rttOnAck({ s: 7, n: 0, e: 'e1', p: 'other-tab' });
   assert.equal(p.ctx.rtt.comp.length, 0);
   const relay = [40, 50, 30, 60, 45], comp = [120, 130, 110, 140, 125];
   for (let i = 0; i < 5; i++) await p.round(relay[i], comp[i]);
-  assert.deepEqual(p.text(), ['Connection', 'To the relay', '45 ms', 'To your computer', '125 ms', 'Keys go', 'through the relay',
-    'Relay to your computer: 80 ms']);
+  // r 45, c 125: section 1 is c - r, 80 ms (32% of 250), section 2 is r (18%).
+  assert.deepEqual(p.shown(), { top: '125 ms', w1: '32%', w2: '18%', v1: '80 ms', v2: '45 ms', keys: 'through the relay',
+    aria: 'Your computer to the relay 80 ms, the relay to this device 45 ms, 125 ms in all', labels: RELAY_LABELS });
+  assert.ok(/<b>125 ms<\/b>/.test(p.dom.get('host-rtt-top').innerHTML), 'the top value in bold');
+  const bar = p.dom.get('host-rtt-bar');
+  assert.equal(bar.getAttribute('role'), 'img', 'the bar is an image to a screen reader');
+  assert.ok(/class="s1"/.test(p.rows.innerHTML) && /class="s2"/.test(p.rows.innerHTML), 'two sections, in order');
+  assert.ok(p.rows.innerHTML.indexOf('id="host-rtt-s1"') < p.rows.innerHTML.indexOf('id="host-rtt-s2"'), 'the computer\'s first');
+  assert.ok(/<i class="sq s1"><\/i>Your computer to the relay/.test(p.rows.innerHTML), 'row 1 has section 1\'s square');
+  assert.ok(/<i class="sq s2"><\/i>The relay to this device/.test(p.rows.innerHTML), 'row 2 has section 2\'s square');
+  assert.ok(!/Relay to your computer/.test(p.rows.innerHTML), 'the hint line is gone');
   await p.round(100, 200); // the last 5 only
-  assert.deepEqual(p.text().slice(0, 5), ['Connection', 'To the relay', '50 ms', 'To your computer', '130 ms']);
-  assert.ok(!/#f85149|#d29922|red|amber/i.test(p.rows.innerHTML), 'all grey');
+  assert.deepEqual([p.shown().top, p.shown().v1, p.shown().v2], ['130 ms', '80 ms', '50 ms']);
+  assert.ok(!/#f85149|#d29922|red|amber|style="[^"]*color/i.test(p.rows.innerHTML), 'no colour of its own: the page\'s CSS colours it');
 });
 
-test('3. keys going direct: measured on the direct channel, no hint; through a helper server, no hint', async () => {
+test('3. each section at its own width on the scale, not fitted to c: together they may run past it', async () => {
+  const p = page();
+  await p.open();
+  // c - r is the leg here, so force the case: a relay leg that, with r,
+  // runs past c (rttRelayLeg is the leg as the page knows it).
+  p.ctx.rttRelayLeg = () => 100;
+  for (let i = 0; i < 5; i++) await p.round(60, 120);
+  const s = p.shown();
+  assert.equal(s.top, '120 ms', 'the top value stays c');
+  assert.equal(s.v1, '100 ms');
+  assert.equal(s.w1, '40%', 'section 1 at its own width: 100 of 250');
+  assert.equal(s.w2, '24%', 'section 2 at its own width: 60 of 250, not squeezed to fit c');
+});
+
+test('3. the scale: 250 ms, stepping up to 500 then 1000 while open, never back; over 1000, full', async () => {
+  const p = page();
+  await p.open();
+  for (let i = 0; i < 5; i++) await p.round(50, 200);
+  assert.deepEqual([p.shown().w1, p.shown().w2], ['60%', '20%'], '200 ms on 250');
+  for (let i = 0; i < 5; i++) await p.round(100, 400);
+  assert.deepEqual([p.shown().w1, p.shown().w2], ['60%', '20%'], '400 ms: the scale steps to 500');
+  for (let i = 0; i < 5; i++) await p.round(20, 60);
+  assert.deepEqual([p.shown().w1, p.shown().w2], ['8%', '4%'], 'back to 60 ms: still on 500, never shrinking while open');
+  for (let i = 0; i < 5; i++) await p.round(200, 800);
+  assert.deepEqual([p.shown().w1, p.shown().w2], ['60%', '20%'], '800 ms: on 1000');
+  for (let i = 0; i < 5; i++) await p.round(500, 1500);
+  assert.deepEqual([p.shown().w1, p.shown().w2], ['100%', '0%'], 'over 1000: full width');
+  assert.equal(p.ctx.rtt.scale, 1000, 'no step past 1000');
+  // Small numbers again: still 1000 while open; once the menu closes, the
+  // scale starts again from 250 (and steps only as far as they need).
+  p.ctx.rtt.relay = [20, 20, 20, 20, 20]; p.ctx.rtt.comp = [60, 60, 60, 60, 60];
+  p.ctx.renderRtt();
+  assert.equal(p.ctx.rtt.scale, 1000, 'never shrinks while open');
+  assert.deepEqual([p.shown().w1, p.shown().w2], ['4%', '2%']);
+  p.host.open = false; p.ctx.rttSync();
+  assert.equal(p.ctx.rtt.scale, 250, 'a closed menu starts its scale again');
+  assert.equal(p.ctx.rtt.relay.length, 5, 'and keeps its last reading');
+  assert.deepEqual([p.shown().w1, p.shown().w2], ['16%', '8%'], 'drawn on 250 again');
+});
+
+test('3. the same medians never touch the page; a changed one changes only its own parts', async () => {
+  const p = page();
+  await p.open();
+  for (let i = 0; i < 5; i++) await p.round(40, 120);
+  p.dom.writes.length = 0;
+  for (let i = 0; i < 5; i++) await p.round(40, 120);
+  p.ctx.renderRtt();
+  assert.deepEqual(p.dom.writes, [], 'the same numbers: not one write');
+  // A new median: only what differs, in place (the widths transition).
+  await p.round(40, 140); await p.round(40, 140); await p.round(40, 140);
+  assert.ok(!p.dom.writes.includes('host-rtt html'), 'not drawn whole again: ' + p.dom.writes.join(', '));
+  assert.ok(p.dom.writes.includes('host-rtt-s1 width'), 'section 1\'s width changes in place');
+  assert.ok(!p.dom.writes.includes('host-rtt-s2 width') && !p.dom.writes.includes('host-rtt-v2 text'), 'r did not change: its parts untouched');
+  assert.equal(p.shown().top, '140 ms');
+  assert.equal(p.shown().w1, '40%');
+});
+
+test('3. one side known: only its section, in its own place; no answer after 5 s, grey', async () => {
+  // The relay answered, the computer not yet: section 2 alone, second, with
+  // section 1 empty before it.
+  const p = page();
+  await p.open();
+  await p.advance(40); p.ctx.rttPong(p.ctx.ws);
+  assert.deepEqual(p.shown(), { top: 'measuring', w1: '0%', w2: '16%', v1: 'measuring', v2: '40 ms', keys: 'through the relay',
+    aria: 'Your computer to the relay measuring, the relay to this device 40 ms', labels: RELAY_LABELS });
+  // The computer never answers: "no answer" in its row and at the top.
+  await p.advance(6000);
+  const s = p.shown();
+  assert.equal(s.top, 'no answer');
+  assert.equal(s.v1, 'no answer');
+  assert.equal(s.w1, '0%');
+  assert.ok(!/#f85149|#d29922|red|amber|style="[^"]*color/i.test(p.rows.innerHTML), 'grey');
+});
+
+test('3. reconnecting: the top says so, the track empty, no rows, the readings cleared', async () => {
+  const p = page();
+  await p.open();
+  for (let i = 0; i < 5; i++) await p.round(40, 120);
+  p.ctx.ws.readyState = 3; p.ctx.ws = null; p.ctx.authed = false;
+  p.ctx.rttSync();
+  const s = p.shown();
+  assert.equal(s.top, 'reconnecting');
+  assert.deepEqual(s.labels, ['Connection'], 'no rows');
+  assert.equal(s.w1, undefined, 'the track empty');
+  assert.equal(p.ctx.rtt.relay.length + p.ctx.rtt.comp.length, 0, 'the readings cleared');
+});
+
+test('3. keys going direct, or through a helper server: one section, the computer to this device', async () => {
   for (const [relayed, words] of [[false, 'direct'], [true, 'through a helper server']]) {
     const p = page();
     await p.open();
@@ -250,7 +400,9 @@ test('3. keys going direct: measured on the direct channel, no hint; through a h
       await p.advance(1940);
     }
     assert.equal(p.asks().length, asksBefore, 'no request on the relay while keys go direct');
-    assert.deepEqual(p.text(), ['Connection', 'To the relay', '20 ms', 'To your computer', '60 ms', 'Keys go', words], words + ': no hint');
+    assert.deepEqual(p.shown(), { top: '60 ms', w1: '24%', w2: undefined, v1: '60 ms', v2: undefined, keys: words,
+      aria: 'Your computer to this device 60 ms', labels: DIRECT_LABELS }, words + ': one section, c on 250');
+    assert.ok(!/class="s2"/.test(p.rows.innerHTML), words + ': no relay part');
   }
 });
 
@@ -260,23 +412,28 @@ test('4. an older computer: an ack without p, or no rtt in its offer, says "upda
   await p.advance(30);
   p.ctx.rttPong(p.ctx.ws);
   p.ctx.rttOnAck({ s: 1, n: 0, e: 'e1' }); // the request answered, as a computer from before p answers it
-  assert.deepEqual(p.text().slice(0, 5), ['Connection', 'To the relay', '30 ms', 'To your computer', 'update reminal there to see this']);
+  // The relay's section alone; row 1 says to update; no top value (r alone
+  // is not the whole trip).
+  assert.deepEqual(p.shown(), { top: '', w1: '0%', w2: '12%', v1: 'update reminal there to see this', v2: '30 ms', keys: 'through the relay',
+    aria: 'Your computer to the relay update reminal there to see this, the relay to this device 30 ms', labels: RELAY_LABELS });
+  assert.ok(/class="v long" id="host-rtt-v1"/.test(p.rows.innerHTML), 'the long value may wrap');
   await p.advance(10000);
-  assert.equal(p.text()[4], 'update reminal there to see this', 'not "no answer"');
+  assert.equal(p.shown().v1, 'update reminal there to see this', 'not "no answer"');
+  assert.equal(p.shown().top, '', 'still no top value');
   // Keys going direct to a computer whose offer says nothing of rtt: nothing
   // is sent on its channel, and it is older too.
   const q = page();
   const ch = q.direct({ rttFlag: false });
   await q.open();
   assert.deepEqual(ch.sent, [], 'nothing on the direct channel of a computer that cannot answer');
-  assert.equal(q.text()[4], 'update reminal there to see this');
+  assert.deepEqual([q.shown().top, q.shown().v1, q.shown().labels], ['', 'update reminal there to see this', DIRECT_LABELS]);
   // A computer that answers with p is not taken as older for an ack without
   // p that crossed it (a batched ack of typing).
   const r = page();
   await r.open();
   await r.round(40, 120);
   r.ctx.rttOnAck({ s: 1, n: 3, e: 'e1' });
-  assert.equal(r.text()[4], '120 ms');
+  assert.equal(r.shown().top, '120 ms');
 });
 
 test('5. no ping while the page\'s own probe (or a key\'s silence) is out', async () => {
@@ -299,13 +456,15 @@ test('6. no reply for 5 s: "no answer", in grey', async () => {
   const p = page();
   await p.open();
   await p.advance(4900);
-  assert.deepEqual(p.text().slice(0, 5), ['Connection', 'To the relay', 'measuring', 'To your computer', 'measuring']);
+  const vals = () => { const s = p.shown(); return [s.top, s.v1, s.v2]; };
+  assert.deepEqual(vals(), ['measuring', 'measuring', 'measuring']);
   await p.advance(1100); // to the tick at 6 s
-  assert.deepEqual(p.text().slice(0, 5), ['Connection', 'To the relay', 'no answer', 'To your computer', 'no answer']);
-  assert.ok(!/#f85149|#d29922|red|amber|style=/i.test(p.rows.innerHTML), 'no colour of its own');
+  assert.deepEqual(vals(), ['no answer', 'no answer', 'no answer']);
+  assert.deepEqual([p.shown().w1, p.shown().w2], ['0%', '0%'], 'the track empty');
+  assert.ok(!/#f85149|#d29922|red|amber|style="[^"]*color/i.test(p.rows.innerHTML), 'no colour of its own');
   // An answer brings the number back.
   await p.round(40, 120);
-  assert.deepEqual(p.text().slice(0, 5), ['Connection', 'To the relay', '40 ms', 'To your computer', '120 ms']);
+  assert.deepEqual(vals(), ['120 ms', '80 ms', '40 ms']);
 });
 
 test('7. the readout shares the socket with the probe, a key\'s silence and the keepalive: no sample from a pong that may be theirs, and the probe always gets its answer', async () => {
@@ -460,4 +619,14 @@ test('the readout\'s rows: the stats\' size, numbers right-aligned in tabular fi
   assert.ok(/white-space: nowrap/.test(r), 'one line each');
   const v = rule('.host-rtt-r .v');
   assert.ok(/font-variant-numeric: tabular-nums/.test(v) && /text-align: right/.test(v), 'numbers right-aligned in tabular figures: ' + v);
+  // The bar: the meter's (3px, its .4s width transition), in sections side
+  // by side, green then grey, a 2px gap of track between; 6px squares.
+  assert.ok(/display: flex/.test(rule('.host-rtt .host-m .bar')), 'sections side by side');
+  assert.ok(/#3fb950/.test(rule('.host-rtt .host-m .bar > .s1, .host-rtt-r .sq.s1')), 'section 1 and its square green');
+  assert.ok(/#8b949e/.test(rule('.host-rtt .host-m .bar > .s2, .host-rtt-r .sq.s2')), 'section 2 and its square grey');
+  assert.ok(/margin-left: 2px/.test(rule('.host-rtt .host-m .bar > .s2')), 'a 2px gap');
+  const sq = rule('.host-rtt-r .sq');
+  assert.ok(/width: 6px/.test(sq) && /height: 6px/.test(sq) && /border-radius: 2px/.test(sq), 'a 6px square, radius 2: ' + sq);
+  assert.ok(/transition: width \.4s ease/.test(rule('.host-m .bar > span')), 'the meter\'s width transition');
+  assert.ok(/height: 3px/.test(rule('.host-m .bar')), 'the meter\'s 3px bar');
 });
