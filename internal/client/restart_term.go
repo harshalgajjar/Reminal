@@ -37,6 +37,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"sort"
+	"time"
 )
 
 // envResumeTerm carries the typed-input state (termCarry, JSON, base64).
@@ -49,6 +50,9 @@ const (
 	// the newest. Every reconnect of a tab links one more, and only the
 	// newest is ever named by its viewer again.
 	termCarryLinks = 4
+	// termHandOverWait is how long a hand-over waits for the piece being
+	// typed to be in (handOverTermInput): past it, the piece counts as typed.
+	termHandOverWait = time.Second
 	// termCarryBytes bounds the variable as written, well under what one
 	// environment string may hold (Windows: 32767 characters): past it, the
 	// counts least recently used are left out until it fits.
@@ -87,9 +91,30 @@ type termCarryStream struct {
 // by resumeTermInput when the restart does not happen.
 func (a *Agent) handOverTermInput() []string {
 	a.termIn.mu.Lock()
-	a.termIn.handedOver = true
+	a.termIn.handedOver = true // the typist starts no write from here
+	// A write under way is waited for, a moment: a program not reading its
+	// input can hold it for good.
+	if w := a.termIn.writing; w != nil {
+		a.termIn.mu.Unlock()
+		select {
+		case <-w.done:
+		case <-time.After(termHandOverWait):
+		}
+		a.termIn.mu.Lock()
+	}
+	// What is in the terminal, never only taken: a piece still waiting for
+	// the typist is not typed here any more, and the next process types it
+	// from its viewer's copy (termtypist.go). A piece still being written
+	// counts as typed: it is going into the same terminal the next process
+	// takes, and sent again it would be typed twice (a second Enter runs a
+	// command twice). Only a write the restart itself cuts short can lose
+	// the rest of that one piece; the person sees it.
 	counts := make([]termCarryCount, 0, len(a.termIn.last))
-	for s, n := range a.termIn.last {
+	for s := range a.termIn.last {
+		n := a.termIn.typed[s]
+		if w := a.termIn.writing; w != nil && w.count == s && w.n > n {
+			n = w.n
+		}
 		counts = append(counts, termCarryCount{S: s, N: n})
 	}
 	used := a.termIn.used
@@ -190,10 +215,12 @@ func (a *Agent) takeTermInput(env string) {
 	termFrom = from
 	a.termIn.mu.Lock()
 	a.termIn.last, a.termIn.root, a.termIn.used = map[uint32]uint64{}, map[uint32]uint32{}, map[uint32]uint64{}
+	a.termIn.typed = map[uint32]uint64{}
 	// The oldest first, so the most recently used keeps the newest tick.
 	for i := len(c.Counts) - 1; i >= 0; i-- {
 		a.termIn.tick++
 		a.termIn.last[c.Counts[i].S] = c.Counts[i].N
+		a.termIn.typed[c.Counts[i].S] = c.Counts[i].N
 		a.termIn.used[c.Counts[i].S] = a.termIn.tick
 	}
 	for s, r := range c.Root {
