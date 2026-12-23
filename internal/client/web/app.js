@@ -8425,6 +8425,21 @@
         if (!authed || !cryptoKey) return false;
         if (msg.type === 'data') {
           const plain = msg.data, key = cryptoKey, reply = !!msg.reply; // reply: the terminal's own answer (sendTermReply), never numbered
+          // A count of a machine that acks, TERM_UNACKED_MAX pieces unacked,
+          // and nothing acked on any path since the oldest of them: the
+          // machine's link is dark (a blackhole the relay has not noticed),
+          // not a machine that stopped acking this count. The key is not
+          // numbered on it: held (deliverInput), and sent once an ack comes
+          // again (onTermAck) or on the next handshake. Numbered on, the cap
+          // took the count for dead (termAckCheck) and set its pieces aside,
+          // out of reach of the machine's ask for its gap (found in a live test:
+          // a 75 s blackhole, every key after it lost).
+          const cst = sealState;
+          if (!reply && cst && cst.acks && !cst.acksDead && cst.termSent && cst.termSent.length >= TERM_UNACKED_MAX) {
+            let un = 0, oldest = null;
+            for (const p of cst.termSent) if (!p.acked) { un++; if (!oldest) oldest = p; }
+            if (un >= TERM_UNACKED_MAX && !(termLastAckAt > Math.max(oldest.at, cst.lastAckAt || 0) + 1000)) { cst.darkHeld = true; return false; }
+          }
           msg = { type: 'data', data: await encrypt(key, Uint8Array.from(atob(msg.data), c => c.charCodeAt(0))) };
           // Still this session's socket after the await, before it is numbered:
           // a piece numbered and then not sent would be held again and numbered
@@ -11964,12 +11979,15 @@
     function inputLive() {
       return !!(!switchingTo && agentLive && authed && cryptoKey && ws && ws.readyState === WebSocket.OPEN) && !wakeHolding();
     }
+    // n below 0: what the person asked to send (sendWakeGated), never dropped
+    // as too much to hold. at: when it was held (flushHeldInput ages what was
+    // typed after such keys by it).
     function holdInput(data, n) {
-      if (heldBytes + data.length > INPUT_HOLD_BYTES) { heldOverflow = true; updateHeldChip(); return; }
+      if (n >= 0 && heldBytes + data.length > INPUT_HOLD_BYTES) { heldOverflow = true; updateHeldChip(); return; }
       if (!heldInput.length) heldSince = Date.now();
       let i = heldInput.length;
       while (i > 0 && heldInput[i - 1].n > n) i--;
-      heldInput.splice(i, 0, { n, data });
+      heldInput.splice(i, 0, { n, data, at: Date.now() });
       heldBytes += data.length;
       // Held longer than INPUT_HOLD_MS, it is no longer sent: the chip says
       // so then, not only once it connects.
@@ -12091,7 +12109,8 @@
       const k = heldCount();
       const ns = sentNotShown();
       // Keys held while a session wakes wait as long as the wake does (wakeGate).
-      const late = k && !wakeGate && !termProcWaiting() && Date.now() - heldSince > INPUT_HOLD_MS; // not while it waits for the tag (termProcWaitEnd)
+      // Sent by the person (Send, n below 0): never "kept", it goes once it connects.
+      const late = k && !wakeGate && heldInput[0].n >= 0 && !termProcWaiting() && Date.now() - heldSince > INPUT_HOLD_MS; // not while it waits for the tag (termProcWaitEnd)
       // Anything dropped is said, even with nothing else held: a paste too
       // large to hold, on an empty queue, went with no word at all.
       // Pieces a lost socket may have taken, that could not be sent again
@@ -12156,9 +12175,21 @@
       else if (undeliveredChars()) {
         // The whole queue, in the order typed: the keys held while not
         // connected came after the undelivered ones.
-        let t = typedLedgerTake();
-        if (heldInput.length) { for (const it of heldInput) t += it.data; dropHeldInput(); }
-        if (t) sendInput(t);
+        // Asked to go (n below 0, in the order typed): now if live, else held
+        // until it is, and then typed however long that took, never set
+        // aside again for having waited (flushHeldInput), never dropped as
+        // too much to hold (holdInput). Typed as new input while not live
+        // (sendInput), it was held as a new key: past INPUT_HOLD_MS it went
+        // back to the chip; into a socket whose machine was dark, it went
+        // nowhere (found in a live test: Send pressed during a 75 s blackhole).
+        const t = typedLedgerTake();
+        for (const it of heldInput) if (it.n >= 0) it.n -= 2 ** 50;
+        if (t) {
+          const n = (heldInput.length ? heldInput[0].n : inputSerial - 2 ** 50) - 0.5;
+          if (!inputLive() || heldInput.length) holdInput(t, n);
+          else deliverInput(t, n);
+        }
+        flushHeldInput();
       }
       term.focus();
     }
@@ -12170,8 +12201,30 @@
       // Held too long: not sent by itself (what it was typed at may be gone),
       // and never let go unsaid either: kept as undelivered, for the person to
       // send or discard (typedLedger, the chip).
+      const tooLong = 'What you typed while not connected waited too long and was not sent: send it or discard it.';
       if (Date.now() - heldSince > INPUT_HOLD_MS) {
-        keepHeldFor(sessionId, 'What you typed while not connected waited too long and was not sent: send it or discard it.');
+        // What the person asked to send (n below 0, sendWakeGated) goes,
+        // however long it waited, in order; what was typed after it is kept
+        // if it waited too long itself, behind it (once those are on their way).
+        const k = heldInput.findIndex((it) => it.n >= 0);
+        if (k !== 0) {
+          const items = heldInput, over = heldOverflow, sid = sessionId;
+          const asked = k < 0 ? items : items.slice(0, k), rest = k < 0 ? [] : items.slice(k);
+          dropHeldInput();
+          if (over) viewerNote('Some of what you typed while not connected was too much to hold and was not sent.');
+          for (const it of asked) deliverInput(it.data, it.n);
+          if (!rest.length) return;
+          if (Date.now() - (rest[0].at || 0) <= INPUT_HOLD_MS) { for (const it of rest) deliverInput(it.data, it.n); return; }
+          sendChain = sendChain.then(() => {
+            const others = heldInput; // asked keys held again meanwhile (a frame that did not go out): they stay held
+            heldInput = []; heldBytes = 0;
+            for (const it of rest) holdInput(it.data, it.n);
+            keepHeldFor(sid, tooLong);
+            for (const it of others) holdInput(it.data, it.n);
+          });
+          return;
+        }
+        keepHeldFor(sessionId, tooLong);
         return;
       }
       // Older keys still wait for the person: what was held goes behind them.
@@ -15981,7 +16034,10 @@
     // kept for Send/Discard (typedLedgerTake).
     // This session's undelivered groups: another session's are kept for it,
     // never counted, shown or sent here (a switch between sessions).
-    function undeliveredHere() { return liveOrphans.filter((g) => g.state === 'undelivered' && g.sid === sessionId); }
+    // A group with no key in it (every piece had something come back after
+    // it) waits for nobody: listed, it held every key typed after it behind
+    // a chip with nothing of its own to send (found in a live test).
+    function undeliveredHere() { return liveOrphans.filter((g) => g.state === 'undelivered' && g.sid === sessionId && g.unconf && g.unconf.length); }
     function typedLedger() {
       const st = sealState;
       const b64text = (b) => { try { return new TextDecoder().decode(base64ToU8(b)); } catch (_) { return ''; } };
@@ -16210,6 +16266,9 @@
       // go again on the relay (it drops what it has typed).
       if (Number(w) > n) termSendWanted(counts, Number(w));
       if (changed) typedLedgerChanged();
+      // Keys held while this count was full and dark (send): acked again, so
+      // the link is back: they go now, in order.
+      if (changed && cur && cur.darkHeld) { cur.darkHeld = false; flushHeldInput(); }
     }
     // termSendWanted sends again, on the relay, the unacked pieces of these
     // counts from number w on: each on the stream it is numbered on (this
@@ -16488,7 +16547,11 @@
       if (w.sid !== sessionId) return;
       // The wait does not age what is held: keys held before it (typed while
       // the machine was away) are not made "too late to send" by it alone.
-      if (heldInput.length && heldSince) heldSince += Date.now() - Math.max(w.at, heldSince);
+      if (heldInput.length && heldSince) {
+        const d = Date.now() - Math.max(w.at, heldSince);
+        heldSince += d;
+        for (const it of heldInput) if (it.at) it.at += d;
+      }
       if (!same) termProcGone();
       flushHeldInput(); // the lost socket's pieces first (liveOrphansFlush), then what was held
       typedLedgerChanged();
@@ -16501,7 +16564,8 @@
     // twice. So it is measured from this count's last ack (or its oldest unacked
     // piece, if later), and only while acks still come on the ack paths (another
     // count's, termLastAckAt) without covering it: TERM_ACK_STALE_MS. Or the
-    // list is past its own cap (TERM_UNACKED_MAX), whatever the path. Then that
+    // list is past its own cap (TERM_UNACKED_MAX) while acks still come (with
+    // none at all, the link is dark: send holds the next keys). Then that
     // handshake is stage 1 from then on (st.acksDead), and its unacked pieces go
     // to the chip ("may not have been delivered"): never kept without bound,
     // never let go unsaid. Looked at every few seconds (the current handshake's).
@@ -16513,7 +16577,10 @@
       const oldest = st.termSent.find((p) => !p.acked);
       if (!oldest) return;
       const unackedN = st.termSent.filter((p) => !p.acked).length;
-      const over = unackedN > TERM_UNACKED_MAX;
+      // Past the cap only while acks still come on the ack paths: with none
+      // at all since (the machine's link dark) it is not this count that
+      // stopped being acked, and no more are numbered on it (send holds them).
+      const over = unackedN > TERM_UNACKED_MAX && termLastAckAt > Math.max(oldest.at, st.lastAckAt || 0) + 1000;
       const since = Math.max(oldest.at, st.lastAckAt || 0);
       if (!over && !(Date.now() - since > TERM_ACK_STALE_MS && termLastAckAt > since + 1000)) return;
       const inMerged = termMergedPieces(), unacked = st.termSent.filter((p) => !p.acked && !inMerged.has(p)); // never listed twice
