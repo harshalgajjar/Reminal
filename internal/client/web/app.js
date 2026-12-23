@@ -16235,6 +16235,24 @@
     function termOnHandshake(st) {
       if (!st || !st.stream) return;
       st.countStreams = new Set([st.stream]);
+      // Waiting since agent_online, and this handshake opened under the very
+      // session key the process had: it IS that process. A machine's session
+      // key is its process's own for its whole life (a restart, even one in
+      // place, makes another), so only the process that had it can hand it
+      // over again. Its relay socket was made again (a reset, a network
+      // change), its counts are still in memory: the lost socket's pieces go
+      // again by number on their own stream, where it drops those it typed
+      // (liveOrphansFlush), and nothing is set aside for Send or Discard.
+      // Said here, as the handshake opens, never waited for from an offer:
+      // with no direct channel (?p2p=0, a network that blocks it) none comes,
+      // and the wait ran out into the chip, every later key queued behind it.
+      if (termProcWaiting() && termProcWait.kid && st.kid === termProcWait.kid) {
+        termCaps = Object.assign({}, termProcWait.caps, { sid: sessionId });
+        st.termEpoch = termCaps.epoch;
+        termAskAcks(st);
+        termProcWaitEnd(true);
+        return;
+      }
       st.termEpoch = termCaps.sid === sessionId ? termCaps.epoch : '';
       if (!termAcking() && !termCapable()) return;
       termAskAcks(st); // first on the new socket: its answer proves the relay carries term_link too
@@ -16436,7 +16454,11 @@
       if (termProcWaiting()) return true; // another agent_online meanwhile: still the first tag that tells
       if (!(termCaps.sid === sessionId && termCaps.epoch)) return false;
       if (termProcWait) clearTimeout(termProcWait.timer);
-      termProcWait = { sid: sessionId, epoch: termCaps.epoch, at: Date.now(), timer: setTimeout(() => termProcWaitEnd(false), TERM_PROC_WAIT_MS) };
+      // kid: the session key the process had (its digest); caps: what it
+      // takes, kept for the handshake that shows it is the same (termOnHandshake).
+      const kst = sealState || termLastSt;
+      termProcWait = { sid: sessionId, epoch: termCaps.epoch, at: Date.now(), timer: setTimeout(() => termProcWaitEnd(false), TERM_PROC_WAIT_MS),
+        kid: (kst && kst.kid) || '', caps: Object.assign({}, termCaps, { from: (termCaps.from || []).slice() }) };
       return true;
     }
     // A tag on an ack or a link answer while waiting may only say that another
