@@ -9555,6 +9555,10 @@
     const LINK_PING_LADDER = [1000, 2000, 4000], LINK_PING_EVERY_MS = 4000;
     let linkRtts = [], linkStalls = [];
     let silence = null; // { sock, since, pings, lastPing }: a key out, nothing back since
+    // Why the next socket is dialled (socketDead's word), said in its first
+    // message (auth): the relay keeps it and tells the machine with the old
+    // socket's close, so its log says why viewers' sockets go.
+    let nextDialWhy = '';
     function linkNote(list, ms) {
       list.push(Math.min(Math.max(0, ms), LINK_SAMPLE_CAP_MS));
       if (list.length > LINK_SAMPLES) list.shift();
@@ -9878,6 +9882,7 @@
       dbg('socket given up after ' + (waited || 0) + 'ms (' + why + ') — dialling again');
       if (echoWatch) { clearTimeout(echoWatch); echoWatch = 0; }
       silence = null;
+      nextDialWhy = why;
       const lost = unechoed;
       unechoed = 0;
       if (lost) viewerNote('The connection dropped: the last ' + lost + ' character' + (lost === 1 ? '' : 's') + ' you typed may not have reached the session.');
@@ -10221,6 +10226,9 @@
     // kept: the socket socketDead gave up while it may still be alive, kept
     // until this one is live (mbbKeep). Any other dial ends one kept before.
     function openSocket(kept) {
+      // Why this socket is dialled ('' for a dial no socket was given up for).
+      const dialWhy = nextDialWhy;
+      nextDialWhy = '';
       cancelReconnect();
       cancelDial();
       mbbDrop();
@@ -10353,7 +10361,9 @@
         // end-to-end via the EKE (sendKexInit), so an untrusted relay never sees
         // it and can't MITM the handshake. The relay auths a viewer on the
         // session being live; a wrong PIN fails the EKE unwrap ("PIN mismatch").
-        ws.send(JSON.stringify({ type: 'auth' }));
+        // With why it was dialled, when a socket was given up for it (optional:
+        // a relay that predates it ignores it).
+        ws.send(JSON.stringify(dialWhy ? { type: 'auth', why: dialWhy } : { type: 'auth' }));
         // The handshake goes right behind auth instead of waiting for auth_ok:
         // a round trip less on every connect and switch. Both relays take a
         // socket's frames in order — the Go relay reads them in turn, the

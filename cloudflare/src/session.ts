@@ -201,6 +201,11 @@ export class SessionRoom {
   // been asked for (relayPlace). Kept in memory only: asked again after the
   // object has slept, which is when an agent next authenticates.
   private place = "";
+  // When each viewer socket last sent anything that reached this object, and
+  // the latest reason a page gave for a dial (its auth's why), in memory
+  // only: told to the agent with a viewer socket's close (viewerCloseLine).
+  private viewerLastIn = new WeakMap<WebSocket, number>();
+  private lastRedial: { why: string; at: number } | null = null;
   // Serializes PIN-gate attempts. bcrypt.compare is deliberately expensive (~1024
   // rounds) and the DO isolate is single-threaded, so a burst of concurrent
   // /__auth POSTs would otherwise (a) run many compares at once, pegging the CPU
@@ -364,6 +369,7 @@ export class SessionRoom {
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {
     const attachment = ws.deserializeAttachment() as Attachment;
     if (attachment.rejected) return; // told its error and closing; nothing to send it
+    if (attachment.role === "viewer") this.viewerLastIn.set(ws, Date.now());
 
     // A proxied WebSocket visitor: forward the frame verbatim to the agent,
     // before any control-message parsing (these are opaque app frames).
@@ -552,10 +558,28 @@ export class SessionRoom {
       const agent = this.authedAgent();
       // A parked socket was no viewer to the agent: its going changes nothing there.
       if (agent && !attachment.parked) {
+        // How it went, for the machine's log (viewerCloseLine): its close
+        // code and reason, how long since it last sent anything (a frame
+        // that reached this object, or a ping the runtime answered), why the
+        // page dialled it, and the reason the page gave for its latest dial
+        // since (the redial that followed). Optional fields: an older agent
+        // ignores them.
+        let lastIn = this.viewerLastIn.get(ws) ?? 0;
+        try {
+          const st = this.state as unknown as { getWebSocketAutoResponseTimestamp?: (w: WebSocket) => Date | null };
+          const pong = st.getWebSocketAutoResponseTimestamp?.(ws);
+          if (pong) lastIn = Math.max(lastIn, pong.getTime());
+        } catch { /* not offered here */ }
+        const redial = this.lastRedial && (!attachment.at || this.lastRedial.at > attachment.at) ? this.lastRedial.why : "";
         agent.send(JSON.stringify({
           type: "closed",
           error: "viewer disconnected",
           count: remaining.filter(v => !(v.deserializeAttachment() as Attachment)?.parked).length,
+          ...(code ? { close_code: code } : {}),
+          ...(reason ? { close_reason: String(reason).slice(0, 80) } : {}),
+          ...(lastIn ? { idle_ms: Math.max(1, Date.now() - lastIn) } : {}),
+          ...(attachment.why ? { why: attachment.why } : {}),
+          ...(redial ? { redial_why: redial } : {}),
         }));
       }
     } else if (attachment.role === "tunnel") {
@@ -666,7 +690,7 @@ export class SessionRoom {
   private async handleAuth(
     ws: WebSocket,
     attachment: Attachment,
-    msg: { type?: string; pin?: string; pin_hash?: string; token?: string },
+    msg: { type?: string; pin?: string; pin_hash?: string; token?: string; why?: unknown },
   ): Promise<string | null> {
     if (msg.type !== "auth") {
       return "authentication required";
@@ -783,8 +807,12 @@ export class SessionRoom {
     // older viewer is ignored (still accepted, for backward compatibility).
     const agentAuthed = (await this.state.storage.get<boolean>("agentAuthed")) ?? false;
     if (!agentAuthed) return "session not ready";
+    // Why the page dialled this socket (its word, a few lowercase words at
+    // most): kept, and told to the agent when a viewer socket closes.
+    const why = typeof msg.why === "string" && /^[a-z ]{1,24}$/.test(msg.why) ? msg.why : "";
+    if (why) this.lastRedial = { why, at: Date.now() };
     ws.serializeAttachment({ role: "viewer", authed: true, src: attachment.src,
-      ...(attachment.at ? { at: attachment.at } : {}) } satisfies Attachment);
+      ...(attachment.at ? { at: attachment.at } : {}), ...(why ? { why } : {}) } satisfies Attachment);
     // A viewer is told where its OWN socket came in, which it could find out
     // for itself, and never where the session is served (place.ts).
     ws.send(JSON.stringify(attachment.edge ? { type: "auth_ok", relay: { edge: attachment.edge } } : { type: "auth_ok" }));

@@ -489,6 +489,19 @@ type Message struct {
 	// event (TypeConnected / TypeClosed) to the agent, so the host can
 	// show "(N active)" without tracking churn itself.
 	Count int `json:"count,omitempty"`
+	// Why, on a viewer's TypeAuth, is why the page dialled this socket (it
+	// gave the one before up: "no echo", "back"...). On the TypeClosed the
+	// relay sends the agent when a viewer socket closes: Why is that socket's
+	// own, RedialWhy the reason the page gave for its latest dial since (the
+	// redial that followed), with CloseCode, CloseReason and IdleMS (the time
+	// since that socket last sent anything), so the machine can log why
+	// viewers' sockets go. All optional: a relay or page that predates them
+	// leaves them out.
+	Why         string `json:"why,omitempty"`
+	RedialWhy   string `json:"redial_why,omitempty"`
+	CloseCode   int    `json:"close_code,omitempty"`
+	CloseReason string `json:"close_reason,omitempty"`
+	IdleMS      int64  `json:"idle_ms,omitempty"`
 	// ExID is the per-handshake correlation ID used by TypeKexInit /
 	// TypeKexResp. Hex-encoded so it's safe to read off the wire.
 	ExID string `json:"ex_id,omitempty"`

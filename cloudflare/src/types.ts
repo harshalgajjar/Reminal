@@ -37,6 +37,9 @@ export type Attachment = {
   // which proves nothing about the PIN: its place is given up when needed.
   // exes: the exchange ids it began, not yet completed (the last four).
   at?: number;
+  // why, on a viewer socket: why the page dialled it (its auth's word),
+  // told to the agent with a viewer socket's close.
+  why?: string;
   proven?: boolean;
   paced?: boolean;
   exes?: string[];
