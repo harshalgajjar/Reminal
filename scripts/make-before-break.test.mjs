@@ -107,7 +107,7 @@ function page({ last = 10 } = {}) {
     sessionId: 'S1', switchingTo: '', manualClose: false, fatal: false, helloShown: true, fatalWords: '',
     reconnectMessagePending: false, winStreamsNeedRestart: false, backoffMs: 1000, reconnectTimer: null, dialTimer: null,
     DIAL_TIMEOUT_MS: 10000, lastDialMs: 0, observedRTT: 0, lastPingAt: 0, staleScreen: false, redialNow: false,
-    probe: null, echoWatch: 0, unechoed: 0, silence: null,
+    probe: null, echoWatch: 0, unechoed: 0, silence: null, nextDialWhy: '',
     lastSeq: last, termSeq: 0, wsDataStarted: 0, awaitingSnapshotUntil: 0, snapAsm: null, snapLive: null, bytesReceived: 0,
     // Keys.
     inputSerial: 0, heldInput: [], heldBytes: 0, heldSince: 0, heldOverflow: false, heldLateTimer: 0,
@@ -309,4 +309,26 @@ test('(5) a kept socket let go before the new one came (the cap): the break is s
   assert.ok(p.said.some((s) => /^overlay: Reconnecting/.test(s)), 'the break shown once the kept socket went: ' + JSON.stringify(p.said));
   await p.keyed();
   assert.ok(p.said.includes('note: Reconnected to S1'), 'and its end said: ' + JSON.stringify(p.said));
+});
+
+// (6) Why it redialled, said in the new socket's first message (auth, an
+// optional field the relay keeps): the relay tells the machine with the old
+// socket's close, so its log says why viewers' sockets go (viewerCloseLine).
+for (const why of ['no echo', 'back', 'offline']) {
+  test(`(6) a socket given up (${why}): the new one's first message says why`, async () => {
+    const p = page();
+    p.ctx.socketDead(why, 9000);
+    await p.open('new1');
+    const first = p.sock('new1').sent[0];
+    assert.deepEqual({ ...first }, { type: 'auth', why }, 'its first message: ' + JSON.stringify(first));
+  });
+}
+
+test('(6) control: a dial for no reason given (a first connect) sends auth as before, and a reason is said once', async () => {
+  const p = page();
+  p.ctx.socketDead('no echo', 9000);
+  await p.open('new1');
+  p.ctx.openSocket(); // another dial, by the page's other paths
+  await p.open('new2');
+  assert.deepEqual({ ...p.sock('new2').sent[0] }, { type: 'auth' }, 'no reason carried over to a later dial');
 });
