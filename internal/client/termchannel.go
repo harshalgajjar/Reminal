@@ -79,6 +79,13 @@ type termOutMsg struct {
 type termOrder struct {
 	mu   sync.Mutex
 	last map[uint32]uint64
+	// typed is, by count, the newest piece in the terminal: last is what
+	// has been taken, typed once the typist has written it (termtypist.go).
+	// Acknowledgements say typed.
+	typed map[uint32]uint64
+	// writing is the piece the typist is writing now, if any: a hand-over
+	// counts it as typed (handOverTermInput).
+	writing *termWriting
 	// root maps a linked stream to the stream whose count it goes on with.
 	root map[uint32]uint32
 	// used is when each count was last met (tick), for forgetting the one
@@ -172,6 +179,14 @@ func (o *termOrder) take(stream uint32, n uint64, direct bool) bool {
 	p := o.place(stream, n, direct)
 	if p == termHeld {
 		o.keep(o.count(stream), heldIn{n: n, stream: stream})
+	}
+	if p == termType {
+		// Typed at once, as the order alone has it (the typist types what
+		// place takes, termtypist.go).
+		if o.typed == nil {
+			o.typed = map[uint32]uint64{}
+		}
+		o.typed[o.count(stream)] = n
 	}
 	return p == termType
 }
@@ -380,7 +395,14 @@ func (a *Agent) typeTermInput(stream uint32, n uint64, enc string, from termAckP
 		return nil
 	}
 	count := a.termIn.count(stream)
-	before, had := a.termIn.last[count]
+	if !a.termTypeRoom() {
+		// The typist's queue is full: refused before it is counted, so
+		// neither taken nor acknowledged. Its viewer keeps it, and is asked
+		// for it again once there is room (termtypist.go).
+		a.refuseTermInput(count, stream, from)
+		return nil
+	}
+	before := a.termIn.last[count]
 	switch a.termIn.place(stream, n, from.peer != nil) {
 	case termDrop:
 		// Every copy that got this far is acknowledged on the path it came
@@ -401,7 +423,7 @@ func (a *Agent) typeTermInput(stream uint32, n uint64, enc string, from termAckP
 			return nil
 		}
 		if fresh && held == 1 {
-			a.askTermGap(from, stream, before)
+			a.askTermGap(from, stream, a.termIn.typed[count], before+1)
 			a.armTermRelease(count)
 		}
 		return nil
@@ -409,17 +431,9 @@ func (a *Agent) typeTermInput(stream uint32, n uint64, enc string, from termAckP
 	// This stream has typed on a count: it is never linked to another.
 	a.markStreamTyped(stream)
 	a.noteInput(data)
-	if _, err = a.typeIn(data); err != nil {
-		// Not in the terminal: not counted, so not acknowledged as typed;
-		// the viewer sends it again.
-		if had {
-			a.termIn.last[count] = before
-		} else {
-			delete(a.termIn.last, count)
-		}
-		return err
-	}
-	a.noteTermAck(from, stream)
+	// Typed by the typist, in the order taken; acknowledged once it is in
+	// the terminal (termtypist.go).
+	a.queueTermType(termTypePiece{count: count, n: n, stream: stream, data: data, from: from})
 	a.typeHeldNext(count)
 	return nil
 }
@@ -495,10 +509,11 @@ func (a *Agent) typeTermPieces(count uint32, ps []heldIn) {
 	}
 }
 
-// typeTermPiece types one held piece and owes its ack; false when it could
-// not be typed. termIn.mu held.
+// typeTermPiece gives one held piece, counted, to the typist (its ack owed
+// once it is typed); false when it cannot be typed now (asleep, handed over,
+// or the typist's queue full). termIn.mu held.
 func (a *Agent) typeTermPiece(p heldIn) bool {
-	if a.asleep() || a.termIn.handedOver {
+	if a.asleep() || a.termIn.handedOver || !a.termTypeRoom() {
 		return false
 	}
 	data, err := a.box.Decrypt(p.enc)
@@ -507,20 +522,18 @@ func (a *Agent) typeTermPiece(p heldIn) bool {
 	}
 	a.markStreamTyped(p.stream)
 	a.noteInput(data)
-	if _, err := a.typeIn(data); err != nil {
-		return false
-	}
-	a.noteTermAck(p.from, p.stream)
+	a.queueTermType(termTypePiece{count: a.termIn.count(p.stream), n: p.n, stream: p.stream, data: data, from: p.from})
 	return true
 }
 
 // askTermGap asks the viewer, on the path a held copy came on, for what is
 // missing before it: an ack saying how far the count is typed (n) and that
-// the piece after it is wanted (w). A viewer that knows w sends its unacked
+// the piece want is wanted (w): the one after what is taken, which may be
+// past n while the typist has pieces queued. A viewer that knows w sends its unacked
 // pieces from there again; one from before w takes it as an ack, and the
 // hold is released after termHoldMax. Only to a viewer that takes acks.
 // termIn.mu held.
-func (a *Agent) askTermGap(from termAckPath, stream uint32, n uint64) {
+func (a *Agent) askTermGap(from termAckPath, stream uint32, n, want uint64) {
 	if from.peer != nil {
 		if !from.peer.termAck {
 			return
@@ -528,7 +541,7 @@ func (a *Agent) askTermGap(from termAckPath, stream uint32, n uint64) {
 	} else if from.conn == nil || !a.streamWantsAcks(stream) {
 		return
 	}
-	raw, err := json.Marshal(termAckMsg{Stream: stream, N: n, Epoch: termEpoch, From: termFrom, Want: n + 1})
+	raw, err := json.Marshal(termAckMsg{Stream: stream, N: n, Epoch: termEpoch, From: termFrom, Want: want})
 	if err != nil {
 		return
 	}
@@ -771,7 +784,7 @@ func (a *Agent) sendTermAcks() {
 	a.termAck.mu.Unlock()
 	for k := range owed {
 		a.termIn.mu.Lock()
-		n := a.termIn.last[a.termIn.count(k.stream)]
+		n := a.termIn.typed[a.termIn.count(k.stream)] // in the terminal, not only taken (termtypist.go)
 		a.termIn.mu.Unlock()
 		raw, err := json.Marshal(termAckMsg{Stream: k.stream, N: n, Epoch: termEpoch, From: termFrom})
 		if err != nil {

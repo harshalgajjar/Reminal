@@ -54,7 +54,7 @@ func TestAHandshakeIsAnsweredWhileTheScrollbackIsReplayed(t *testing.T) {
 	}
 	shellExit := make(chan struct{})
 	served := make(chan error, 1)
-	go func() { served <- a.serveConn(conn, shellExit, false) }()
+	go func() { served <- a.serveConn(conn, shellExit, false, nil) }()
 	t.Cleanup(func() {
 		close(shellExit)
 		<-served

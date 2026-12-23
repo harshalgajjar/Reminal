@@ -85,7 +85,7 @@ func (a *Agent) serveAttach(shellExit <-chan struct{}) {
 		if err != nil {
 			return
 		}
-		_ = a.serveConn(conn, shellExit, true)
+		_ = a.serveConn(conn, shellExit, true, nil)
 	})
 	_ = (&http.Server{Handler: mux}).Serve(ln)
 	_ = ln.Close() // and its name, if still its own
