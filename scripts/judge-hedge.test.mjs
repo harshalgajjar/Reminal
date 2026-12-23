@@ -396,6 +396,51 @@ test('control: a key really lost (the old socket dead, the new link unanswered) 
   assert.equal(p.m.program, 'ab');
 });
 
+// The idle heartbeat: shown, connected, nothing in for 10 s, a light ping
+// (the relay answers it itself); unanswered within its deadline (2-3 s), a
+// hedge, never a close. So a dead socket is found before anyone types.
+test('heartbeat: idle, then the socket goes silently dead: a new one is dialled within ~10 + 3 s, the old never closed', async () => {
+  const p = await joined();
+  const [old] = p.socks;
+  p.tick();
+  await p.advance(15000);   // idle on a live socket: pings answered, no redial
+  assert.equal(p.socks.length, 1, 'an idle live socket is not redialled');
+  assert.ok(old.sent.some((f) => f.type === 'ping'), 'pinged while idle');
+  old.lose = true;
+  const dead = p.now(), lastIn = p.lastIn;
+  await p.advance(20000);
+  assert.ok(p.socks.length >= 2, 'a dead idle socket is found before anyone types');
+  const at = p.dials()[0];
+  assert.ok(at - lastIn <= 13500, 'dialled ' + (at - lastIn) + ' ms after the last thing came in (' + (at - dead) + ' ms after it died)');
+  assert.deepEqual({ ...p.socks[1].sent[0] }, { type: 'auth', why: 'heartbeat' }, 'the new socket says why it was dialled');
+  await p.type('c');
+  await p.advance(5000);
+  typedOnce(p, 'abc');
+});
+
+test('heartbeat: a slow pong (the link stalled, then back) hedges at most once and never closes the old link', async () => {
+  const p = await joined();
+  const [old] = p.socks;
+  p.tick();
+  await p.advance(12000);
+  p.stallUntil = p.now() + 4000;  // the next ping's answer comes late
+  await p.advance(20000);
+  assert.ok(!old.closed, 'the old link, back, was closed');
+  assert.ok(p.socks.length <= 2, 'at most one hedge: ' + p.socks.length);
+  noToast(p);
+});
+
+test('heartbeat control: hidden, no ping and no dial', async () => {
+  const p = await joined();
+  const [old] = p.socks;
+  p.ctx.document.visibilityState = 'hidden'; p.ctx.document.hidden = true;
+  p.tick();
+  const pings = old.sent.filter((f) => f.type === 'ping').length;
+  await p.advance(60000);
+  assert.equal(old.sent.filter((f) => f.type === 'ping').length, pings, 'no ping while hidden');
+  assert.equal(p.socks.length, 1);
+});
+
 test('3. control: a slow but alive link (an answer at 1.8 s) gets at most one hedge; its late answer is drawn; nothing lost or doubled', async () => {
   const p = await joined();
   const [old] = p.socks;
