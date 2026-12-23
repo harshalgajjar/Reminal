@@ -7916,6 +7916,13 @@
     // (getState) and session key (getKey): send() takes what would have been
     // sent as it is, open() takes a sealed frame and gives back the message it
     // carries, or null to drop it. Both keep arrival order.
+    // open(msg, skip): skip(msg), asked in that order just before the frame
+    // would be read, says it is not wanted (relayCopyDrawn): it is then
+    // neither decoded nor decrypted, and SEAL_SKIPPED comes back. Nothing
+    // a skipped frame says is kept: not its counter (st.inLast moves only
+    // on a frame that opened), so a frame whose clear fields were forged can
+    // only lose itself, which the frame that fails to open did as well.
+    const SEAL_SKIPPED = Object.freeze({ type: '' });
     function makeSealer(getState, getKey) {
       let sendChain = Promise.resolve(), recvChain = Promise.resolve();
       return {
@@ -7945,13 +7952,14 @@
             rawSend(JSON.stringify(out));
           }).catch(() => {});
         },
-        open(msg) {
+        open(msg, skip) {
           const st = getState();
           recvChain = recvChain.then(async () => {
             if (!st || st !== getState() || !sealable(msg.inner)) return null;
             const ctr = Number(msg.ctr) || 0;
             const seq = typeof msg.seq === 'number' ? msg.seq : 0;
             if (ctr <= st.inLast) return null;
+            if (skip && skip(msg)) return SEAL_SKIPPED;
             try {
               const raw = base64ToU8(msg.data || '');
               const pt = new Uint8Array(await crypto.subtle.decrypt(
@@ -7973,7 +7981,7 @@
     // The session socket's: everything sent on it passes through sessionSend.
     const sessionSealer = makeSealer(() => sealState, () => cryptoKey);
     const sessionSend = (rawSend, text) => sessionSealer.send(rawSend, text);
-    const unsealIn = (msg) => sessionSealer.open(msg);
+    const unsealIn = (msg, skip) => sessionSealer.open(msg, skip);
     // sealSocket puts a machine-channel socket's sends through a sealer and
     // returns that sealer; its handshake state and key live on ch.
     function sealSocket(sock, ch) {
@@ -9268,6 +9276,19 @@
       if (seq === 1) return true;
       if (!(seq + 32 < last)) return false;
       return !(resumedFrom != null && seq > resumedFrom);
+    }
+    // relayCopyDrawn: m is the relay's copy of an output entry (a 'data'
+    // message, or a sealed frame carrying one, by its clear fields) that the
+    // term channel has drawn already: its seq is at or under the newest the
+    // channel drew (termSeq), which onTermData sets only on an entry it drew
+    // right after the last one drawn. Not seq 1 (a restarted machine's first
+    // entry, which resets the count) nor while a fresh paint is owed (the
+    // snapshot is tagged with an old seq). The sealed copy is asked in its
+    // turn, after every frame that came before it was handled (makeSealer),
+    // so a restart those frames showed has already reset termSeq.
+    function relayCopyDrawn(m) {
+      if ((m.type === 'sealed' ? m.inner : m.type) !== 'data' || typeof m.seq !== 'number') return false;
+      return !!termSeq && m.seq <= termSeq && m.seq !== 1 && Date.now() >= awaitingSnapshotUntil;
     }
 
     // ---- A joining snapshot in parts (snapshot_part) ----
@@ -10610,7 +10631,12 @@
           }
           return;
         }
-        msg = await unsealIn(msg);
+        // The relay's copy of an entry the term channel already drew is
+        // dropped unopened (relayCopyDrawn), but not on a socket just
+        // unparked: its frames are the proof its key still opens them.
+        const sealed = msg;
+        msg = await unsealIn(msg, unparkProbe === msgSock ? null : relayCopyDrawn);
+        if (msg === SEAL_SKIPPED) { if (typeDiag) typeDiag.got('relay', sealed.seq); return; }
         if (!msg) {
           // The first frames after an unpark not opening under the key the
           // socket kept: not this agent's key any more. Dial afresh.
@@ -11117,8 +11143,10 @@
             // The relay's copy of an entry the term channel already brought:
             // dropped here, before it can be read as a restart (the channel
             // may be far ahead of the relay, and "far behind" is how a
-            // restart is told).
-            if (termSeq && msg.seq <= termSeq && msg.seq !== 1 && Date.now() >= awaitingSnapshotUntil) break;
+            // restart is told). A sealed copy is mostly dropped before it is
+            // opened (relayCopyDrawn); this catches one the channel drew
+            // while it was being opened, and an unsealed one.
+            if (relayCopyDrawn(msg)) break;
             if (frameSeqRestart(msg.seq, lastSeq, ws && ws.__resumedFrom)) {
               lastSeq = 0; wsDataStarted = 0; termSeq = 0;
             } else if (msg.seq <= lastSeq) {
