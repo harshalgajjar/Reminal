@@ -1068,6 +1068,16 @@
     #preview .actions button:hover { background: #30363d; }
     #preview .actions button.primary { background: #238636; border-color: #2ea043; }
     #preview .actions button.primary:hover { background: #2ea043; }
+    /* An image's zoom row (gesturezoom.js panZoom): - % + Fit, then the four
+       arrows, which wrap to a second row on a phone. */
+    #preview .zoom { flex-wrap: wrap; justify-content: center; align-items: center; column-gap: 16px; row-gap: 8px; }
+    #preview .zoom[hidden] { display: none; }
+    #preview .zoom-group { display: flex; align-items: center; gap: 8px; }
+    #preview .zoom button { min-width: 44px; min-height: 44px; }
+    #preview .zoom-group.pan button { width: 44px; padding: 0; }
+    #preview .zoom button[aria-disabled="true"] { opacity: 0.4; cursor: default; }
+    #preview .zoom button[aria-disabled="true"]:hover { background: #21262d; }
+    #preview-zoom-level { color: #c9d1d9; font-size: 13px; font-family: monospace; font-variant-numeric: tabular-nums; min-width: 4ch; text-align: center; }
 
     /* Recent-sessions dropdown lives in the header next to the inputs. */
     #recents { position: relative; }
@@ -2489,6 +2499,7 @@
     </div>
     <div id="status" class="">Session + PIN required</div>
   </header>
+  <script data-build="gesturezoom"></script>
   <script data-build="header"></script>
   <div id="machine-notice" role="status"></div>
   <div id="key-ask-note" role="status" hidden></div>
@@ -2542,6 +2553,22 @@
   </div>
   <div id="preview">
     <div class="frame" id="preview-frame"></div>
+    <!-- An image's zoom row (app.js previewZoom): each button's data-zoom is what it does. -->
+    <div class="actions zoom" id="preview-zoom" hidden>
+      <div class="zoom-group">
+        <button type="button" data-zoom="out" aria-label="Zoom out">&minus;</button>
+        <span id="preview-zoom-level" role="status" aria-live="polite"></span>
+        <button type="button" data-zoom="in" aria-label="Zoom in">+</button>
+        <button type="button" data-zoom="fit" aria-label="Fit to screen">Fit</button>
+      </div>
+      <div class="zoom-group pan">
+        <button type="button" data-zoom="left" aria-label="Move left">&larr;</button>
+        <button type="button" data-zoom="up" aria-label="Move up">&uarr;</button>
+        <button type="button" data-zoom="down" aria-label="Move down">&darr;</button>
+        <button type="button" data-zoom="right" aria-label="Move right">&rarr;</button>
+      </div>
+    </div>
+    <span id="preview-zoom-help" hidden>Use plus and minus to zoom, arrows to move, 0 to fit</span>
     <div class="meta" id="preview-meta"></div>
     <div class="actions">
       <button id="preview-save" class="primary">Save</button>
