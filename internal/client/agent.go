@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -505,6 +506,10 @@ type Agent struct {
 	relayNext     *relayHandoff
 	relaySwitchAt atomic.Int64
 	relayDamp     atomic.Int32
+	// relayNetDial and relayTLS stand in, in tests, for dialRelay's
+	// connection (staggeredDial) and TLS configuration (the system's).
+	relayNetDial func(ctx context.Context, network, addr string) (net.Conn, error)
+	relayTLS     *tls.Config
 	// localConns are the viewers attached on this machine (serveAttach,
 	// under currentConnMu). They take no relay traffic, so what is pushed to
 	// viewers rather than pulled from the screen (a notify, a download) is

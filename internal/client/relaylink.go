@@ -99,11 +99,16 @@ func (e *relayUnreachedError) Unwrap() error { return e.err }
 
 // dialRelay opens the agent's socket to the relay, not yet authenticated.
 func (a *Agent) dialRelay(ctx context.Context) (*websocket.Conn, error) {
+	netDial := a.relayNetDial
+	if netDial == nil {
+		netDial = staggeredDial
+	}
 	d := websocket.Dialer{
 		Proxy:            http.ProxyFromEnvironment,
 		HandshakeTimeout: relayHandshakeTimeout,
+		TLSClientConfig:  a.relayTLS,
 		NetDialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			c, err := staggeredDial(ctx, network, addr)
+			c, err := netDial(ctx, network, addr)
 			if err != nil {
 				return nil, err
 			}
