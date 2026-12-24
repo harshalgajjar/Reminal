@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -88,8 +89,9 @@ var (
 )
 
 // relayUnreachedError is a dial that got no answer from the relay at all: no
-// name, no route, no TCP connection. Nothing reached the relay, so trying
-// again soon costs it nothing.
+// name, no route, no TCP connection, or one that ended before the relay
+// answered (endedUnanswered). Nothing reached the relay, so trying again soon
+// costs it nothing.
 type relayUnreachedError struct{ err error }
 
 func (e *relayUnreachedError) Error() string { return "dial relay: " + e.err.Error() }
@@ -120,11 +122,27 @@ func (a *Agent) dialRelay(ctx context.Context) (*websocket.Conn, error) {
 	if resp != nil && resp.StatusCode == 429 {
 		return nil, &rateLimitedError{retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
 	}
-	var op *net.OpError
-	if resp == nil && errors.As(err, &op) && op.Op == "dial" {
+	if resp == nil && endedUnanswered(err) {
 		return nil, &relayUnreachedError{err}
 	}
 	return nil, fmt.Errorf("dial relay: %w", err)
+}
+
+// endedUnanswered says a dial failed before the relay said anything: no TCP
+// connection, or one that was reset, closed or timed out before an answer.
+// macOS reports a connect its firewall dropped as connected, and the first
+// write then finds it not connected: that too reached no relay. A TLS alert,
+// or a certificate the agent refused, is an answer.
+func endedUnanswered(err error) bool {
+	var op *net.OpError
+	if errors.As(err, &op) {
+		switch op.Op {
+		case "dial", "read", "write":
+			return true
+		}
+	}
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, context.DeadlineExceeded)
 }
 
 // staggeredDial connects to addr, starting another attempt every
