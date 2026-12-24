@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -335,6 +336,11 @@ type relayLink struct {
 	// switching is closed when a switch under way is decided (switchTo).
 	switching chan struct{}
 
+	// recent are the last linkRecentKeep samples, oldest first: their
+	// median is this computer's round trip to the relay, as a viewer is
+	// told it (recentMillis).
+	recent []time.Duration
+
 	// The wait for an answer counts only time spent waiting on the relay
 	// (overdue): from when the ping was written (pingOut), and started again
 	// while the link is moving (bytes leaving the send buffer, or a write
@@ -478,11 +484,38 @@ func (l *relayLink) overdue(now time.Time) (bool, time.Duration) {
 // sample folds one round trip into the smoothed one (TCP's 1/8). l.mu held.
 func (l *relayLink) sample(d time.Duration) {
 	d = min(max(d, time.Millisecond), linkRTTCap)
+	l.recent = append(l.recent, d)
+	if len(l.recent) > linkRecentKeep {
+		l.recent = l.recent[len(l.recent)-linkRecentKeep:]
+	}
 	if l.rtt == 0 {
 		l.rtt = d
 		return
 	}
 	l.rtt += (d - l.rtt) / 8
+}
+
+// linkRecentKeep is how many of the link's last round trips its median
+// (recentMillis) is taken over.
+const linkRecentKeep = 5
+
+// recentMillis is the median of the link's last round trips, in whole ms
+// (at least 1): this computer's own round trip to the relay. 0 before any
+// was measured. Measured by the pings that watch the link (run), so it
+// costs nothing more on the socket.
+func (l *relayLink) recentMillis() int64 {
+	l.mu.Lock()
+	s := slices.Clone(l.recent)
+	l.mu.Unlock()
+	if len(s) == 0 {
+		return 0
+	}
+	slices.Sort(s)
+	m := s[len(s)/2]
+	if len(s)%2 == 0 {
+		m = (s[len(s)/2-1] + m) / 2
+	}
+	return max(m.Round(time.Millisecond).Milliseconds(), 1)
 }
 
 // answerWithin is how long a ping is given: three round trips, never less
