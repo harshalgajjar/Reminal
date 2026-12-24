@@ -9,9 +9,11 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"slices"
 	"sync"
@@ -88,8 +90,9 @@ var (
 )
 
 // relayUnreachedError is a dial that got no answer from the relay at all: no
-// name, no route, no TCP connection. Nothing reached the relay, so trying
-// again soon costs it nothing.
+// name, no route, no TCP connection, or one that ended before the relay
+// answered (endedUnanswered). Nothing reached the relay, so trying again soon
+// costs it nothing.
 type relayUnreachedError struct{ err error }
 
 func (e *relayUnreachedError) Error() string { return "dial relay: " + e.err.Error() }
@@ -97,17 +100,34 @@ func (e *relayUnreachedError) Unwrap() error { return e.err }
 
 // dialRelay opens the agent's socket to the relay, not yet authenticated.
 func (a *Agent) dialRelay(ctx context.Context) (*websocket.Conn, error) {
+	netDial := a.relayNetDial
+	if netDial == nil {
+		netDial = staggeredDial
+	}
 	d := websocket.Dialer{
 		Proxy:            http.ProxyFromEnvironment,
 		HandshakeTimeout: relayHandshakeTimeout,
+		TLSClientConfig:  a.relayTLS,
 		NetDialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			c, err := staggeredDial(ctx, network, addr)
+			c, err := netDial(ctx, network, addr)
 			if err != nil {
 				return nil, err
 			}
 			return newSentConn(c), nil
 		},
 	}
+	// answered: the relay's edge said something, its TLS handshake done or
+	// (without TLS) the first byte of its answer read. A dial that ends after
+	// that reached a relay, an overloaded one perhaps, and is backed off from.
+	var answered atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		TLSHandshakeDone: func(_ tls.ConnectionState, err error) {
+			if err == nil {
+				answered.Store(true)
+			}
+		},
+		GotFirstResponseByte: func() { answered.Store(true) },
+	})
 	conn, resp, err := d.DialContext(ctx, config.SessionWS(a.sessionID, string(protocol.RoleAgent)), nil)
 	if err == nil {
 		return conn, nil
@@ -120,11 +140,28 @@ func (a *Agent) dialRelay(ctx context.Context) (*websocket.Conn, error) {
 	if resp != nil && resp.StatusCode == 429 {
 		return nil, &rateLimitedError{retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
 	}
-	var op *net.OpError
-	if resp == nil && errors.As(err, &op) && op.Op == "dial" {
+	if resp == nil && !answered.Load() && endedUnanswered(err) {
 		return nil, &relayUnreachedError{err}
 	}
 	return nil, fmt.Errorf("dial relay: %w", err)
+}
+
+// endedUnanswered says a dial that got no answer (dialRelay's answered)
+// failed in the transport: no TCP connection, or one that was reset, closed
+// or timed out before the TLS handshake was done. macOS reports a connect
+// its firewall dropped as connected, and the first write (the TLS hello)
+// then finds it not connected: that too reached no relay. A TLS alert, or a
+// certificate the agent refused, is an answer.
+func endedUnanswered(err error) bool {
+	var op *net.OpError
+	if errors.As(err, &op) {
+		switch op.Op {
+		case "dial", "read", "write":
+			return true
+		}
+	}
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, context.DeadlineExceeded)
 }
 
 // staggeredDial connects to addr, starting another attempt every
