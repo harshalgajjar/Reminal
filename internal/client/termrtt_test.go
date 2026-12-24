@@ -341,6 +341,114 @@ func TestATermChannelPingIsAnsweredAndTypesNothing(t *testing.T) {
 	}
 }
 
+// readAckFields reads the next term_ack on the viewer's end within wait,
+// opened, as its raw fields: what the page sees, a field left out included.
+func readAckFields(t *testing.T, v *Viewer, c *websocket.Conn, wait time.Duration) map[string]any {
+	t.Helper()
+	_ = c.SetReadDeadline(time.Now().Add(wait))
+	for {
+		var m protocol.Message
+		if err := c.ReadJSON(&m); err != nil {
+			t.Fatalf("no answer within %v: %v", wait, err)
+		}
+		in, ok, err := v.admitIn(m)
+		if err != nil || !ok || in.Type != protocol.TypeTermAck {
+			continue
+		}
+		pt, err := v.box.Decrypt(in.Data)
+		if err != nil {
+			t.Fatalf("the ack did not open: %v", err)
+		}
+		var f map[string]any
+		if err := json.Unmarshal(pt, &f); err != nil {
+			t.Fatalf("the ack is not an ack: %s", pt)
+		}
+		return f
+	}
+}
+
+// The answer to a nonced request carries this computer's own round trip to
+// the relay (rr, in ms): the median of the last ones its relay link measured
+// with the pings that already watch the link. With no link, or before its
+// first answer, rr is left out: the page then falls back to its own
+// difference of round trips.
+func TestTheAnswerCarriesThisComputersRelayRoundTrip(t *testing.T) {
+	saved := termAckEvery
+	termAckEvery = time.Hour // only quick answers are written here
+	defer func() { termAckEvery = saved }()
+	a, v := sealedPair(t)
+	agentEnd, viewerEnd := wsPair(t)
+	ask := func(nonce string) map[string]any {
+		t.Helper()
+		m := ackRequest(t, a, v, `{"p":"`+nonce+`"}`)
+		a.onTermAckRequest(agentEnd, m.Stream, m.Data)
+		f := readAckFields(t, v, viewerEnd, time.Second)
+		if f["p"] != nonce {
+			t.Fatalf("answer %v, want p %s", f, nonce)
+		}
+		// One answer in flight per stream: the next request waits for this
+		// one's write to be over.
+		a.seal.mu.Lock()
+		u := a.seal.streams[m.Stream]
+		a.seal.mu.Unlock()
+		waitFor(t, time.Second, "the answer's write", func() bool { return !u.answering.Load() })
+		return f
+	}
+	rrOf := func(f map[string]any) (float64, bool) {
+		x, ok := f["rr"]
+		if !ok {
+			return 0, false
+		}
+		n, isNum := x.(float64)
+		if !isNum {
+			t.Fatalf("rr is %T %v, want a number of ms", x, x)
+		}
+		return n, true
+	}
+	if f := ask("no-link"); f["rr"] != nil {
+		t.Errorf("with no relay link the answer says rr %v, want it left out", f["rr"])
+	}
+	l := a.newRelayLink(agentEnd, 0)
+	a.relayLinkNow.Store(l)
+	defer a.relayLinkNow.CompareAndSwap(l, nil)
+	if f := ask("no-sample"); f["rr"] != nil {
+		t.Errorf("before the link's first answer the answer says rr %v, want it left out", f["rr"])
+	}
+	// One of the link's own pings: asked for, written, answered d later.
+	round := func(d time.Duration) {
+		l.askPing(time.Now())
+		l.wrote(pingFrame, 0)
+		l.mu.Lock()
+		l.waitFrom = l.waitFrom.Add(-d)
+		l.mu.Unlock()
+		l.heard(pongFrame)
+	}
+	round(40 * time.Millisecond)
+	if rr, ok := rrOf(ask("one")); !ok || rr < 40 || rr >= 45 {
+		t.Errorf("after one 40 ms round trip the answer says rr %v (sent: %v), want 40", rr, ok)
+	}
+	round(10 * time.Millisecond)
+	round(25 * time.Millisecond)
+	if rr, ok := rrOf(ask("three")); !ok || rr < 25 || rr >= 30 {
+		t.Errorf("after 40, 10 and 25 ms round trips the answer says rr %v (sent: %v), want their median, 25", rr, ok)
+	}
+	// Only the recent ones count: after five more of 100 ms, the old are gone.
+	for i := 0; i < 5; i++ {
+		round(100 * time.Millisecond)
+	}
+	if rr, ok := rrOf(ask("recent")); !ok || rr < 100 || rr >= 105 {
+		t.Errorf("after five 100 ms round trips the answer says rr %v (sent: %v), want 100", rr, ok)
+	}
+	// Another socket's link is not this one's: an answer on a socket the
+	// link does not watch says nothing of it.
+	other, otherViewer := wsPair(t)
+	m := ackRequest(t, a, v, `{"p":"other"}`)
+	a.onTermAckRequest(other, m.Stream, m.Data)
+	if f := readAckFields(t, v, otherViewer, time.Second); f["rr"] != nil {
+		t.Errorf("an answer on a socket the link does not watch says rr %v, want it left out", f["rr"])
+	}
+}
+
 // The offer says the computer answers {"p"} on its channel, next to termAck.
 func TestTheOfferSaysItAnswersRoundTrips(t *testing.T) {
 	raw, err := json.Marshal(rtcSDPMsg{Peer: "p", TermAck: true, RTT: true})

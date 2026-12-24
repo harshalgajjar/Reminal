@@ -58,6 +58,8 @@ function fnSrc(src, name) {
 }
 const need = (name) => { const s = fnSrc(app, name); assert.ok(s, name + ' is in app.js'); return s; };
 const line = (re, what) => { const m = app.match(re); assert.ok(m, what + ' is in app.js'); return m[1]; };
+// The computer-to-relay leg (rttRelayLeg), lifted into a page.
+const leg = (p) => { vm.runInContext(need('rttRelayLeg'), p.ctx); return p.ctx.rttRelayLeg(); };
 
 const PAGE = ['rttFresh', 'rttWanted', 'rttSync', 'rttTick', 'rttAskComputer', 'rttKeysGo', 'rttPong', 'rttOnAck', 'rttOnDirect',
   'rttAdd', 'rttMedian', 'rttRowsHTML', 'renderRtt', 'rttConnected', 'rttRelayLeg', 'rttScaleFor', 'rttView', 'rttTopHTML', 'rttPatch', 'directCarries', 'relayPing', 'relayPingsOut'];
@@ -291,6 +293,93 @@ test('3. through the relay: a bar in two sections, its rows, their medians, in t
   await p.round(100, 200); // the last 5 only
   assert.deepEqual([p.shown().top, p.shown().v1, p.shown().v2], ['130 ms', '80 ms', '50 ms']);
   assert.ok(!/#f85149|#d29922|red|amber|style="[^"]*color/i.test(p.rows.innerHTML), 'no colour of its own: the page\'s CSS colours it');
+});
+
+test('3. the computer\'s own round trip to the relay (rr on its answer) is kept beside the others; an answer without it keeps c - r', async () => {
+  const p = page();
+  await p.open();
+  // The computer's answer says its own leg: kept as a median list (compRelay).
+  const relay = [40, 50, 30, 60, 45], comp = [120, 130, 110, 140, 125], said = [70, 90, 60, 85, 75];
+  for (let i = 0; i < 5; i++) {
+    const s = p.ctx.ws, nonce = p.lastNonce(), t0 = p.now();
+    await p.advance(relay[i]); p.ctx.rttPong(s);
+    await p.advance(comp[i] - relay[i]); p.ctx.rttOnAck({ s: 1, n: 0, e: 'e1', p: nonce, rr: said[i] });
+    await p.advance(2000 - (p.now() - t0));
+  }
+  assert.deepEqual([...p.ctx.rtt.compRelay], said, 'each answer\'s rr is kept');
+  assert.equal(p.ctx.rttMedian(p.ctx.rtt.compRelay), 75, 'its median');
+  assert.equal(leg(p), 75, 'the leg is the measured one, not c - r (80)');
+  // Another tab's answer carries another nonce: its rr is not this page's.
+  p.ctx.rttOnAck({ s: 7, n: 0, e: 'e1', p: 'other-tab', rr: 999 });
+  assert.equal(p.ctx.rtt.compRelay.length, 5, 'another tab\'s rr is not kept');
+  // The last 5 only.
+  const s = p.ctx.ws, nonce = p.lastNonce();
+  await p.advance(40); p.ctx.rttPong(s);
+  await p.advance(80); p.ctx.rttOnAck({ s: 1, n: 0, e: 'e1', p: nonce, rr: 500 });
+  assert.deepEqual([...p.ctx.rtt.compRelay], [90, 60, 85, 75, 500], 'the last 5 only');
+
+  // An older computer answers with the nonce but no rr: the leg stays
+  // unknown, and the page falls back to c - r, as before.
+  const q = page();
+  await q.open();
+  for (let i = 0; i < 5; i++) await q.round(relay[i], comp[i]);
+  assert.equal(q.ctx.rtt.compRelay.length, 0, 'no rr: nothing kept');
+  assert.equal(leg(q), 80, 'c - r: 125 - 45');
+  // Nothing that is not a number of ms is kept.
+  for (const bad of ['70', -5, NaN, null, Infinity]) {
+    const t = page();
+    await t.open();
+    const n = t.lastNonce();
+    await t.advance(30); t.ctx.rttPong(t.ctx.ws);
+    await t.advance(60); t.ctx.rttOnAck({ s: 1, n: 0, e: 'e1', p: n, rr: bad });
+    assert.equal(t.ctx.rtt.compRelay.length, 0, 'rr ' + String(bad) + ' is not kept');
+    assert.equal(leg(t), 60, 'and the fallback is c - r: 90 - 30');
+  }
+  // Keys going another way: the computer's numbers start again, its leg too.
+  p.direct();
+  await p.advance(2000);
+  assert.equal(p.ctx.rtt.compRelay.length, 0, 'a new path: the leg starts again');
+  // Neither known: no leg.
+  const u = page();
+  await u.open();
+  assert.equal(leg(u), null, 'nothing known yet');
+});
+
+test('3. the bar\'s section 1 is the computer\'s measured leg when it says it, else c - r; each at its own width, the top c', async () => {
+  // One round: the relay answers after relayMs, the computer after compMs,
+  // its answer saying rr (or not, rr undefined).
+  const said = async (p, relayMs, compMs, rr) => {
+    const s = p.ctx.ws, nonce = p.lastNonce(), t0 = p.now();
+    await p.advance(relayMs); p.ctx.rttPong(s);
+    await p.advance(compMs - relayMs); p.ctx.rttOnAck(rr === undefined ? { s: 1, n: 0, e: 'e1', p: nonce } : { s: 1, n: 0, e: 'e1', p: nonce, rr });
+    await p.advance(2000 - (p.now() - t0));
+  };
+  // Measured: rr 100, r 60, c 120. Section 1 is 100 (not c - r, 60), at
+  // its own width: the two run past c (160 > 120), not fitted to it.
+  const p = page();
+  await p.open();
+  for (let i = 0; i < 5; i++) await said(p, 60, 120, 100);
+  assert.deepEqual(p.shown(), { top: '120 ms', w1: '40%', w2: '24%', v1: '100 ms', v2: '60 ms', keys: 'through the relay',
+    aria: 'Your computer to the relay 100 ms, the relay to this device 60 ms, 120 ms in all', labels: RELAY_LABELS });
+  // The relay stops answering the page: its row says so, the top too; the
+  // computer's own measure is not the relay's silence, and stays (the
+  // computer still answers).
+  for (let i = 0; i < 4; i++) {
+    const n = p.lastNonce();
+    await p.advance(120); p.ctx.rttOnAck({ s: 1, n: 0, e: 'e1', p: n, rr: 100 });
+    await p.advance(1880);
+  }
+  const s = p.shown();
+  assert.equal(s.v2, 'no answer');
+  assert.equal(s.top, 'no answer');
+  assert.equal(s.v1, '100 ms', 'the measured leg is not the relay\'s silence');
+  assert.equal(s.w1, '40%');
+  assert.equal(s.w2, '0%');
+  // An older computer that does not say rr: c - r, as before (60).
+  const q = page();
+  await q.open();
+  for (let i = 0; i < 5; i++) await said(q, 60, 120);
+  assert.deepEqual([q.shown().v1, q.shown().w1, q.shown().w2, q.shown().top], ['60 ms', '24%', '24%', '120 ms']);
 });
 
 test('3. each section at its own width on the scale, not fitted to c: together they may run past it', async () => {
