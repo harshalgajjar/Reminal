@@ -12661,10 +12661,55 @@
       return m ? PREVIEW_MIME[m[1]] : null;
     }
 
+    // previewZoom: an image preview's zoom and pan (GestureZoom.panZoom) and
+    // its zoom row, attached to each image shown and detached when another
+    // file replaces it or the preview closes. The row's buttons are wired
+    // once; each one's data-zoom (index.html) names what it does.
+    const previewZoom = (() => {
+      const frame = document.getElementById('preview-frame');
+      const row = document.getElementById('preview-zoom');
+      const level = document.getElementById('preview-zoom-level');
+      const buttons = row.querySelectorAll('button[data-zoom]');
+      const FRAME_A11Y = ['role', 'aria-label', 'aria-describedby'];
+      const DO = {
+        out: (z) => z.zoomOut(), in: (z) => z.zoomIn(), fit: (z) => z.fit(),
+        left: (z) => z.pan('left'), up: (z) => z.pan('up'), down: (z) => z.pan('down'), right: (z) => z.pan('right'),
+      };
+      let pz = null;
+      // A button that would do nothing says so (aria-disabled keeps it focusable).
+      function show(st) {
+        const pct = Math.round(st.zoom * 100) + '%';
+        level.textContent = pct;
+        level.setAttribute('aria-label', 'Zoom ' + pct);
+        const off = { out: st.atMin, in: st.atMax, fit: st.atFit, left: !st.can.left, up: !st.can.up, down: !st.can.down, right: !st.can.right };
+        for (const b of buttons) b.setAttribute('aria-disabled', String(off[b.dataset.zoom]));
+      }
+      row.addEventListener('click', (e) => {
+        const b = e.target.closest('button[data-zoom]');
+        if (b && pz) DO[b.dataset.zoom](pz);
+      });
+      return {
+        attach(img, name) {
+          frame.setAttribute('role', 'img');
+          frame.setAttribute('aria-label', name);
+          frame.setAttribute('aria-describedby', 'preview-zoom-help');
+          pz = GestureZoom.panZoom(frame, img, { keys: document.getElementById('preview'), onChange: show });
+          row.hidden = false;
+        },
+        detach() {
+          if (pz) { pz.destroy(); pz = null; }
+          row.hidden = true;
+          for (const a of FRAME_A11Y) frame.removeAttribute(a);
+        },
+        focus() { if (pz) frame.focus({ preventScroll: true }); },
+      };
+    })();
+
     // showPreview renders an image or PDF in a fullscreen modal with
     // Save / Close. On phones this is what you actually want — fills the
-    // screen, pinch-zoom for images, native PDF reader for PDFs, no need
-    // to leave the browser to view a file the host just generated.
+    // screen, native PDF reader for PDFs, no need to leave the browser to
+    // view a file the host just generated. An image zooms and pans on every
+    // device (previewZoom).
     let previewObjectURL = null;
     function showPreview(name, blob, mime) {
       if (previewObjectURL) URL.revokeObjectURL(previewObjectURL);
@@ -12672,6 +12717,7 @@
       const overlay = document.getElementById('preview');
       const frame = document.getElementById('preview-frame');
       const meta = document.getElementById('preview-meta');
+      previewZoom.detach();
       // Swap the body element based on kind. Images use <img>; PDFs and
       // everything previewable-but-not-image goes through <iframe>.
       frame.innerHTML = '';
@@ -12680,6 +12726,7 @@
         img.src = previewObjectURL;
         img.alt = name;
         frame.appendChild(img);
+        previewZoom.attach(img, name);
       } else {
         const iframe = document.createElement('iframe');
         iframe.src = previewObjectURL;
@@ -12688,6 +12735,7 @@
       }
       meta.textContent = name + ' · ' + humanBytes(blob.size);
       overlay.classList.add('visible');
+      previewZoom.focus();
       document.getElementById('preview-save').onclick = () => {
         const a = document.createElement('a');
         a.href = previewObjectURL;
@@ -12697,9 +12745,14 @@
         a.remove();
       };
     }
-    document.getElementById('preview-close').addEventListener('click', () => {
+    function closePreview() {
+      previewZoom.detach();
       document.getElementById('preview').classList.remove('visible');
       if (previewObjectURL) { URL.revokeObjectURL(previewObjectURL); previewObjectURL = null; }
+    }
+    document.getElementById('preview-close').addEventListener('click', closePreview);
+    document.getElementById('preview').addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); closePreview(); }
     });
 
     // triggerDownload routes previewable files (images, PDFs) to the modal

@@ -114,7 +114,9 @@ function hands(page, prof, cdp) {
   const syn = (type, pts, scale) => page.evaluate(SYN, [type, pts.map(([id, x, y]) => [id, cx(x), cy(y)]), scale]);
   const lerp = (a, b, t) => a + (b - a) * t;
   return {
-    async press(sel) { const l = page.locator(sel); if (prof.input === 'mouse') await l.click(); else await l.tap(); },
+    // force: a disabled button is aria-disabled, which Playwright will not
+    // press, where a person can; the press still lands where it is drawn.
+    async press(sel) { const l = page.locator(sel); if (prof.input === 'mouse') await l.click({ force: true }); else await l.tap({ force: true }); },
     async drag(x0, y0, x1, y1) {
       const n = 8;
       if (prof.input === 'mouse') {
@@ -227,12 +229,18 @@ for (const prof of PROFILES) {
     for (let i = 0; i < 12; i++) { const s = await read(); if (s.text === pct(target)) return s; await page.keyboard.press(s.zoom < target ? '+' : '-'); }
     throw new Error('could not reach ' + pct(target));
   };
+  // Drag the same way until the image stops moving (at most 40 drags).
   const toEdge = async (dx, dy) => {
-    for (let i = 0; i < 12; i++) {
-      const s = await read(); const [x, y] = center(s);
+    let s = await read();
+    for (let i = 0; i < 40; i++) {
+      const [x, y] = center(s);
       await h.drag(x, y, x + dx * s.frame.w * 0.45, y + dy * s.frame.h * 0.45);
+      const n = await read();
+      const still = near(n.img.l, s.img.l, 0.1) && near(n.img.t, s.img.t, 0.1);
+      s = n;
+      if (still) break;
     }
-    return read();
+    return s;
   };
 
   await step('open the viewer and join the session', async () => {
@@ -426,9 +434,12 @@ for (const prof of PROFILES) {
     want(near(s.img.l, a.img.l, 0.5), 'moved at Fit');
     return 'nothing moved';
   });
-  await step('keys: 1, ArrowRight, Shift+ArrowDown', async () => {
+  // At 150% the image has room for a 50% move from the centre at both widths.
+  await step('keys: 1, +, ArrowRight, Shift+ArrowDown', async () => {
     await page.keyboard.press('1');
+    await page.keyboard.press('+');
     const a = await read();
+    want(a.text === '150%', '1 then + is ' + a.text);
     await page.keyboard.press('ArrowRight');
     const b1 = await read();
     await page.keyboard.press('Shift+ArrowDown');

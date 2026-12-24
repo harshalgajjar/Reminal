@@ -111,6 +111,56 @@ test('not Safari (Android, desktop Chrome, Firefox): nothing is listened to or c
   }
 });
 
+// panZoom's math (the controller itself runs in a browser:
+// scripts/preview-zoom-test).
+const math = () => vm.runInContext('GestureZoom', page(MAC).win);
+
+test('zoomAbout keeps the point under the fingers where it is', () => {
+  const { zoomAbout } = math();
+  const v = { s: 1.5, tx: -40, ty: 10 };
+  const [px, py] = [120, 80];
+  const n = zoomAbout(v, 3, px, py);
+  assert.equal(n.s, 3);
+  // The content point under (px, py) before is under it after.
+  assert.ok(Math.abs((px - v.tx) / v.s - (px - n.tx) / n.s) < 1e-9);
+  assert.ok(Math.abs((py - v.ty) / v.s - (py - n.ty) / n.s) < 1e-9);
+  assert.deepEqual({ ...zoomAbout(v, 1.5, px, py) }, v, 'the same scale moves nothing');
+});
+
+test('clampPan centres what fits and never leaves a gap at an edge of what does not', () => {
+  const { clampPan } = math();
+  assert.equal(clampPan(37, 100, 0, 300), 100, 'smaller than the window: centred');
+  assert.equal(clampPan(50, 600, 0, 300), 0, 'a gap at the left: held at the left edge');
+  assert.equal(clampPan(-500, 600, 0, 300), -300, 'a gap at the right: held at the right edge');
+  assert.equal(clampPan(-120, 600, 0, 300), -120, 'inside: as it is');
+  assert.equal(clampPan(5, 300, 10, 310), 10, 'exactly the window: centred, which is its edge');
+});
+
+test('zoomStep goes to the next step, held to the lowest and the highest', () => {
+  const { zoomStep, ZOOM_STEPS } = math();
+  assert.deepEqual([...ZOOM_STEPS], [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4]);
+  assert.equal(zoomStep(0.37, +1, 0.25, 4), 0.5, 'from Fit at 37%: up to 50%');
+  assert.equal(zoomStep(0.37, -1, 0.25, 4), 0.25, 'and down to 25%');
+  assert.equal(zoomStep(0.5, +1, 0.25, 4), 0.75, 'from a step: the next one');
+  assert.equal(zoomStep(0.5, -1, 0.25, 4), 0.25);
+  assert.equal(zoomStep(0.5004, -1, 0.25, 4), 0.25, 'within rounding of a step counts as on it');
+  assert.equal(zoomStep(4, +1, 0.25, 4), 4, 'at the highest: stays');
+  assert.equal(zoomStep(3.4, +1, 0.25, 4), 4);
+  assert.equal(zoomStep(0.2, -1, 0.2, 4), 0.2, 'Fit below 25% is the lowest: stays');
+  assert.equal(zoomStep(0.25, -1, 0.2, 4), 0.2, 'and 25% steps down to it');
+  assert.equal(zoomStep(0.2, +1, 0.2, 4), 0.25);
+});
+
+test('wheelFactor: a pinch delta zooms a little, a mouse notch is held to x1.65', () => {
+  const { wheelFactor } = math();
+  assert.equal(wheelFactor(0), 1);
+  assert.ok(Math.abs(wheelFactor(-3) - Math.exp(0.03)) < 1e-12, 'a pinch step in');
+  assert.ok(wheelFactor(3) < 1, 'a pinch step out');
+  assert.equal(wheelFactor(-100), wheelFactor(-50), 'a notch in, held');
+  assert.equal(wheelFactor(400), wheelFactor(50), 'a notch out, held');
+  assert.ok(Math.abs(wheelFactor(-50) * wheelFactor(50) - 1) < 1e-12, 'in then out is where it was');
+});
+
 test('ownsPinch finds the marker on the target or any ancestor', () => {
   const p = page(MAC);
   const api = vm.runInContext('GestureZoom', p.win);
