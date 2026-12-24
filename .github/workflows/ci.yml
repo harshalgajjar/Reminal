@@ -64,6 +64,11 @@ jobs:
       - name: Test that the page calls only what it defines
         run: node --test scripts/page-calls-its-own.test.mjs
 
+      # The page keeps its scale on an iPhone or iPad, and an element that
+      # owns its pinch gets its two fingers (gesturezoom.js): plain Node.
+      - name: Test that the page keeps its scale on a touch screen
+        run: node --test scripts/gesturezoom.test.mjs
+
       # A swipe on a phone is the wheel of a full-screen program with mouse
       # reporting on (SGR or legacy encoding, at the finger's cell), and the
       # scrollback's otherwise: the page's touch handlers on xterm's core.

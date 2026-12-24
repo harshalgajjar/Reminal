@@ -15580,6 +15580,8 @@
       if (panes.has(w.id)) { focusPane(w.id); return; }
       const el = document.createElement('div');
       el.className = 'wpane';
+      // A pinch zooms the window's picture, never the page (gesturezoom.js).
+      el.setAttribute(GestureZoom.OWN_PINCH, '');
       // geom (from a restored layout) reuses the last position/size; otherwise
       // cascade a fresh pane so stacked ones don't hide each other.
       const minTop = headerBottom();
@@ -15663,9 +15665,6 @@
           // targets here before preventing touchmove's browser default.
           if (type === 'touchmove') e.preventDefault();
         }, { passive: false });
-      }
-      for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
-        el.addEventListener(type, (e) => { e.preventDefault(); e.stopPropagation(); }, { passive: false });
       }
       wireCloseButton(closeBtn, w.id);
       popBtn.addEventListener('click', (e) => { e.stopPropagation(); popOutPane(pane); });
