@@ -656,6 +656,12 @@ type termAckMsg struct {
 	// P, on the answer to a request that carried a nonce (onTermAckRequest):
 	// that nonce, so the viewer can time the round trip. Empty otherwise.
 	P string `json:"p,omitempty"`
+	// RR, on that same answer: this computer's own round trip to the relay
+	// the answer goes out on, in ms (relayLink.recentMillis), so the viewer
+	// can tell the two legs of its round trip apart. Left out while it is
+	// not known (no link watches the socket, or none of its pings has been
+	// answered yet).
+	RR int64 `json:"rr,omitempty"`
 }
 
 // termPingMax is the longest nonce answered: a viewer's is a few
@@ -707,7 +713,11 @@ func (a *Agent) onTermAckRequest(conn *websocket.Conn, stream uint32, data strin
 	a.termIn.mu.Lock()
 	n := a.termIn.last[a.termIn.count(stream)]
 	a.termIn.mu.Unlock()
-	raw, err := json.Marshal(termAckMsg{Stream: stream, N: n, Epoch: termEpoch, From: termFrom, P: nonce})
+	var rr int64
+	if l := a.relayLinkFor(conn); l != nil {
+		rr = l.recentMillis()
+	}
+	raw, err := json.Marshal(termAckMsg{Stream: stream, N: n, Epoch: termEpoch, From: termFrom, P: nonce, RR: rr})
 	if err != nil {
 		u.answering.Store(false)
 		return

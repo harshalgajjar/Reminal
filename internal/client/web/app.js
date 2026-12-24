@@ -9870,12 +9870,14 @@
     let rttTimer = 0;
     let rtt = rttFresh('');
     // rtt: this session's samples (relay, comp: the computer's, on the path
-    // path), the requests out (relayOut, compOut), a wait past RTT_WAIT_MS
-    // (relayLate, compLate), an older computer (old), one seen to answer
-    // with the nonce (answersP), and the bar's full width in ms (scale:
-    // RTT_SCALES, stepped up while the menu is open).
+    // path), the computer's own round trip to the relay as its answers say
+    // it (compRelay: their rr, the median of its last few), the requests out
+    // (relayOut, compOut), a wait past RTT_WAIT_MS (relayLate, compLate), an
+    // older computer (old), one seen to answer with the nonce (answersP),
+    // and the bar's full width in ms (scale: RTT_SCALES, stepped up while
+    // the menu is open).
     function rttFresh(sid) {
-      return { sid, relay: [], comp: [], path: '', relayOut: null, compOut: null, relayLate: false, compLate: false, old: false, answersP: false, scale: RTT_SCALES[0] };
+      return { sid, relay: [], comp: [], compRelay: [], path: '', relayOut: null, compOut: null, relayLate: false, compLate: false, old: false, answersP: false, scale: RTT_SCALES[0] };
     }
     function rttConnected() {
       return !!ws && ws.readyState === WebSocket.OPEN && !!authed && !!cryptoKey;
@@ -9912,7 +9914,7 @@
       }
       // Keys go another way now: the computer's numbers start again.
       const path = rttKeysGo();
-      if (path !== rtt.path) { rtt.path = path; rtt.comp = []; rtt.compOut = null; rtt.compLate = false; rtt.old = false; }
+      if (path !== rtt.path) { rtt.path = path; rtt.comp = []; rtt.compRelay = []; rtt.compOut = null; rtt.compLate = false; rtt.old = false; }
       if (!rtt.relayOut && !probe && !silence && !relayPingsOut(sock)) {
         try { relayPing(sock); rtt.relayOut = { sock, sid, at: now, seq: sock.__pingN }; } catch (_) {}
       }
@@ -9984,6 +9986,9 @@
     // page's request has its nonce. Acks go to every tab: another nonce is
     // another tab's. An ack of this request's stream without any nonce,
     // from a computer never seen to answer with one, is an older computer's.
+    // The answer may say the computer's own round trip to the relay (rr, in
+    // ms): kept in compRelay. One without it (an older computer) leaves that
+    // leg unknown, and rttRelayLeg falls back to c - r.
     function rttOnAck(o) {
       const out = rtt.compOut;
       if (!o || !out || out.ch) return;
@@ -9993,6 +9998,7 @@
         if (ws !== out.sock || sessionId !== out.sid || rtt.sid !== out.sid) return;
         rtt.answersP = true; rtt.old = false; rtt.compLate = false;
         rttAdd(rtt.comp, Date.now() - out.at);
+        if (typeof o.rr === 'number' && Number.isFinite(o.rr) && o.rr >= 0) rttAdd(rtt.compRelay, o.rr);
         renderRtt();
         return;
       }
@@ -10017,10 +10023,13 @@
       const s = list.slice().sort((a, b) => a - b), m = s.length >> 1;
       return s.length % 2 ? s[m] : Math.round((s[m - 1] + s[m]) / 2);
     }
-    // rttRelayLeg: the computer's round trip to the relay, in ms: the
-    // difference of the page's two medians (c - r, at least 0); null while
-    // either is unknown.
+    // rttRelayLeg: the computer's round trip to the relay, in ms. Measured
+    // by the computer itself when its answers say it (compRelay); else, from
+    // an older computer, the difference of the page's two medians (c - r, at
+    // least 0); null while either is unknown.
     function rttRelayLeg() {
+      const m = rttMedian(rtt.compRelay);
+      if (m !== null) return m;
       const r = rttMedian(rtt.relay), c = rttMedian(rtt.comp);
       return r !== null && c !== null ? Math.max(0, c - r) : null;
     }
@@ -10058,8 +10067,10 @@
       // the relay to this device, each at its own width on the scale (they
       // may add up to more than c: not fitted to it). An older computer:
       // the relay's section alone, and no top value (r is not the whole
-      // trip).
-      const late1 = compLate || relayLate;
+      // trip). Section 1 is the computer's own measure when its answers say
+      // it (rttRelayLeg), which the relay's silence does not touch; else
+      // c - r, unknown while either is late.
+      const late1 = compLate || (relayLate && !rtt.compRelay.length);
       const leg = rtt.old || late1 ? null : rttRelayLeg();
       const s2 = relayLate ? null : r;
       const v1 = rtt.old ? OLD : late1 ? 'no answer' : leg !== null ? leg + ' ms' : 'measuring';
