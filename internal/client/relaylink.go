@@ -13,6 +13,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"slices"
 	"sync"
@@ -115,6 +116,18 @@ func (a *Agent) dialRelay(ctx context.Context) (*websocket.Conn, error) {
 			return newSentConn(c), nil
 		},
 	}
+	// answered: the relay's edge said something, its TLS handshake done or
+	// (without TLS) the first byte of its answer read. A dial that ends after
+	// that reached a relay, an overloaded one perhaps, and is backed off from.
+	var answered atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		TLSHandshakeDone: func(_ tls.ConnectionState, err error) {
+			if err == nil {
+				answered.Store(true)
+			}
+		},
+		GotFirstResponseByte: func() { answered.Store(true) },
+	})
 	conn, resp, err := d.DialContext(ctx, config.SessionWS(a.sessionID, string(protocol.RoleAgent)), nil)
 	if err == nil {
 		return conn, nil
@@ -127,17 +140,18 @@ func (a *Agent) dialRelay(ctx context.Context) (*websocket.Conn, error) {
 	if resp != nil && resp.StatusCode == 429 {
 		return nil, &rateLimitedError{retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
 	}
-	if resp == nil && endedUnanswered(err) {
+	if resp == nil && !answered.Load() && endedUnanswered(err) {
 		return nil, &relayUnreachedError{err}
 	}
 	return nil, fmt.Errorf("dial relay: %w", err)
 }
 
-// endedUnanswered says a dial failed before the relay said anything: no TCP
-// connection, or one that was reset, closed or timed out before an answer.
-// macOS reports a connect its firewall dropped as connected, and the first
-// write then finds it not connected: that too reached no relay. A TLS alert,
-// or a certificate the agent refused, is an answer.
+// endedUnanswered says a dial that got no answer (dialRelay's answered)
+// failed in the transport: no TCP connection, or one that was reset, closed
+// or timed out before the TLS handshake was done. macOS reports a connect
+// its firewall dropped as connected, and the first write (the TLS hello)
+// then finds it not connected: that too reached no relay. A TLS alert, or a
+// certificate the agent refused, is an answer.
 func endedUnanswered(err error) bool {
 	var op *net.OpError
 	if errors.As(err, &op) {
