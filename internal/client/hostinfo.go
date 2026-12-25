@@ -196,6 +196,12 @@ type HostInfo struct {
 	// a whole PeerConnection and offer for every one — reaped only after
 	// rtcHandshakeTimeout — so a viewer must not repeat them at it.
 	CapsOnly bool `json:"caps_only,omitempty"`
+	// Helper is the id of this computer's full-control service
+	// (internal/helper), when one is installed: Windows only, read from
+	// where its install writes it (helperIDKey, administrators-only). The
+	// owner's page opens that service's channel with it and checks the
+	// service's answer against it.
+	Helper string `json:"helper,omitempty"`
 	// PIN is this session's join PIN. Sent so an owner-connected viewer can
 	// share the session; omitted from directory listings on purpose.
 	PIN string `json:"pin,omitempty"`

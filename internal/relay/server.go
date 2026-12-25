@@ -196,6 +196,8 @@ var forwardableTypes = map[protocol.MessageType]bool{
 	protocol.TypeWindowNotes: true, protocol.TypeWindowNoteAct: true,
 	protocol.TypeUpload: true, protocol.TypeUploadAck: true,
 	protocol.TypeChangelog: true, protocol.TypeUpgrade: true, protocol.TypeSwitchChannel: true,
+	// The Windows helper's signed acts and its answers (internal/helper).
+	protocol.TypeHelperAct:   true,
 	protocol.TypeWebRTCHello: true, protocol.TypeWebRTCOffer: true,
 	protocol.TypeWebRTCAnswer: true, protocol.TypeWebRTCICE: true,
 }

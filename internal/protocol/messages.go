@@ -421,6 +421,14 @@ const (
 	// machine able to switch from one that must be updated first.
 	TypeSwitchChannel MessageType = "switch_channel"
 
+	// TypeHelperAct is the Windows helper's only request and reply, on the
+	// helper's own channel (never a session's or the machine channel's).
+	// Viewer→helper: Data = encrypted JSON {"req_id", "act": <an act signed
+	// by an owner device>}. Helper→viewers: Data = encrypted JSON
+	// {"req_id", "ok", "error", ...the command's answer}, or a notice
+	// {"notice"} when a control session starts or ends.
+	TypeHelperAct MessageType = "helper_act"
+
 	// ---- WebRTC signaling (peer-to-peer frame transport) ----
 	// Window frames are high-volume; when a viewer and agent can open a
 	// WebRTC DataChannel, frames (and their acks) flow directly peer-to-peer

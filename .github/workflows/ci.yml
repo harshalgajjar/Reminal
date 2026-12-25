@@ -453,7 +453,8 @@ jobs:
           go-version: stable
           cache: true
       - name: A key asked for lands only where the person said, on Windows
-        run: go test -count=1 -v -run "TestSecret|TestRequestSecret" ./internal/client ./cmd/reminal
+        # And the Windows helper's folders are the system's, whatever the environment says.
+        run: go test -count=1 -v -run "TestSecret|TestRequestSecret|TestSystemPathsIgnoreTheEnvironment" ./internal/client ./cmd/reminal ./internal/helper
 
   # A session's control channel on macOS: its short socket path (104 bytes
   # at most there), the runtime folder's checks, and sessions found in the

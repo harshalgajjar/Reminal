@@ -554,6 +554,736 @@
       const h = document.getElementById('host'); if (h) h.open = false;
       for (const d of displays) openWinView(d);
     }
+
+    // ---- Full control of a Windows computer (fullcontrol.js) ----------------
+    // An owner's way onto every screen of a Windows computer, sign-in, lock
+    // and admin prompts included, through the computer's full-control service
+    // (internal/helper) rather than the session's agent, which cannot reach
+    // those screens. The service has its own relay channel and key: the page
+    // finds it from the machine's host info (helper: its id), opens it with
+    // the owner handshake every machine channel uses (the service's key in
+    // the machine key's place, so its answer is checked against that id), and
+    // sends it acts, each signed by this device's owner key (fcAuthorize).
+    // What it shows is the full-desktop viewer's own pane (openWinView), fed
+    // from here: frames asked for one at a time, and the pane's window input
+    // turned into the service's commands (FullControl.inputActs), so the
+    // pane's pointer, touch, wheel and keys work as they do on any window.
+    const FC_FRAME_MS = 150;   // between frame asks: the service takes ten a second, by its own clock
+    const FC_REPLY_MS = 15000; // one act's answer (client.HelperTimeout)
+    const FC_DIAL_MS = 6000;   // the handshake (queryDirectory's)
+    const FC_RECHECK_MS = 30000; // a service not answering, asked again
+    const FC_NARROW = 720;       // the page's narrow width (its max-width: 720px rules)
+    // This device's passkey for a computer's service (its credential id),
+    // made when the device was paired with it.
+    const FC_CRED_PREFIX = 'reminal:fc:passkey:';
+    const fcCred = (helperId) => { try { return localStorage.getItem(FC_CRED_PREFIX + helperId) || ''; } catch (_) { return ''; } };
+    // The service has a passkey of this device's that this browser does not
+    // know the id of (made before its storage was cleared): the browser is
+    // asked for any of this site's, and the one it gives is kept.
+    const FC_CRED_UNKNOWN = '*';
+    const FC_PANE_PREFIX = 'fullcontrol:';
+    // The commands that go inside a control session (helper inSession), and
+    // end, which ends the one this page holds.
+    const FC_IN_SESSION = new Set(['frame', 'pointer', 'key', 'text', 'sas', 'end']);
+    // Refusals the page acts on (internal/helper control.go): no session or
+    // not this device's, and no passkey of this device's there.
+    const FC_ERR_NO_SESSION = 'full control has not been started from this page: start it first';
+    const FC_ERR_SESSION_ENDED = 'this control session has ended: start full control again';
+    const FC_ERR_NO_PASSKEY = 'this device has no passkey here yet: pair one with the code from the computer';
+    const FC_ERR_UNKNOWN_KEY = 'that passkey is not registered for this device';
+    const FC_CANCELLED = 'fc:cancelled'; // the passkey sheet was dismissed, or failed
+    let fcCh = null;     // the open channel: { helperId, sock, box, pending, chain, closed }
+    let fcDialing = null; // its handshake under way: a promise of fcCh
+    let fcInfo = null;   // what the Host menu knows: { helperId, state: checking | ok | silent, hello }
+    let fcLive = null;   // the session shown in the viewer: { helperId, paneId, session, sbox, st, maxWidth, paused, desktop, sas }
+    const fcSeen = new Set(); // notices told already, by book and number
+    // The Host menu's own state: a line under the button, which confirm is
+    // up, the first-time box, the pairing code, the agents' duration list.
+    const fcUI = { line: '', confirming: '', setup: '', code: '', codeErr: '', paired: false, choosing: false, devices: false, removing: '', removeLine: '' };
+    const fcW = () => window.FullControl.WORDS;
+    const fcPasskeys = () => typeof window.PublicKeyCredential === 'function' && !!(navigator.credentials && navigator.credentials.get);
+
+    // A Windows computer this device owns: the only kind full control is
+    // offered on.
+    function fcWindowsOwned() {
+      return !!(window.FullControl && lastHostInfo && lastHostInfo.os === 'Windows' && iOwnThisMachine);
+    }
+    // The service's id, from the machine's host info, when it is one.
+    function fcHelperId() {
+      if (!fcWindowsOwned()) return '';
+      const id = String(lastHostInfo.helper || '').trim();
+      return FullControl.parseHelperId(id) ? id : '';
+    }
+
+    // fcAuthorize is the one place an act is made and proven: everything
+    // that talks to the service calls it, so the way acts are proven can
+    // change here alone (helper-plan.md 9b). Every act is signed by this
+    // device's owner key. opts.presence ('up', or 'uv' for agent_allow)
+    // adds this device's passkey assertion over the act's presence
+    // challenge: the browser's own sheet, from the tap that asked. opts.pair
+    // (the code typed) makes this device's passkey for the service, over the
+    // registration challenge, and sends it in the pair's arguments. A sheet
+    // dismissed or failed throws FC_CANCELLED.
+    async function fcAuthorize(helperId, command, args, actor, opts) {
+      opts = opts || {};
+      const dk = await loadDeviceKeyPair();
+      if (!dk) throw new Error('this device has no owner key');
+      const helperPub = FullControl.parseHelperId(helperId);
+      const nonce = crypto.getRandomValues(new Uint8Array(32));
+      const now = Date.now();
+      args = args || {};
+      if (opts.pair !== undefined) {
+        const ch = await FullControl.registrationChallenge(ownerTranscript, helperPub, command, actor || '', nonce, Math.floor(now / 1000), dk.pubRaw);
+        let c = null;
+        try {
+          c = await navigator.credentials.create({ publicKey: {
+            challenge: ch,
+            rp: { name: 'reminal' },
+            user: { id: dk.pubRaw.slice(0, 32), name: ownFp || 'reminal', displayName: ownFp || 'reminal' },
+            pubKeyCredParams: [{ type: 'public-key', alg: -8 }, { type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+            authenticatorSelection: { userVerification: 'preferred', residentKey: 'preferred' },
+            attestation: 'none', timeout: 60000,
+          } });
+        } catch (_) {}
+        if (!c) throw new Error(FC_CANCELLED);
+        args = { code: opts.pair, passkey: FullControl.passkeyFields(c) };
+      }
+      const made = await FullControl.buildAct({
+        ownerTranscript, sign: (b) => deviceSign(dk, b), devicePub: dk.pubRaw,
+        helperId, command, args, actor: actor || '', now, random: () => nonce,
+      });
+      if (opts.pair !== undefined) made.credId = args.passkey.cred_id;
+      if (opts.presence) {
+        const cred = fcCred(helperId);
+        const challenge = await FullControl.presenceChallenge(ownerTranscript, made.transcript, dk.pubRaw);
+        let a = null;
+        try {
+          a = await navigator.credentials.get({ publicKey: {
+            challenge,
+            allowCredentials: cred && cred !== FC_CRED_UNKNOWN ? [{ type: 'public-key', id: base64ToU8(b64URLToStd(cred)) }] : [],
+            userVerification: opts.presence === 'uv' ? 'required' : 'preferred', timeout: 60000,
+          } });
+        } catch (_) {}
+        if (!a) throw new Error(FC_CANCELLED);
+        made.act.presence = FullControl.assertionFields(a);
+        // The passkey the browser found, kept for the next time.
+        if (cred === FC_CRED_UNKNOWN) { try { localStorage.setItem(FC_CRED_PREFIX + helperId, made.act.presence.cred_id); } catch (_) {} }
+      }
+      return made;
+    }
+
+    // fcSessionKey makes the key one control session is sealed to: X25519,
+    // not extractable where the browser makes one itself (else the same
+    // X25519 the owner handshake uses), in memory only.
+    async function fcSessionKey() {
+      try {
+        const kp = await crypto.subtle.generateKey({ name: 'X25519' }, false, ['deriveBits']);
+        const pub = new Uint8Array(await crypto.subtle.exportKey('raw', kp.publicKey));
+        return { pub, deriveShared: async (peer) => {
+          const pk = await crypto.subtle.importKey('raw', peer, { name: 'X25519' }, false, []);
+          return new Uint8Array(await crypto.subtle.deriveBits({ name: 'X25519', public: pk }, kp.privateKey, 256));
+        } };
+      } catch (_) { return newEphemeralX25519(); }
+    }
+    // fcUnwrap opens a session key wrapped to an X25519 exchange
+    // (crypto.WrapSessionKey, as an owner handshake's answer carries it).
+    async function fcUnwrap(shared, exIDBytes, wrapB64) {
+      const sharedKey = await crypto.subtle.importKey('raw', shared, 'HKDF', false, ['deriveBits']);
+      const wrapBits = await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: exIDBytes, info: new TextEncoder().encode('reminal-wrap-v2') }, sharedKey, 256);
+      const wrapKey = await crypto.subtle.importKey('raw', wrapBits, { name: 'AES-GCM' }, false, ['decrypt']);
+      const wrapped = base64ToU8(wrapB64 || '');
+      if (wrapped.length < 28) throw new Error('wrap too short');
+      const raw = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: wrapped.slice(0, 12) }, wrapKey, wrapped.slice(12)));
+      return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+    }
+    const fcHexBytes = (h) => Uint8Array.from((String(h).match(/../g) || []).map((x) => parseInt(x, 16)));
+
+    // fcDial opens the service's channel: the owner handshake as
+    // queryDirectory's, over the plain transcript only (the service seals
+    // no frames), its answer checked against the service's own key.
+    async function fcDial(helperId) {
+      const pub = FullControl.parseHelperId(helperId);
+      const dk = await loadDeviceKeyPair();
+      if (!pub || !dk) throw new Error('this device has no owner key');
+      const chan = await deriveDirectoryID(pub);
+      const want = u8ToBase64(pub);
+      return await new Promise((resolve, reject) => {
+        const sock = new WebSocket(relayURL(chan));
+        const ch = { helperId, sock, box: null, pending: new Map(), chain: Promise.resolve(), closed: false };
+        let att = null, settled = false;
+        const fail = (e) => { if (settled) return; settled = true; clearTimeout(timer); try { sock.close(); } catch (_) {} reject(e); };
+        const timer = setTimeout(() => fail(new Error('timeout')), FC_DIAL_MS);
+        sock.onerror = () => fail(new Error('unreachable'));
+        sock.onclose = () => { fail(new Error('unreachable')); fcGone(ch); };
+        sock.onopen = () => sock.send(JSON.stringify({ type: 'auth' }));
+        sock.onmessage = async (ev) => {
+          let msg; try { msg = JSON.parse(ev.data); } catch (_) { return; }
+          try {
+            if (msg.type === 'auth_ok' && !att) {
+              const eph = await newEphemeralX25519();
+              const exIDBytes = crypto.getRandomValues(new Uint8Array(16));
+              const exID = Array.from(exIDBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+              att = { eph, exIDBytes, exID };
+              const tr = await ownerTranscript('reminal-owner-cli-v1', chan, [eph.pub, dk.pubRaw]);
+              sock.send(JSON.stringify({ type: 'own_init', ex_id: exID, data: u8ToBase64(eph.pub), device_pub: u8ToBase64(dk.pubRaw), device_sig: u8ToBase64(await deviceSign(dk, tr)) }));
+              return;
+            }
+            if (msg.type === 'own_resp' && att && !ch.box && msg.ex_id === att.exID) {
+              const agentEph = base64ToU8(msg.data || ''), machinePub = base64ToU8(msg.machine_pub || '');
+              if (agentEph.length !== 32 || u8ToBase64(machinePub) !== want || msg.seal) throw new Error('unexpected answer');
+              const tr = await ownerTranscript('reminal-owner-srv-v1', chan, [att.eph.pub, agentEph, dk.pubRaw, machinePub]);
+              if (!(await ed25519Verify(machinePub, base64ToU8(msg.machine_sig || ''), tr))) throw new Error('signature invalid');
+              ch.box = await fcUnwrap(await att.eph.deriveShared(agentEph), att.exIDBytes, msg.wrap);
+              settled = true; clearTimeout(timer);
+              resolve(ch);
+              return;
+            }
+            if (msg.type === 'helper_act' && ch.box) fcOnMessage(ch, msg.data || '');
+          } catch (e) { fail(e); }
+        };
+      });
+    }
+    // The channel for helperId, opened once and shared.
+    function fcChannel(helperId) {
+      if (fcCh && !fcCh.closed && fcCh.helperId === helperId) return Promise.resolve(fcCh);
+      if (fcDialing && fcDialing.helperId === helperId) return fcDialing.p;
+      fcClose();
+      const p = fcDial(helperId).then((ch) => { if (fcDialing && fcDialing.p === p) fcDialing = null; fcCh = ch; return ch; },
+        (e) => { if (fcDialing && fcDialing.p === p) fcDialing = null; throw e; });
+      fcDialing = { helperId, p };
+      return p;
+    }
+    function fcClose() {
+      const ch = fcCh; fcCh = null;
+      if (ch) { ch.closed = true; try { ch.sock.close(); } catch (_) {} fcGone(ch); }
+    }
+    // A channel that closed: what waited on it gets no answer.
+    function fcGone(ch) {
+      ch.closed = true;
+      for (const r of ch.pending.values()) r(null);
+      ch.pending.clear();
+      if (fcCh === ch) fcCh = null;
+    }
+    // fcSend proves and sends one act and resolves with the answer (null for
+    // none; { error: FC_CANCELLED } when a passkey sheet was dismissed). Acts
+    // go in the order they are asked for. An act of the control session this
+    // page holds goes sealed in it: { session, sealed } inside the channel's
+    // box, the sealed part { req_id, act } under the session's own key.
+    // opts: fcAuthorize's; made (optional) is told what was made.
+    function fcSend(ch, command, args, opts, made) {
+      opts = opts || {};
+      return new Promise((resolve) => {
+        ch.chain = ch.chain.then(async () => {
+          if (ch.closed) { resolve(null); return; }
+          let data, s = null;
+          const reqId = dirReqId();
+          try {
+            const m = await fcAuthorize(ch.helperId, command, args, opts.actor || '', opts);
+            if (made) made(m);
+            let env = { req_id: reqId, act: m.act };
+            s = fcLive && fcLive.sbox && fcLive.helperId === ch.helperId && FC_IN_SESSION.has(command) ? fcLive : null;
+            if (s) env = { session: s.session, sealed: await encrypt(s.sbox, JSON.stringify(env)) };
+            data = await encrypt(ch.box, JSON.stringify(env));
+          } catch (e) { resolve(e && e.message === FC_CANCELLED ? { error: FC_CANCELLED } : null); return; }
+          // No answer: the channel is taken for broken (its key changed, or
+          // the socket is stale), so the next act opens it again.
+          const t = setTimeout(() => { ch.pending.delete(reqId); if (fcCh === ch) fcClose(); resolve(null); }, opts.wait || FC_REPLY_MS);
+          const done = (r) => { clearTimeout(t); resolve(r); };
+          if (s) done.session = s.session; // answered as ended if the session is (fcOnMessage)
+          ch.pending.set(reqId, done);
+          try { ch.sock.send(JSON.stringify({ type: 'helper_act', data })); } catch (_) { ch.pending.delete(reqId); clearTimeout(t); resolve(null); }
+        });
+      });
+    }
+    // An answer, ours or another owner's, or a notice to every owner. An
+    // answer in a control session opens only with that session's key: one
+    // of another page's is not this page's to read.
+    async function fcOnMessage(ch, data) {
+      let r;
+      try { r = JSON.parse(new TextDecoder().decode(await decrypt(ch.box, data))); } catch (_) { return; }
+      if (!r || typeof r !== 'object') return;
+      // An act came in a session that has ended there: everything sent in
+      // it is answered so, and the viewer leaves full control (fcFrames).
+      if (r.ended) {
+        if (!fcLive || fcLive.session !== r.ended) return;
+        for (const [id, done] of ch.pending) if (done.session === r.ended) { ch.pending.delete(id); done({ error: FC_ERR_SESSION_ENDED }); }
+        return;
+      }
+      if (r.session && r.sealed) {
+        if (!fcLive || fcLive.session !== r.session || !fcLive.sbox) return;
+        try { r = JSON.parse(new TextDecoder().decode(await decrypt(fcLive.sbox, r.sealed))); } catch (_) { return; }
+        if (!r || typeof r !== 'object') return;
+      }
+      if (r.req_id) {
+        const done = ch.pending.get(r.req_id);
+        if (done) { ch.pending.delete(r.req_id); done(r); }
+        return;
+      }
+      if (r.event) fcOnNotice(ch, r);
+    }
+
+    // fcCheck asks the service what it sees (hello) for the Host menu: no
+    // line shows before its answer, and none of answering means it is set
+    // up but not answering.
+    async function fcCheck(helperId) {
+      if (fcInfo && fcInfo.helperId === helperId && fcInfo.state === 'checking') return;
+      fcInfo = { helperId, state: 'checking', hello: null };
+      // Asked on the channel as it is, and once more on a fresh one when
+      // that gives no answer.
+      let r = null;
+      for (let i = 0; i < 2 && !r; i++) {
+        try { r = await fcSend(await fcChannel(helperId), 'hello', {}, { wait: FC_DIAL_MS }); } catch (_) {}
+      }
+      if (!fcInfo || fcInfo.helperId !== helperId) return;
+      fcInfo = { helperId, state: r && r.ok ? 'ok' : 'silent', hello: r && r.ok ? r : null, at: Date.now() };
+      renderHost();
+    }
+
+    // A notice from the service (each told once: its book and number): told
+    // here, and the Host menu brought up to date. Stopped at the computer
+    // itself: the viewer leaves full control and says so in its header. A
+    // revoke changes the channel's key once its answer is out, so the
+    // channel is opened again; this device revoked forgets its passkey.
+    function fcOnNotice(ch, r) {
+      const ev = FullControl.parseEvent(r);
+      if (!ev) return;
+      if (ev.book && ev.seq) {
+        const k = ev.book + ':' + ev.seq;
+        if (fcSeen.has(k)) return;
+        fcSeen.add(k);
+      }
+      const n = FullControl.noticeFor(ev, { computer: ownMachineName(), ownFp });
+      const hello = fcInfo && fcInfo.helperId === ch.helperId ? fcInfo.hello : null;
+      if (hello) {
+        if (ev.kind === 'started') hello.control = { device: ev.device, label: ev.label, agent: ev.agent };
+        if (ev.kind === 'ended' || ev.kind === 'stopped') hello.control = null;
+        if (ev.kind === 'agents_on' && ev.until) hello.agents_until = ev.until;
+        if (ev.kind === 'agents_off' || ev.kind === 'agents_expired') hello.agents_until = 0;
+      }
+      if (ev.kind === 'revoked') {
+        if (ev.target && ev.target === ownFp) { try { localStorage.removeItem(FC_CRED_PREFIX + ch.helperId); } catch (_) {} }
+        fcRekeyed(ch);
+      } else if (ev.kind === 'registered') fcRecheck(ch.helperId);
+      if (ev.kind === 'stopped' && fcLive && fcLive.helperId === ch.helperId) {
+        const pane = panes.get(fcLive.paneId);
+        fcLive.stoppedLine = n ? n.text : '';
+        if (pane && pane.fcSub) pane.fcSub.textContent = fcLive.stoppedLine;
+        fcLive.ended = true;
+      }
+      if (n) {
+        for (const line of [n.text, n.detail]) {
+          const el = line ? viewerNote(line, 8000) : null;
+          if (el && n.tone === 'amber') el.classList.add('fc-amber');
+        }
+      }
+      renderHost();
+    }
+    // Who can use it changed: the Host menu asks again.
+    function fcRecheck(helperId) {
+      if (fcInfo && fcInfo.helperId === helperId && fcInfo.state !== 'checking') fcCheck(helperId);
+    }
+    // After a revoke the service changes the channel's key once its answer
+    // is out: the answers already asked for are waited for (a few seconds
+    // at most), then the channel is opened again and the menu asks anew.
+    function fcRekeyed(ch, tries) {
+      tries = tries || 0;
+      if (fcCh !== ch) return;
+      if (ch.pending.size && tries < 30) { setTimeout(() => fcRekeyed(ch, tries + 1), 100); return; }
+      fcClose();
+      fcRecheck(ch.helperId);
+    }
+
+    // The Host menu's full-control part, under "View full desktop".
+    function fcHostHTML() {
+      if (!fcWindowsOwned()) return '';
+      const W = fcW(), computer = ownMachineName(), id = fcHelperId();
+      const grey = (t, cls) => '<div class="host-sub' + (cls ? ' ' + cls : '') + '">' + escHTML(t) + '</div>';
+      if (!id) return fcNotSetUpHTML(computer);
+      if (!fcPasskeys()) return grey(W.noPasskeys, 'fc-nopasskey');
+      if (!fcInfo || fcInfo.helperId !== id) { fcCheck(id); return ''; }
+      if (fcInfo.state === 'checking') return '';
+      // Not answering is asked again now and then, while the menu is shown.
+      if (fcInfo.state === 'silent' && Date.now() - (fcInfo.at || 0) > FC_RECHECK_MS) { fcCheck(id); return ''; }
+      if (fcInfo.state === 'silent') return grey(W.notAnswering, 'fc-silent');
+      const hello = fcInfo.hello || {};
+      let h = '';
+      // Someone else in control: amber, they can act on it.
+      const other = fcLive ? '' : FullControl.controllingLine(hello.control, { ownFp });
+      if (other) h += '<div class="windows-hint fc-controlling">' + escHTML(other) + ' <span class="own-reenroll fc-endit">' + escHTML(W.endIt) + '</span></div>';
+      const busy = fcUI.confirming === 'start';
+      h += '<button class="host-desktop fc-open"' + (busy ? ' disabled' : '') + '>' + escHTML(busy ? W.confirming : W.open) + '</button>';
+      const nobody = hello.desktop === 'Winlogon' && !hello.signed_in;
+      const until = Number(hello.agents_until) || 0;
+      if (fcUI.line) h += grey(fcUI.line, 'fc-line');
+      if (fcUI.setup) h += fcSetupHTML(computer);
+      if (until * 1000 > Date.now()) {
+        // The time in one piece ("11:25 PM" never splits).
+        h += '<div class="windows-hint fc-agents-on">' + escHTML(W.agentsUntil(FullControl.untilText(until).replace(/\s/g, ' '))) + ' <span class="own-reenroll fc-agents-stop">' + escHTML(W.agentsStop) + '</span></div>';
+      } else {
+        h += grey(nobody ? W.nobodySignedIn : W.openHint, 'fc-hint');
+      }
+      // The devices that can use it, each with Remove (when the service lists them).
+      const rows = FullControl.deviceRows(hello.devices, ownFp);
+      if (rows.length) {
+        h += '<div class="host-sub" style="margin-top:6px"><span class="own-reenroll fc-devices" style="margin-left:0">' + escHTML(W.devicesLink) + '</span></div>';
+        if (fcUI.devices) {
+          h += '<div class="own-box fc-devices-list">' + rows.map((r) => '<div class="own-label" style="display:flex;gap:8px;margin:0 0 4px"><span style="flex:1">'
+            + escHTML(r.name) + (r.mark ? ' ' + escHTML(W.thisDeviceMark) : '') + '</span>'
+            + (fcUI.removing === r.id ? '<span>' + escHTML(W.confirming) + '</span>'
+              : '<span class="own-reenroll fc-remove" data-id="' + escHTML(r.id) + '" data-name="' + escHTML(r.said) + '">' + escHTML(W.remove) + '</span>') + '</div>').join('')
+            + (fcUI.removeLine ? '<div class="own-label fc-remove-line" style="margin:0">' + escHTML(fcUI.removeLine) + '</div>' : '') + '</div>';
+        }
+      }
+      const on = until * 1000 > Date.now();
+      const abusy = fcUI.confirming === 'agents';
+      h += '<div class="fc-agents-row" style="display:flex;align-items:center;gap:8px;margin-top:8px">'
+        + '<span class="host-sub" style="flex:1;margin:0">' + escHTML(abusy ? W.confirming : W.agentsToggle) + '</span>'
+        + '<button class="al-switch fc-agents" role="switch" aria-checked="' + (on ? 'true' : 'false') + '" aria-label="' + escHTML(W.agentsToggle) + '"' + (abusy ? ' disabled' : '') + '></button></div>';
+      if (fcUI.choosing) {
+        h += '<div style="position:relative"><div class="recents-list fc-allow">'
+          + FullControl.ALLOW.map((a) => '<div class="recents-row fc-allow-pick" data-min="' + a.minutes + '"><span class="label"><span class="name">' + escHTML(a.label) + '</span></span></div>').join('')
+          + '</div></div>';
+      }
+      h += grey(W.agentsFoot, 'fc-agents-foot');
+      return h;
+    }
+    // Not set up (section 4, with the code the setup ends with).
+    function fcNotSetUpHTML(computer) {
+      const W = fcW();
+      return '<div class="own-box fc-notsetup">'
+        + '<div class="own-label"><b>' + escHTML(W.notSetUpTitle) + '</b></div>'
+        + '<div class="own-label">' + escHTML(W.notSetUpBody) + '</div>'
+        + fcChipHTML(W.installCmd)
+        + '<div class="own-label" style="margin-top:6px">' + escHTML(W.notSetUpCode) + '</div>'
+        + fcCodeHTML(computer)
+        + '<div class="own-label" style="margin-top:6px">' + escHTML(W.notSetUpFoot) + '</div></div>';
+    }
+    // The first-time box: pair, then make the passkey (Confirm it's you).
+    function fcSetupHTML(computer) {
+      const W = fcW();
+      return '<div class="own-box fc-setup">'
+        + '<div class="own-label"><b>' + escHTML(W.confirmTitle) + '</b></div>'
+        + '<div class="own-label">' + escHTML(W.confirmBody) + '</div>'
+        + '<ol class="own-label" style="padding-left:16px;margin:0">'
+        + '<li>' + escHTML(W.pairStep(computer)) + fcCodeHTML(computer)
+        + '<div class="own-label" style="margin-top:6px">' + escHTML(W.pairAgain(computer)) + '</div>' + fcChipHTML(W.pairCmd)
+        + '<div class="own-label">' + escHTML(W.pairAgainTail) + '</div></li>'
+        + '<li>' + escHTML(W.passkeyStep) + ' <button class="wpane-btn fc-setup-go" style="font-size:12.5px' + (fcUI.paired ? '' : ';opacity:.5;cursor:default') + '"' + (fcUI.paired ? '' : ' disabled') + '>' + escHTML(W.setUp) + '</button></li></ol>'
+        + '<div class="own-actions"><button class="own-copy fc-setup-cancel">' + escHTML(W.cancel) + '</button></div></div>';
+    }
+    function fcChipHTML(cmd) {
+      // A command breaks only at its spaces (.own-box code breaks anywhere),
+      // and a --flag moves down whole: a nowrap span, not non-breaking
+      // hyphens, so the text (and what copy takes) stays the command as is.
+      const shown = escHTML(cmd).replace(/(^|\s)(--\S+)/g, '$1<span style="white-space:nowrap">$2</span>');
+      return '<div class="own-id"><code style="word-break:normal;overflow-wrap:normal">' + shown + '</code><button class="own-copy copy-cmd" data-cmd="' + escHTML(cmd) + '">copy</button></div>';
+    }
+    function fcCodeHTML(computer) {
+      const W = fcW();
+      // The field fills its row with no margin of its own, so Pair is as tall.
+      return '<div class="own-id"><input class="panel-search fc-code" style="margin:0;width:auto;flex:1;min-width:0" autocomplete="off" spellcheck="false" placeholder="' + escHTML(W.pairField(computer)) + '" value="' + escHTML(fcUI.code) + '">'
+        + '<button class="own-copy fc-pair">' + escHTML(W.pair) + '</button></div>'
+        + (fcUI.codeErr ? '<div class="own-label fc-code-err">' + escHTML(fcUI.codeErr) + '</div>' : '');
+    }
+
+    // A tap in the Host menu's full-control part. true when it was one.
+    function fcHostClick(e) {
+      const t = e.target;
+      const hit = t.closest && t.closest('.fc-open, .fc-endit, .fc-agents, .fc-agents-stop, .fc-allow-pick, .fc-pair, .fc-setup-go, .fc-setup-cancel, .fc-code, .fc-devices, .fc-remove');
+      if (!hit) return false;
+      e.stopPropagation();
+      if (hit.classList.contains('fc-code')) return true;
+      if (hit.classList.contains('fc-devices')) { fcUI.devices = !fcUI.devices; fcUI.removeLine = ''; renderHost(); return true; }
+      if (hit.classList.contains('fc-remove')) { fcRemove(hit.dataset.id, hit.dataset.name); return true; }
+      if (hit.classList.contains('fc-open')) { fcBegin('start'); return true; }
+      if (hit.classList.contains('fc-endit')) { fcEndOther(); return true; }
+      if (hit.classList.contains('fc-agents')) {
+        const until = fcInfo && fcInfo.hello ? Number(fcInfo.hello.agents_until) || 0 : 0;
+        if (until * 1000 > Date.now()) fcAgentsOff(); else if (fcUI.choosing) { fcUI.choosing = false; renderHost(); } else fcBegin('agents');
+        return true;
+      }
+      if (hit.classList.contains('fc-agents-stop')) { fcAgentsOff(); return true; }
+      if (hit.classList.contains('fc-allow-pick')) { fcAgentsOn(Number(hit.dataset.min)); return true; }
+      if (hit.classList.contains('fc-pair')) { fcPair(); return true; }
+      if (hit.classList.contains('fc-setup-go')) { fcSetUpPasskey(); return true; }
+      if (hit.classList.contains('fc-setup-cancel')) { fcUI.setup = ''; renderHost(); return true; }
+      return true;
+    }
+
+    // fcBegin: a tap on Full control (start) or on the agents toggle
+    // (agents). A device with no passkey for this computer gets the
+    // first-time box; otherwise a start asks the passkey at once, and the
+    // toggle opens the durations, whose tap asks it (fcAgentsOn), so the
+    // sheet comes from a tap that shows what is allowed.
+    function fcBegin(kind) {
+      fcUI.line = '';
+      const id = fcHelperId();
+      if (!id) return;
+      if (!fcCred(id)) { fcUI.setup = kind; renderHost(); return; }
+      if (kind === 'start') { fcOpen(); return; }
+      fcUI.choosing = true; renderHost();
+    }
+    // A refusal that says this device's passkey is not there (removed, or
+    // made in another browser): forgotten here, and the first-time box.
+    function fcPasskeyGone(r, id, kind) {
+      if (!r || (r.error !== FC_ERR_NO_PASSKEY && r.error !== FC_ERR_UNKNOWN_KEY)) return false;
+      try { localStorage.removeItem(FC_CRED_PREFIX + id); } catch (_) {}
+      fcUI.setup = kind; fcUI.paired = false;
+      renderHost();
+      return true;
+    }
+    // Step 1 of the first-time box: the code is kept for step 2, which
+    // sends it with the passkey it makes (one pair act).
+    function fcPair() {
+      const input = document.querySelector('#host-list .fc-code');
+      if (input) fcUI.code = input.value.trim();
+      fcUI.codeErr = '';
+      fcUI.paired = !!fcUI.code;
+      renderHost();
+    }
+    // Step 2: make the passkey and pair it with the code. Then on with what
+    // was tapped.
+    async function fcSetUpPasskey() {
+      const kind = fcUI.setup, id = fcHelperId(), computer = ownMachineName();
+      if (!id || !fcUI.code) return;
+      let r = null, cred = '';
+      try { r = await fcSend(await fcChannel(id), 'pair', {}, { pair: fcUI.code }, (m) => { cred = m.credId; }); } catch (_) {}
+      if (!r || r.error === FC_CANCELLED) {
+        fcUI.line = kind === 'start' ? fcW().notSetUpStart : fcW().notSetUpAgents;
+        renderHost();
+        return;
+      }
+      if (!r.ok && r.error === FullControl.PAIR_HAS) {
+        // It has one of this device's already: no message, on to the confirm.
+        try { localStorage.setItem(FC_CRED_PREFIX + id, FC_CRED_UNKNOWN); } catch (_) {}
+        Object.assign(fcUI, { setup: '', code: '', codeErr: '', paired: false });
+        fcBegin(kind);
+        return;
+      }
+      if (!r.ok) {
+        // A code refused: said under the field, which keeps it.
+        fcUI.codeErr = FullControl.pairError(r.error, computer) || (kind === 'start' ? fcW().notSetUpStart : fcW().notSetUpAgents);
+        fcUI.paired = false;
+        renderHost();
+        return;
+      }
+      try { localStorage.setItem(FC_CRED_PREFIX + id, cred); } catch (_) {}
+      Object.assign(fcUI, { setup: '', code: '', codeErr: '', paired: false });
+      fcBegin(kind);
+    }
+    async function fcAgentsOn(minutes) {
+      const id = fcHelperId();
+      fcUI.choosing = false;
+      if (!id) { renderHost(); return; }
+      // From this tap, with the passkey's PIN or biometrics.
+      fcUI.confirming = 'agents'; renderHost();
+      let r = null;
+      try { r = await fcSend(await fcChannel(id), 'agent_allow', FullControl.allowArgs(minutes, Date.now()), { presence: 'uv' }); } catch (_) {}
+      fcUI.confirming = '';
+      if (fcPasskeyGone(r, id, 'agents')) return;
+      if (r && r.ok && fcInfo && fcInfo.hello) fcInfo.hello.agents_until = Number(r.agents_until) || 0;
+      if (!(r && r.ok)) fcUI.line = fcW().notConfirmedAgents;
+      renderHost();
+    }
+    // Remove: a device can no longer use full control here (revoke, with
+    // this device's passkey). This device removed shows the first-time
+    // setup again.
+    async function fcRemove(deviceId, name) {
+      const id = fcHelperId();
+      if (!id || !deviceId || fcUI.removing) return;
+      fcUI.removing = deviceId; fcUI.removeLine = ''; renderHost();
+      let r = null;
+      try { r = await fcSend(await fcChannel(id), 'revoke', { device: deviceId }, { presence: 'up' }); } catch (_) {}
+      fcUI.removing = '';
+      if (r && r.ok) {
+        const hello = fcInfo && fcInfo.hello;
+        const gone = hello && Array.isArray(hello.devices) ? hello.devices.find((d) => d && d.id === deviceId) : null;
+        if (hello && Array.isArray(hello.devices)) hello.devices = hello.devices.filter((d) => d && d.id !== deviceId);
+        if (gone && gone.device === ownFp) { try { localStorage.removeItem(FC_CRED_PREFIX + id); } catch (_) {} }
+      } else if (!fcPasskeyGone(r, id, 'start')) {
+        fcUI.removeLine = fcW().removeCancelled(name || fcW().otherDevice);
+      }
+      renderHost();
+    }
+    async function fcAgentsOff() {
+      const id = fcHelperId();
+      if (!id) return;
+      let r = null;
+      try { r = await fcSend(await fcChannel(id), 'agent_end', {}); } catch (_) {}
+      if (r && r.ok && fcInfo && fcInfo.hello) fcInfo.hello.agents_until = 0;
+      renderHost();
+    }
+    // End it: another owner's session ends (end ends the live session,
+    // whoever started it).
+    async function fcEndOther() {
+      const id = fcHelperId();
+      if (!id) return;
+      try { await fcSend(await fcChannel(id), 'end', {}); } catch (_) {}
+      if (fcInfo && fcInfo.hello) fcInfo.hello.control = null;
+      renderHost();
+    }
+
+    // fcOpen starts full control and opens the viewer on it: a start with
+    // this device's passkey and a fresh session key; its answer's session
+    // key is unwrapped with that key, and every act of the session goes
+    // sealed under it (fcSend). Then frames.
+    async function fcOpen() {
+      const id = fcHelperId();
+      if (!id) return;
+      const paneId = FC_PANE_PREFIX + id;
+      if (panes.has(paneId)) { focusPane(paneId); return; }
+      fcUI.confirming = 'start'; renderHost();
+      let r = null, key = null;
+      try {
+        key = await fcSessionKey();
+        // A start needs the passkey's PIN or biometrics, not only a touch.
+        r = await fcSend(await fcChannel(id), 'start', { session_key: u8ToBase64(key.pub) }, { presence: 'uv' });
+      } catch (_) {}
+      fcUI.confirming = '';
+      if (fcPasskeyGone(r, id, 'start')) return;
+      const o = r && r.ok && r.started;
+      let sbox = null;
+      if (o) { try { sbox = await fcUnwrap(await key.deriveShared(base64ToU8(o.eph || '')), fcHexBytes(o.ex_id), o.wrap); } catch (_) {} }
+      if (!sbox) {
+        if (r && r.error === FC_CANCELLED) fcUI.line = fcW().notConfirmedStart;
+        else if (!r) fcInfo = { helperId: id, state: 'silent', hello: null, at: Date.now() };
+        else fcUI.line = fcW().notConfirmedStart;
+        renderHost();
+        return;
+      }
+      const hello = fcInfo && fcInfo.helperId === id && fcInfo.hello || {};
+      fcLive = { helperId: id, paneId, session: o.id, sbox, st: { screen: { w: 0, h: 0 }, scale: 1 }, maxWidth: 0, paused: false, desktop: hello.desktop || '', sas: hello.sas === true };
+      const h = document.getElementById('host'); if (h) h.open = false;
+      openWinView({ id: paneId, fc: true, app: fcW().title(ownMachineName()), title: '' });
+      fcFrames(fcLive);
+    }
+    // The frame loop: one frame asked for at a time, no sooner than the
+    // service takes them, drawn by the pane's own JPEG path, on the channel
+    // as it is now (opened again after a revoke). It ends when the pane is
+    // gone, the session ends there, or the computer stopped it; the
+    // session ends with it.
+    async function fcFrames(s) {
+      while (fcLive === s && panes.has(s.paneId) && !s.ended) {
+        if (document.hidden || s.paused) { await new Promise((res) => setTimeout(res, 300)); continue; }
+        const t0 = performance.now();
+        let r = null;
+        try { r = await fcSend(await fcChannel(s.helperId), 'frame', { max_width: s.maxWidth }); } catch (_) {}
+        if (r && r.ok && r.frame && r.width && r.height) {
+          s.st.screen = { w: r.width, h: r.height };
+          onWindowFrame({ id: s.paneId, img: r.frame, w: r.width, h: r.height });
+        }
+        if (r && r.desktop) fcDesktop(s, r.desktop, r.lock_picture);
+        // Ended there (idle, its hour, another owner, the banner's Stop).
+        if (r && (r.error === FC_ERR_SESSION_ENDED || r.error === FC_ERR_NO_SESSION)) { s.ended = true; break; }
+        await new Promise((res) => setTimeout(res, Math.max(0, FC_FRAME_MS - (performance.now() - t0))));
+      }
+      if (fcLive === s) {
+        if (!s.ended && fcCh && fcCh.helperId === s.helperId) await fcSend(fcCh, 'end', {});
+        fcLive = null;
+        if (panes.get(s.paneId) && !s.stoppedLine) closePane(s.paneId);
+        renderHost();
+      }
+    }
+    // The sub-line under the viewer's title: where the screen is now.
+    function fcDesktop(s, desktop, lockPicture) {
+      s.desktop = desktop;
+      const p = panes.get(s.paneId);
+      if (p && p.fcSub && !s.stoppedLine) p.fcSub.textContent = FullControl.deskLine(desktop, lockPicture);
+    }
+    const fcPaneOf = (id) => typeof id === 'string' && id.startsWith(FC_PANE_PREFIX) && fcLive && fcLive.paneId === id ? fcLive : null;
+    // What the pane sends (sendWin) when it is the full-control pane: its
+    // stream asks and its window input, as the service's commands.
+    function fcFromPane(s, type, obj) {
+      if (type === 'window_ctl') {
+        if (obj.action === 'start') { s.paused = false; s.maxWidth = FullControl.frameWidth(obj.max_width || 0, 1); }
+        if (obj.action === 'stop') s.paused = true;
+        return;
+      }
+      if (type !== 'window_input' || !fcCh || fcCh.helperId !== s.helperId) return;
+      const p = panes.get(s.paneId);
+      if (p && s.st.screen.w) {
+        const fr = frameRect(p.img.getBoundingClientRect(), p.img.width, p.img.height);
+        s.st.scale = s.st.screen.w / (fr.width || 1);
+      }
+      if (!s.st.screen.w) return; // nothing shown yet: nowhere to point
+      for (const [cmd, args] of FullControl.inputActs(obj, s.st)) fcSend(fcCh, cmd, args);
+    }
+    // The pane's full-control chrome: its title, where the screen is, Keys,
+    // End full control, and the box that types into the computer.
+    function fcDressPane(pane, bar, title, spacer, hide) {
+      const W = fcW();
+      for (const b of hide) b.style.display = 'none';
+      title.textContent = W.title(ownMachineName());
+      const keysWrap = document.createElement('span'); keysWrap.style.position = 'relative';
+      const keysBtn = document.createElement('button'); keysBtn.className = 'wpane-btn fc-keys'; keysBtn.textContent = W.keys;
+      keysBtn.style.fontSize = '12.5px'; // the panel's button size (.host-desktop)
+      const list = document.createElement('div'); list.className = 'recents-list fc-keys-list'; list.style.display = 'none';
+      for (const k of FullControl.KEYS_MENU) {
+        const row = document.createElement('div'); row.className = 'recents-row fc-key'; row.dataset.key = k.id;
+        const label = document.createElement('span'); label.className = 'label';
+        const name = document.createElement('span'); name.className = 'name'; name.textContent = k.label;
+        label.append(name);
+        if (k.id === 'sas' && fcLive && !fcLive.sas) {
+          row.style.opacity = '0.5'; row.setAttribute('aria-disabled', 'true');
+          const meta = document.createElement('div'); meta.className = 'meta'; meta.textContent = W.sasOff;
+          label.append(meta);
+        }
+        row.append(label);
+        row.addEventListener('click', (e) => {
+          e.stopPropagation(); list.style.display = 'none';
+          if (row.getAttribute('aria-disabled') === 'true' || !fcCh) return;
+          for (const [cmd, args] of FullControl.menuActs(k.id)) fcSend(fcCh, cmd, args);
+        });
+        list.append(row);
+      }
+      keysBtn.addEventListener('click', (e) => { e.stopPropagation(); list.style.display = list.style.display === 'none' ? '' : 'none'; });
+      // A press on the list is not the bar's drag (which would take the click).
+      list.addEventListener('pointerdown', (e) => e.stopPropagation());
+      keysWrap.append(keysBtn, list);
+      const endBtn = document.createElement('button'); endBtn.className = 'wpane-btn fc-end'; endBtn.textContent = W.end;
+      endBtn.style.fontSize = '12.5px';
+      endBtn.style.whiteSpace = 'nowrap';
+      endBtn.addEventListener('click', (e) => { e.stopPropagation(); closePane(pane.w.id); });
+      spacer.after(keysWrap, endBtn);
+      // One row: the title gives way (ellipsis) to Keys, End full control and x.
+      title.style.minWidth = '0';
+      // On a narrow screen the viewer takes the width, 8px in from each side.
+      if (window.innerWidth <= FC_NARROW) { pane.el.style.left = '8px'; pane.el.style.width = (window.innerWidth - 16) + 'px'; }
+      const sub = document.createElement('div'); sub.className = 'host-sub fc-desk'; sub.style.margin = '0'; sub.style.padding = '0 8px';
+      bar.after(sub);
+      pane.fcSub = sub;
+      // Type into the computer: up to one go's worth a send.
+      const box = document.createElement('div'); box.className = 'ms-bar fc-type'; box.style.padding = '6px 8px';
+      const input = document.createElement('input'); input.className = 'panel-search fc-type-input'; input.placeholder = W.typeInto(ownMachineName());
+      input.autocomplete = 'off'; input.spellcheck = false;
+      const send = document.createElement('button'); send.className = 'wpane-btn fc-type-send'; send.innerHTML = aIcon('send', 15); send.setAttribute('aria-label', 'Send');
+      const hint = document.createElement('div'); hint.className = 'host-sub fc-type-hint'; hint.style.margin = '0'; hint.style.padding = '0 8px 6px'; hint.textContent = W.typeHint;
+      const go = () => {
+        const text = input.value;
+        if (!text) return;
+        if (FullControl.textTooLong(text)) { hint.textContent = W.typeTooLong; return; }
+        hint.textContent = W.typeHint;
+        input.value = '';
+        if (!fcCh) return;
+        for (const [cmd, args] of FullControl.textActs(text)) fcSend(fcCh, cmd, args);
+      };
+      send.addEventListener('click', (e) => { e.stopPropagation(); go(); });
+      input.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); go(); } });
+      box.append(input, send);
+      pane.body.after(box, hint);
+    }
+    // Keeps the pairing field's focus and caret over a Host menu re-render.
+    function fcFocusState(root) {
+      const a = document.activeElement;
+      return a && root.contains(a) && a.classList.contains('fc-code') ? { start: a.selectionStart, end: a.selectionEnd, value: a.value } : null;
+    }
+    function fcRestoreFocus(root, f) {
+      if (!f) return;
+      const el = root.querySelector('.fc-code');
+      if (!el) return;
+      el.value = f.value; el.focus();
+      try { el.setSelectionRange(f.start, f.end); } catch (_) {}
+    }
     // Fill the login inputs with a session's creds and dial it, closing the
     // current one first when switching. Same path the Recent rows use.
     function connectToSession(id, pin) {
@@ -2773,6 +3503,8 @@
       // agent appends to the window list.
       html += '<button class="host-desktop">' + (hostDesktopErr ? escHTML(hostDesktopErr) : 'View full desktop') + '</button>';
       if (hostDesktopHint) html += '<div class="windows-hint">' + permHintHTML(hostDesktopHint) + '</div>';
+      // Full control, on a Windows computer this device owns.
+      html += fcHostHTML();
       // Always show this browser's device fingerprint so it can be matched to a
       // row in `reminal owners` (or the web owners list) without a label.
       if (ownFp) html += '<div class="own-fp">This browser · <code>' + ownFp + '</code></div>';
@@ -2784,9 +3516,12 @@
       html += hostVersionBlockHTML(i);
       html += '</div>';
       // The Connection readout drawn before is kept as it is (its bar's
-      // widths mid-transition included), then brought up to date in place.
+      // widths mid-transition included), then brought up to date in place;
+      // the pairing field keeps its focus and caret over the re-render.
+      const fcFocus = fcFocusState(root);
       const rttWas = document.getElementById('host-rtt');
       root.innerHTML = html;
+      fcRestoreFocus(root, fcFocus);
       const rttNow = document.getElementById('host-rtt');
       if (rttWas && rttNow && rttWas !== rttNow && rttWas.__rttKey && rttNow.replaceWith) {
         rttNow.replaceWith(rttWas);
@@ -14598,7 +15333,11 @@
     });
     // "+ New session" button lives inside the (re-rendered) host panel, so bind
     // it by delegation. Asks the host to spawn a headless reminal, then connects.
+    document.getElementById('host-list').addEventListener('input', (e) => {
+      if (e.target.classList && e.target.classList.contains('fc-code')) fcUI.code = e.target.value;
+    });
     document.getElementById('host-list').addEventListener('click', (e) => {
+      if (fcHostClick(e)) return;
       if (e.target.closest('.host-upgrade')) {
         const b = e.target.closest('.host-upgrade');
         if (b.disabled) return;
@@ -14623,7 +15362,9 @@
       }
       if (e.target.closest('.own-save')) { pressSaveOwner(); return; }
       if (e.target.closest('.own-notnow')) { pressNotNow(); return; }
-      if (e.target.closest('.own-copy')) {
+      // A command chip's copy (own-copy copy-cmd, the look of this button)
+      // copies its own command (the page-wide .copy-cmd handler): not this one.
+      if (e.target.closest('.own-copy:not(.copy-cmd)')) {
         navigator.clipboard.writeText('sudo reminal add owner ' + ownIdShown)
           .then(() => { ownCopied = true; renderHost(); setTimeout(() => { ownCopied = false; renderHost(); }, 1200); })
           .catch(() => {});
@@ -14874,6 +15615,10 @@
       // special key, a click, a scroll, a drag. Without this, Return could
       // reach the host before the line it was meant to end.
       if (type === 'window_input' && !winTypeFlushing) winTypeFlush();
+      // The full-control pane talks to the computer's full-control service,
+      // not to this session's agent.
+      const fcs = obj && fcPaneOf(obj.id);
+      if (fcs) { fcFromPane(fcs, type, obj); return; }
       // Interacting with a pane means latency now matters more than smoothness:
       // stop playing buffered frames out and jump to the newest.
       if (type === 'window_input' && obj && obj.id) {
@@ -15698,6 +16443,9 @@
 
       const pane = { el, img, ctx, body, cursorEl, notesSlot, w: Object.assign({}, w), lastUrl: null, cursor: null, placeCursor: null, zoom: 1, panX: 0, panY: 0, lastFrameAt: performance.now(), lastAliveAt: performance.now(), openedAt: performance.now(), stallMsg, loadMsg, gotFrame: false, errorMsg: null, frameTimes: [], infoEl, infoShown: false, kbdMode: false };
       panes.set(w.id, pane);
+      // Full control's pane: no pop-out (its tab could not reach the
+      // service) and no transport details (none of this session's).
+      if (w.fc) fcDressPane(pane, bar, title, spacer, [popBtn, infoBtn]);
       refreshPaneNotes(w.id, pane);
       paneDrag(pane, bar);
       paneResize(pane, rz);
@@ -17110,7 +17858,8 @@
       if (suppressPaneSave || paneOnly) return; // a pane tab owns no layout
       const key = panesKey();
       if (!key) return;
-      const arr = [...panes.values()].map((p) => {
+      // Full control is started each time, never reopened by itself.
+      const arr = [...panes.values()].filter((p) => !p.w.fc).map((p) => {
         const o = {
           id: p.w.id, app: p.w.app || '', title: p.w.title || '',
           left: Math.round(p.el.offsetLeft), top: Math.round(p.el.offsetTop),

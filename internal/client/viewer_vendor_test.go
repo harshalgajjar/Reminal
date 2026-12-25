@@ -89,7 +89,7 @@ func TestThePageLoadsNothingFromOutsideItsOrigin(t *testing.T) {
 		}
 	}
 	cdn := regexp.MustCompile(`(?i)\b(?:cdn\.jsdelivr\.net|cdnjs\.cloudflare\.com|unpkg\.com|fonts\.googleapis\.com|fonts\.gstatic\.com)\b`)
-	for _, f := range []string{"index.html", "app.js", "gesturezoom.js", "header.js", "pick.js", "moments.js", "voiceui.js", "reload.js", "sw.js"} {
+	for _, f := range []string{"index.html", "app.js", "gesturezoom.js", "header.js", "pick.js", "moments.js", "voiceui.js", "fullcontrol.js", "reload.js", "sw.js"} {
 		b, err := os.ReadFile(filepath.Join("web", f))
 		if err != nil {
 			t.Fatal(err)

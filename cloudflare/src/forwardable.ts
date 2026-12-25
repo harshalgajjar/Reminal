@@ -27,6 +27,7 @@ export const FORWARDABLE_TYPES: ReadonlySet<string> = new Set([
   "window_notes", "window_note_act",
   "upload", "upload_ack",
   "changelog", "upgrade", "switch_channel",
+  "helper_act",
   "webrtc_hello", "webrtc_offer",
   "webrtc_answer", "webrtc_ice",
 ]);
