@@ -69,6 +69,12 @@ jobs:
       - name: Test that the page keeps its scale on a touch screen
         run: node --test scripts/gesturezoom.test.mjs
 
+      # The Host-menu full-control view for a Windows computer this browser
+      # owns: pairing, the passkey set-up, the control view and its keys, the
+      # agents toggle, the devices list (fullcontrol.js): plain Node.
+      - name: Test the Windows full-control view
+        run: node --test scripts/fullcontrol.test.mjs
+
       # A swipe on a phone is the wheel of a full-screen program with mouse
       # reporting on (SGR or legacy encoding, at the finger's cell), and the
       # scrollback's otherwise: the page's touch handlers on xterm's core.
