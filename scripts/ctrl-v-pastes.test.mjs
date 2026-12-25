@@ -35,7 +35,8 @@ function handlerSrc() {
 }
 
 function handler(platform) {
-  const ctx = { navigator: { platform, userAgent: '' }, finds: 0, armed: 0 };
+  // A desktop keyboard (the key handler keeps keyCode 229 from xterm only on a phone).
+  const ctx = { navigator: { platform, userAgent: '' }, finds: 0, armed: 0, MOBILE_IME: false };
   ctx.openFind = () => { ctx.finds++; };
   ctx.ctrlVArm = () => { ctx.armed++; }; // its paste waited for (the tests below run the page's own)
   const fn = vm.runInNewContext('(' + handlerSrc() + ')', ctx);
@@ -91,7 +92,7 @@ function pastePage(platform = 'Linux x86_64') {
   let clock = 0;
   const timers = [];
   const ctx = {
-    navigator: { platform, userAgent: '' }, finds: 0, Array,
+    navigator: { platform, userAgent: '' }, finds: 0, Array, MOBILE_IME: false,
     typed: [], pasted: [], sent: [],
     setTimeout: (f, ms) => { const t = { at: clock + ms, f }; timers.push(t); return t; },
     clearTimeout: (t) => { const i = timers.indexOf(t); if (i >= 0) timers.splice(i, 1); },

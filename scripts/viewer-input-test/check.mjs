@@ -108,18 +108,18 @@ async function open(opts) {
   });
   r.letterDup ? ok('android: a letter\'s double-fire after its composition is dropped') : fail('android: a letter\'s double-fire after its composition got through');
   r.punctDup ? ok('android: a punctuation mark\'s double-fire after its composition is dropped') : fail('android: a punctuation mark\'s double-fire got through');
-  // Two insertTexts of the same key in a row (no composition between): a key typed twice.
+  // Two insertTexts of the same key in a row (no composition between): a key
+  // typed twice. The page sends each edit itself (the field mirror), so what
+  // counts is what was sent.
   await page.waitForTimeout(200);
   const twice = await page.evaluate(() => {
+    window.__got = '';
     const ta = document.querySelector('.xterm-helper-textarea');
-    const insert = (d) => {
-      const e = new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: d });
-      ta.dispatchEvent(e);
-      return e.defaultPrevented;
-    };
-    return [insert('4'), insert('4')];
+    const insert = (d) => ta.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: d }));
+    insert('4'); insert('4');
+    return window.__got;
   });
-  !twice[0] && !twice[1] ? ok('android: the same key twice as insertText (no composition) is two keys') : fail(`android: a key typed twice as insertText was dropped (${JSON.stringify(twice)})`);
+  twice === '44' ? ok('android: the same key twice as insertText (no composition) is two keys') : fail(`android: a key typed twice as insertText gave ${JSON.stringify(twice)}`);
   // xterm handing one tap to sendInput twice, with no event between (the
   // captured trace): the second is dropped.
   const dbl = await page.evaluate(() => {
@@ -192,6 +192,39 @@ async function open(opts) {
     : fail(`android ime: a composition of two lines gave ${JSON.stringify(g)}, want ${JSON.stringify('ls\rpwd\r')}`);
   await ctx.close();
 }
+// ---- Android and iOS: a soft keyboard's keys, the page busy ----
+// Each key as the keyboard sends it (keydown 229, the edit, keyup), three at
+// a time behind a 250 ms stall: each is sent once, in order, by the one path
+// both share (scripts/mobile-input-test has the same end to end).
+for (const [os, ua] of [
+  ['android', 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Mobile Safari/537.36'],
+  ['ios', 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.2 Mobile/15E148 Safari/604.1'],
+]) {
+  const { ctx, page } = await open({ viewport: { width: 412, height: 860 }, isMobile: true, hasTouch: true, userAgent: ua });
+  await page.locator('.xterm-helper-textarea').focus();
+  const cdp = await ctx.newCDPSession(page);
+  const K = { key: 'Unidentified', code: '', windowsVirtualKeyCode: 229, nativeVirtualKeyCode: 229 };
+  const key = (c) => [
+    cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...K }),
+    cdp.send('Input.insertText', { text: c }),
+    cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...K }),
+  ];
+  const text = 'commands need to use it';
+  await page.evaluate(() => { window.__got = ''; });
+  for (let i = 0; i < text.length;) {
+    if (i > 0 && i % 6 === 0) {
+      const ps = [cdp.send('Runtime.evaluate', { expression: '{const t=performance.now();while(performance.now()-t<250);}' })];
+      for (let j = 0; j < 3 && i < text.length; j++, i++) ps.push(...key(text[i]));
+      await Promise.all(ps);
+    } else { await Promise.all(key(text[i])); i++; }
+    await page.waitForTimeout(60);
+  }
+  await page.waitForTimeout(300);
+  const g = await page.evaluate(() => window.__got);
+  g === text ? ok(`${os}: soft-keyboard keys behind a busy page are each sent once`) : fail(`${os}: soft-keyboard keys behind a busy page: typed ${JSON.stringify(text)}, sent ${JSON.stringify(g)}`);
+  await ctx.close();
+}
+
 // ---- iOS: a held delete key goes on repeating ----
 // iOS repeats a held delete key only while the field has text it can see:
 // one Backspace, then nothing, on an empty field (iOS Simulator, iOS 17.2).

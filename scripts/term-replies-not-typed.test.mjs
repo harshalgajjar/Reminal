@@ -62,7 +62,7 @@ function page(sid = 'AAAA1111') {
     sleepWakeAsked: '', sleepAskedFor: '', sleepAskTyped: false, inputSerial: 0, liveOrphans: [],
     sendChain: Promise.resolve(), lastSendInputData: null, lastSendInputAt: 0, lastSendInputSerial: 0,
     inputEventSerial: 0, suppressMultiCharUntil: 0, suppressNextDataChunk: null, realBackspacesPending: 0,
-    APPLE_MOBILE: false, imeField: '', helperTA: null, lastNonMirrorSend: '', lastNonMirrorSendAt: 0,
+    APPLE_MOBILE: false, MOBILE_IME: false, mobileComposing: false, imeCommitting: false, imeField: '', helperTA: null, lastNonMirrorSend: '', lastNonMirrorSendAt: 0,
     typeDiag: null, reholdTries: 0, reholdTimer: 0, bytesSent: 0, termLive: false, termStream: 0, termN: 0,
     termHs: { sid: '', kid: '' }, termLastSt: null, termLastSid: '', rtcTerm: null, viewerId: 'v1', authed: true, cryptoKey: 'K',
     sealState: { stream: 1, numbers: true, inAt: 0 },

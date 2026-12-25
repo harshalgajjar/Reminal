@@ -116,7 +116,7 @@ function page({ last = 10 } = {}) {
     INPUT_HOLD_MS: 30000, INPUT_HOLD_BYTES: 65536, liveOrphans: [], sendChain: Promise.resolve(), bytesSent: 0,
     reholdTries: 0, reholdTimer: 0, REHOLD_TRIES: 7,
     lastSendInputData: '', lastSendInputAt: 0, inputEventSerial: 0, lastSendInputSerial: 0,
-    suppressMultiCharUntil: 0, suppressNextDataChunk: null, realBackspacesPending: 0, APPLE_MOBILE: false, imeField: '',
+    suppressMultiCharUntil: 0, suppressNextDataChunk: null, realBackspacesPending: 0, APPLE_MOBILE: false, MOBILE_IME: false, mobileComposing: false, imeCommitting: false, imeField: '',
     lastNonMirrorSend: '', lastNonMirrorSendAt: 0, termHs: { sid: '', kid: '' }, termLastSt: null, termLastSid: '',
     // Where the page's stand-ins draw and what they ignore.
     enqueueData: (b) => drawn.push(dec.decode(b)),
