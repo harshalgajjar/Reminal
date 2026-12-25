@@ -123,6 +123,34 @@ func OwnerActionTranscript(sessionID, action string, nonce []byte, unix int64) [
 	return ownerHash(ownerActionTag, sessionID, []byte(action), nonce, ts[:])
 }
 
+// helperActTag domain-separates an act sent to the Windows helper from every
+// other owner signature: a handshake or an owner action captured elsewhere
+// can never be replayed as an act, nor an act as anything else.
+const helperActTag = "reminal-helper-act-v1:"
+
+// HelperActTranscript is what an owner device signs to have the helper do
+// one thing. It binds the helper (its public key: an act for one machine
+// means nothing on another), the command and its arguments exactly as sent,
+// who it is done for (actor: "" for the owner, or an agent's name), a
+// one-time nonce, and the time it was made.
+func HelperActTranscript(helperPub []byte, command string, args []byte, actor string, nonce []byte, unix int64) []byte {
+	var ts [8]byte
+	binary.BigEndian.PutUint64(ts[:], uint64(unix))
+	return ownerHash(helperActTag, "", helperPub, []byte(command), args, []byte(actor), nonce, ts[:])
+}
+
+// helperPresenceTag domain-separates the WebAuthn challenge for an act.
+const helperPresenceTag = "reminal-helper-presence-v1:"
+
+// HelperPresenceChallenge is the WebAuthn challenge an owner's passkey
+// signs to show a person approved one act: the act's transcript (above)
+// and the owner device that signs it. The page passes these 32 bytes as
+// the challenge; the helper checks the assertion's clientDataJSON carries
+// them (base64url, no padding).
+func HelperPresenceChallenge(actTranscript, devicePub []byte) []byte {
+	return ownerHash(helperPresenceTag, "", actTranscript, devicePub)
+}
+
 const directoryTag = "reminal-directory-v1:"
 
 // directoryAlphabet matches session.NewID's Crockford-ish set so a directory id

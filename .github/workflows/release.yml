@@ -193,6 +193,12 @@ jobs:
           [ -n "$REMINAL_DEFAULT_RELAY" ] && RELAY_LDFLAGS="$RELAY_LDFLAGS -X reminal/internal/config.DefaultCloudRelay=${REMINAL_DEFAULT_RELAY%/}"
           [ -n "$REMINAL_DEFAULT_WEB" ] && RELAY_LDFLAGS="$RELAY_LDFLAGS -X reminal/internal/config.DefaultCloudWeb=${REMINAL_DEFAULT_WEB%/}"
           CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION} -X main.buildDate=${BUILD_DATE} -X main.commit=${SHORT_COMMIT}${RELAY_LDFLAGS}" -o "$OUT" ./cmd/reminal
+          # The opt-in Windows helper (cmd/reminal-helper), built beside
+          # reminal.exe so the signing step below signs it too. Its own
+          # archive (Package): reminal upgrade never replaces it.
+          if [ "$GOOS" = "windows" ]; then
+            CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}${RELAY_LDFLAGS}" -o reminal-helper.exe ./cmd/reminal-helper
+          fi
           echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
 
       - name: Build capture helper (macOS)
@@ -294,12 +300,14 @@ jobs:
         if: matrix.goos == 'windows'
         shell: pwsh
         run: |
-          $s = Get-AuthenticodeSignature reminal.exe
-          $s | Format-List Status, StatusMessage, SignerCertificate
-          # UnknownError is what a valid-but-not-locally-chained cert reports on
-          # a bare runner; anything Valid is ideal. NotSigned means the signing
-          # step silently did nothing — fail loudly instead of shipping it.
-          if ($s.Status -eq 'NotSigned') { exit 1 }
+          foreach ($exe in 'reminal.exe', 'reminal-helper.exe') {
+            $s = Get-AuthenticodeSignature $exe
+            $s | Format-List Path, Status, StatusMessage, SignerCertificate
+            # UnknownError is what a valid-but-not-locally-chained cert reports on
+            # a bare runner; anything Valid is ideal. NotSigned means the signing
+            # step silently did nothing — fail loudly instead of shipping it.
+            if ($s.Status -eq 'NotSigned') { exit 1 }
+          }
 
       - name: Package
         env:
@@ -315,6 +323,10 @@ jobs:
             # the in-app updater's extraction path) uniform across platforms —
             # install.ps1 and Windows 10+'s built-in tar both handle it.
             tar czf "${ARCHIVE}" reminal.exe
+            # The helper in an archive of its own, never in reminal's: the
+            # in-app updater unpacks reminal's, and the helper is updated only
+            # by an administrator running its install again.
+            tar czf "reminal-helper_${VERSION}_${GOOS}_${GOARCH}.tar.gz" reminal-helper.exe
           else
             FILES="reminal"
             [ -f reminal-capture ] && FILES="$FILES reminal-capture"
@@ -361,7 +373,11 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           body_path: release-notes.md
-          files: reminal_*.tar.gz
+          # reminal-helper_* only on the windows legs (the other legs make
+          # none; a pattern that matches nothing uploads nothing there).
+          files: |
+            reminal_*.tar.gz
+            reminal-helper_*.tar.gz
           # Any tag with a hyphen (v2.2.0-rc.1, -beta…) is a candidate, and its
           # release is a DRAFT, so its builds are not public; the gate downloads
           # them with gh. The draft is not what hides it, though: releases.atom,

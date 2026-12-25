@@ -265,6 +265,9 @@
     #held-chip button[hidden] { display: none; }
     .viewer-note { background: rgba(22, 27, 34, 0.94); border: 1px solid #30363d; color: #c9d1d9; font-size: 12.5px; line-height: 1.35; padding: 6px 12px; border-radius: 6px; text-align: center; overflow-wrap: anywhere; transition: opacity .4s; }
     .viewer-note.gone { opacity: 0; }
+    /* Full control's notices on the owner devices that did not start it: the
+       page's warning amber (.windows-hint), since they may need to act. */
+    .viewer-note.fc-amber { color: #e3b341; border-color: rgba(187, 128, 9, 0.5); }
     /* The machine warning (paintMachineNotice in app.js): a full-width band
        of its own between the bar and the terminal, in the warning amber of
        the alerts bar, covering nothing. The terminal gives it the room (one
@@ -2647,6 +2650,7 @@
   <script src="/vendor/xterm-addon-search-0.15.0.min.js" integrity="sha384-rZV6rh0SoMasxn3Q4xrTEgBKArJ47qXr2bxeT0S4mf6sqQCkvv99FnFKawCQUqUR"></script>
   <script src="/vendor/qrcode-1.0.0.min.js" integrity="sha384-3zSEDfvllQohrq0PHL1fOXJuC/jSOO34H46t6UQfobFOmxE5BpjjaIJY5F2/bMnU"></script>
   <script data-build="pick"></script>
+  <script data-build="fullcontrol"></script>
   <script data-build="app"></script>
   <script data-build="moments"></script>
   <script data-build="voiceui"></script>

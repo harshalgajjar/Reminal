@@ -144,6 +144,33 @@ func TestDeriveDirectoryID(t *testing.T) {
 	}
 }
 
+// A helper act binds every field it names, and is never the digest of an
+// owner action or handshake made over the same bytes.
+func TestHelperActTranscriptBindsAndDiffers(t *testing.T) {
+	hp := bytes.Repeat([]byte{5}, 32)
+	nonce := bytes.Repeat([]byte{6}, 16)
+	base := HelperActTranscript(hp, "key", []byte(`{"vk":13}`), "", nonce, 100)
+	if !bytes.Equal(base, HelperActTranscript(hp, "key", []byte(`{"vk":13}`), "", nonce, 100)) {
+		t.Fatal("helper act transcript not deterministic")
+	}
+	variants := [][]byte{
+		HelperActTranscript(bytes.Repeat([]byte{9}, 32), "key", []byte(`{"vk":13}`), "", nonce, 100),
+		HelperActTranscript(hp, "text", []byte(`{"vk":13}`), "", nonce, 100),
+		HelperActTranscript(hp, "key", []byte(`{"vk":14}`), "", nonce, 100),
+		HelperActTranscript(hp, "key", []byte(`{"vk":13}`), "agent:a", nonce, 100),
+		HelperActTranscript(hp, "key", []byte(`{"vk":13}`), "", bytes.Repeat([]byte{7}, 16), 100),
+		HelperActTranscript(hp, "key", []byte(`{"vk":13}`), "", nonce, 101),
+	}
+	for i, v := range variants {
+		if bytes.Equal(base, v) {
+			t.Errorf("helper act variant %d did not change the digest", i)
+		}
+	}
+	if bytes.Equal(HelperActTranscript(nil, "upgrade", nil, "", nonce, 100), OwnerActionTranscript("", "upgrade", nonce, 100)) {
+		t.Fatal("a helper act and an owner action share a digest")
+	}
+}
+
 func TestDirectoryTokenStableAndKeyed(t *testing.T) {
 	_, privA, _ := ed25519.GenerateKey(rand.Reader)
 	_, privB, _ := ed25519.GenerateKey(rand.Reader)

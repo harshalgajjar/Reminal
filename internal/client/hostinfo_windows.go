@@ -55,6 +55,23 @@ func fillHostInfo(h *HostInfo) {
 	}
 
 	h.CPUModel = windowsCPUModel()
+	h.Helper = windowsHelperID()
+}
+
+// windowsHelperID reads the full-control service's id where its install
+// writes it. HKLM\SOFTWARE is written by administrators only, so a program
+// running as the user cannot point the page at another service.
+func windowsHelperID() string {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, helperIDKey, registry.QUERY_VALUE)
+	if err != nil {
+		return ""
+	}
+	defer k.Close()
+	s, _, err := k.GetStringValue(helperIDValue)
+	if err != nil {
+		return ""
+	}
+	return helperIDFrom(s)
 }
 
 // windowsCPUModel reads the marketing name of CPU 0 from the registry — the
