@@ -206,7 +206,16 @@ func Install(o InstallOptions, out io.Writer) (err error) {
 // PairOptions are pair's choices.
 type PairOptions struct {
 	Owner string // the owner device id the window is for; "" = the only one pinned
-	Wait  bool   // wait for the passkey, and show its name to compare with the page's
+	// Cred, when set, is the one passkey of that device the code may
+	// register (PairWindowFile.Cred): the page made it before it asked.
+	Cred string
+	Wait bool // wait for the passkey, and show its name to compare with the page's
+	// CodeFile, when set, also gets the code, readable only by CodeSID (the
+	// person whose reminal started this install elevated: it reads the code
+	// once and removes the file). It must be directly in an administrator's
+	// setup folder (SetupDir; WriteUserFile refuses any other place). No
+	// wait then: that reminal pairs.
+	CodeFile, CodeSID string
 }
 
 // Pair opens a pairing window for one pinned owner device and shows its
@@ -249,12 +258,15 @@ func Pair(o PairOptions, out io.Writer) error {
 		before[pk.CredID] = true
 	}
 	book := pairBook(p)
-	code, err := book.Open(device, time.Now())
+	code, err := book.OpenFor(device, o.Cred, time.Now())
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "\nPairing code for %s: %s-%s\nType it on the page (\"Code from %s\") within %v; %d tries; it works once.\n",
 		DeviceName(device), code[:4], code[4:], hostname(), PairWindow, PairTries)
+	if o.CodeFile != "" {
+		return WriteUserFile(o.CodeFile, o.CodeSID, []byte(code[:4]+"-"+code[4:]))
+	}
 	if !o.Wait {
 		return nil
 	}
@@ -264,11 +276,11 @@ func Pair(o PairOptions, out io.Writer) error {
 	}
 	for _, pk := range store.ForDevice(device) {
 		if !before[pk.CredID] {
-			fmt.Fprintf(out, "Passkey %s registered for %s. The page shows the same name: if it does not, run reminal-helper passkeys --remove %s\n", PasskeyName(pk), DeviceName(device), PasskeyName(pk))
+			fmt.Fprintf(out, "Passkey %s registered for %s. The page shows the same name: if it does not, run reminal helper passkeys --remove %s\n", PasskeyName(pk), DeviceName(device), PasskeyName(pk))
 			return nil
 		}
 	}
-	fmt.Fprintln(out, "No passkey was registered with that code (it ran out or was mistyped too often). Run reminal-helper pair for a new one.")
+	fmt.Fprintln(out, "No passkey was registered with that code (it ran out or was mistyped too often). Run reminal helper pair for a new one.")
 	return nil
 }
 
@@ -626,8 +638,8 @@ func createService(exe string, undo *undoList) error {
 	}
 	defer m.Disconnect()
 	c := mgr.Config{
-		DisplayName:  "reminal helper",
-		Description:  "Lets this computer's owners see and control every screen, including sign-in and administrator prompts, with acts signed by their own devices. Remove with reminal-helper uninstall.",
+		DisplayName:  "reminal full control",
+		Description:  "Lets this computer's owners see and control every screen, including sign-in and administrator prompts, with acts signed by their own devices. Remove with reminal helper uninstall.",
 		StartType:    mgr.StartAutomatic,
 		ErrorControl: mgr.ErrorNormal,
 	}

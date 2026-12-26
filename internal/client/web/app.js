@@ -599,7 +599,18 @@
     const fcSeen = new Set(); // notices told already, by book and number
     // The Host menu's own state: a line under the button, which confirm is
     // up, the first-time box, the pairing code, the agents' duration list.
-    const fcUI = { line: '', confirming: '', setup: '', code: '', codeErr: '', paired: false, choosing: false, devices: false, removing: '', removeLine: '' };
+    // install is the not-set-up card's Set up full control: '' (not asked),
+    // or asking | done | installed | declined | busy | failed | unsupported
+    // | cancelled (the passkey sheet dismissed), with installErr the reason
+    // a failed one gives. installedLine: the first-time box's code-ask found
+    // it set up with no code for this device.
+    const fcUI = { line: '', confirming: '', setup: '', code: '', codeErr: '', paired: false, choosing: false, devices: false, removing: '', removeLine: '', install: '', installErr: '', installedLine: false };
+    // Set up full control: how long the page waits for the computer's first
+    // answer before it says to run the setup there, and for the whole of it
+    // (the question at the computer waits on a person): past the computer's
+    // own 10 minute cap, so its answer is the one the card shows.
+    const FC_INSTALL_WAIT_MS = 15000;
+    const FC_INSTALL_ALL_MS = 11 * 60 * 1000;
     const fcW = () => window.FullControl.WORDS;
     const fcPasskeys = () => typeof window.PublicKeyCredential === 'function' && !!(navigator.credentials && navigator.credentials.get);
 
@@ -622,8 +633,11 @@
     // adds this device's passkey assertion over the act's presence
     // challenge: the browser's own sheet, from the tap that asked. opts.pair
     // (the code typed) makes this device's passkey for the service, over the
-    // registration challenge, and sends it in the pair's arguments. A sheet
-    // dismissed or failed throws FC_CANCELLED.
+    // registration challenge, and sends it in the pair's arguments; with
+    // opts.prereg ({ cred, nonce, unix }: a passkey made already, before Set
+    // up full control asked, fcPrereg) that one is sent, with its create's
+    // nonce and time (args.prereg), and none is made. A sheet dismissed or
+    // failed throws FC_CANCELLED.
     async function fcAuthorize(helperId, command, args, actor, opts) {
       opts = opts || {};
       const dk = await loadDeviceKeyPair();
@@ -633,20 +647,16 @@
       const now = Date.now();
       args = args || {};
       if (opts.pair !== undefined) {
-        const ch = await FullControl.registrationChallenge(ownerTranscript, helperPub, command, actor || '', nonce, Math.floor(now / 1000), dk.pubRaw);
-        let c = null;
-        try {
-          c = await navigator.credentials.create({ publicKey: {
-            challenge: ch,
-            rp: { name: 'reminal' },
-            user: { id: dk.pubRaw.slice(0, 32), name: ownFp || 'reminal', displayName: ownFp || 'reminal' },
-            pubKeyCredParams: [{ type: 'public-key', alg: -8 }, { type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
-            authenticatorSelection: { userVerification: 'preferred', residentKey: 'preferred' },
-            attestation: 'none', timeout: 60000,
-          } });
-        } catch (_) {}
+        const pre = opts.prereg || null;
+        let c = pre ? pre.cred : null;
+        if (!c) {
+          const ch = await FullControl.registrationChallenge(ownerTranscript, helperPub, command, actor || '', nonce, Math.floor(now / 1000), dk.pubRaw);
+          try { c = await navigator.credentials.create(fcCreateOptions(ch, dk)); } catch (_) {}
+        }
         if (!c) throw new Error(FC_CANCELLED);
         args = { code: opts.pair, passkey: FullControl.passkeyFields(c) };
+        // Made before the setup: what its create signed, for the helper to check.
+        if (pre) args.prereg = { nonce: u8ToBase64(pre.nonce), unix: pre.unix };
       }
       const made = await FullControl.buildAct({
         ownerTranscript, sign: (b) => deviceSign(dk, b), devicePub: dk.pubRaw,
@@ -671,6 +681,18 @@
       }
       return made;
     }
+    // What navigator.credentials.create is asked for this device's passkey
+    // for full control, over challenge.
+    function fcCreateOptions(challenge, dk) {
+      return { publicKey: {
+        challenge,
+        rp: { name: 'reminal' },
+        user: { id: dk.pubRaw.slice(0, 32), name: ownFp || 'reminal', displayName: ownFp || 'reminal' },
+        pubKeyCredParams: [{ type: 'public-key', alg: -8 }, { type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+        authenticatorSelection: { userVerification: 'preferred', residentKey: 'preferred' },
+        attestation: 'none', timeout: 60000,
+      } };
+    }
 
     // fcSessionKey makes the key one control session is sealed to: X25519,
     // not extractable where the browser makes one itself (else the same
@@ -688,13 +710,18 @@
     // fcUnwrap opens a session key wrapped to an X25519 exchange
     // (crypto.WrapSessionKey, as an owner handshake's answer carries it).
     async function fcUnwrap(shared, exIDBytes, wrapB64) {
+      const raw = await fcUnwrapRaw(shared, exIDBytes, wrapB64);
+      return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+    }
+    // fcUnwrapRaw: what is wrapped, as bytes (fcUnwrap's key; Set up full
+    // control's pair code, fcCodeFrom).
+    async function fcUnwrapRaw(shared, exIDBytes, wrapB64) {
       const sharedKey = await crypto.subtle.importKey('raw', shared, 'HKDF', false, ['deriveBits']);
       const wrapBits = await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: exIDBytes, info: new TextEncoder().encode('reminal-wrap-v2') }, sharedKey, 256);
       const wrapKey = await crypto.subtle.importKey('raw', wrapBits, { name: 'AES-GCM' }, false, ['decrypt']);
       const wrapped = base64ToU8(wrapB64 || '');
       if (wrapped.length < 28) throw new Error('wrap too short');
-      const raw = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: wrapped.slice(0, 12) }, wrapKey, wrapped.slice(12)));
-      return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+      return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: wrapped.slice(0, 12) }, wrapKey, wrapped.slice(12)));
     }
     const fcHexBytes = (h) => Uint8Array.from((String(h).match(/../g) || []).map((x) => parseInt(x, 16)));
 
@@ -915,7 +942,8 @@
       const nobody = hello.desktop === 'Winlogon' && !hello.signed_in;
       const until = Number(hello.agents_until) || 0;
       if (fcUI.line) h += grey(fcUI.line, 'fc-line');
-      if (fcUI.setup) h += fcSetupHTML(computer);
+      // The first-time box asks once for a code waiting there (fcPendingAsk).
+      if (fcUI.setup) { fcPendingAsk(); h += fcSetupHTML(computer); }
       if (until * 1000 > Date.now()) {
         // The time in one piece ("11:25 PM" never splits).
         h += '<div class="windows-hint fc-agents-on">' + escHTML(W.agentsUntil(FullControl.untilText(until).replace(/\s/g, ' '))) + ' <span class="own-reenroll fc-agents-stop">' + escHTML(W.agentsStop) + '</span></div>';
@@ -947,16 +975,29 @@
       h += grey(W.agentsFoot, 'fc-agents-foot');
       return h;
     }
-    // Not set up (section 4, with the code the setup ends with).
+    // Not set up (section 4, with the code the setup ends with): Set up full
+    // control has the computer run the setup (it asks there first), and the
+    // code box stays for a setup run there by hand.
     function fcNotSetUpHTML(computer) {
-      const W = fcW();
-      return '<div class="own-box fc-notsetup">'
+      const W = fcW(), st = fcUI.install;
+      const line = (t) => '<div class="own-label" style="margin-top:6px">' + escHTML(t) + '</div>';
+      let h = '<div class="own-box fc-notsetup">'
         + '<div class="own-label"><b>' + escHTML(W.notSetUpTitle) + '</b></div>'
-        + '<div class="own-label">' + escHTML(W.notSetUpBody) + '</div>'
-        + fcChipHTML(W.installCmd)
-        + '<div class="own-label" style="margin-top:6px">' + escHTML(W.notSetUpCode) + '</div>'
+        + '<div class="own-label">' + escHTML(W.notSetUpBody) + '</div>';
+      if (st !== 'done' && st !== 'unsupported' && st !== 'installed') {
+        const busy = st === 'asking';
+        h += '<div style="margin-top:6px"><button class="wpane-btn fc-install" style="font-size:12.5px' + (busy ? ';opacity:.5;cursor:default' : '') + '"' + (busy ? ' disabled' : '') + '>' + escHTML(W.installButton) + '</button></div>';
+      }
+      if (st === 'asking') h += line(W.installWaiting(computer));
+      else if (st === 'installed') h += line(W.installInstalled(computer)) + fcChipHTML(W.pairCmd);
+      else if (st === 'cancelled') h += line(W.installNotConfirmed);
+      else if (st === 'declined') h += line(W.installDeclined(computer));
+      else if (st === 'busy') h += line(W.installBusy(computer));
+      else if (st === 'failed') h += line(W.installFailed(computer, fcUI.installErr));
+      else if (st === 'unsupported') h += line(W.installFallback) + fcChipHTML(W.installCmd);
+      return h + line(st === 'done' ? W.installDone(computer) : W.notSetUpCode)
         + fcCodeHTML(computer)
-        + '<div class="own-label" style="margin-top:6px">' + escHTML(W.notSetUpFoot) + '</div></div>';
+        + line(W.notSetUpFoot) + '</div>';
     }
     // The first-time box: pair, then make the passkey (Confirm it's you).
     function fcSetupHTML(computer) {
@@ -964,6 +1005,8 @@
       return '<div class="own-box fc-setup">'
         + '<div class="own-label"><b>' + escHTML(W.confirmTitle) + '</b></div>'
         + '<div class="own-label">' + escHTML(W.confirmBody) + '</div>'
+        // A code-ask that found it set up with no code here (fcOnPending).
+        + (fcUI.installedLine && !fcUI.code && !fcUI.paired ? '<div class="own-label fc-installed">' + escHTML(W.installInstalled(computer)) + '</div>' : '')
         + '<ol class="own-label" style="padding-left:16px;margin:0">'
         + '<li>' + escHTML(W.pairStep(computer)) + fcCodeHTML(computer)
         + '<div class="own-label" style="margin-top:6px">' + escHTML(W.pairAgain(computer)) + '</div>' + fcChipHTML(W.pairCmd)
@@ -989,10 +1032,11 @@
     // A tap in the Host menu's full-control part. true when it was one.
     function fcHostClick(e) {
       const t = e.target;
-      const hit = t.closest && t.closest('.fc-open, .fc-endit, .fc-agents, .fc-agents-stop, .fc-allow-pick, .fc-pair, .fc-setup-go, .fc-setup-cancel, .fc-code, .fc-devices, .fc-remove');
+      const hit = t.closest && t.closest('.fc-open, .fc-endit, .fc-agents, .fc-agents-stop, .fc-allow-pick, .fc-pair, .fc-setup-go, .fc-setup-cancel, .fc-code, .fc-devices, .fc-remove, .fc-install');
       if (!hit) return false;
       e.stopPropagation();
       if (hit.classList.contains('fc-code')) return true;
+      if (hit.classList.contains('fc-install')) { fcInstall(); return true; }
       if (hit.classList.contains('fc-devices')) { fcUI.devices = !fcUI.devices; fcUI.removeLine = ''; renderHost(); return true; }
       if (hit.classList.contains('fc-remove')) { fcRemove(hit.dataset.id, hit.dataset.name); return true; }
       if (hit.classList.contains('fc-open')) { fcBegin('start'); return true; }
@@ -1008,6 +1052,139 @@
       if (hit.classList.contains('fc-setup-go')) { fcSetUpPasskey(); return true; }
       if (hit.classList.contains('fc-setup-cancel')) { fcUI.setup = ''; renderHost(); return true; }
       return true;
+    }
+
+    // The key of the machine the Host menu is about: only the one this
+    // connection's own owner answer verified. A key pinned by other means
+    // may be another computer's, and the setup must run on this one alone.
+    // '' when it knows none (the card gives the command to run there).
+    function fcMachineKey() {
+      return connMachineKey || '';
+    }
+    // Set up full control: the computer the Host menu is about runs the
+    // setup, asking at the computer first. Asked on that machine's owners-
+    // only channel (queryDirectory's helperInstall, with this device's owner
+    // proof over "helper_install"), never on this session's connection: the
+    // answer can carry the pair code. Each answer goes to fcOnInstall. No
+    // first answer in FC_INSTALL_WAIT_MS: an older computer, so the card
+    // says to run it there.
+    //
+    // This device's passkey is made first (fcPrereg), before anything is
+    // asked, and the request names it (cred_id) with a fresh key the pair
+    // code comes back wrapped to (seal_pub); the pair act then sends that
+    // same passkey (fcSetUpPasskey). The passkey sheet dismissed: nothing is
+    // sent, and the card says it was not confirmed.
+    async function fcInstall() {
+      if (!fcWindowsOwned() || fcUI.install === 'asking') return;
+      fcUI.install = 'asking'; fcUI.installErr = '';
+      renderHost();
+      const key = fcMachineKey();
+      if (!key) { fcOnInstall({ stage: 'unsupported' }); return; }
+      const pre = await fcPrereg(key);
+      if (!pre) { fcUI.install = 'cancelled'; renderHost(); return; }
+      const seal = await fcSessionKey();
+      const onStep = (r) => fcOnInstall(r, seal, pre);
+      try {
+        await queryDirectory(base64ToU8(b64URLToStd(key)), { helperInstall: { onStep, firstMs: FC_INSTALL_WAIT_MS, credId: pre.credId, sealPub: u8ToBase64(seal.pub) }, timeout: FC_INSTALL_ALL_MS });
+      } catch (e) {
+        const m = (e && e.message) || '';
+        fcOnInstall(m === 'unsupported' || m === 'this device has no owner key' ? { stage: 'unsupported' } : { stage: 'failed', error: fcW().installNoReply });
+      }
+    }
+    // The computer's answer to Set up full control: { stage, code_wrap?,
+    // error? }, taken while it is asked. Done with a code (code_wrap, opened
+    // with this request's seal key: never a code in the clear) pairs as if
+    // it had been typed and Pair pressed, with the passkey made for it: the
+    // first-time box comes up with Set it up ready. A done whose code is
+    // missing or does not open is done with no code (typed by hand).
+    async function fcOnInstall(r, seal, pre) {
+      if (fcUI.install !== 'asking' || !r) return;
+      const st = String(r.stage || '');
+      if (!['asking', 'done', 'installed', 'declined', 'busy', 'failed', 'unsupported'].includes(st)) return;
+      const code = st === 'done' ? await fcCodeFrom(r, seal) : '';
+      if (fcUI.install !== 'asking') return;
+      fcUI.install = st;
+      fcUI.installErr = st === 'failed' ? String(r.error || '') : '';
+      if (code) { fcUI.setup = 'start'; fcPair(code, pre); return; }
+      renderHost();
+    }
+    // The pair code in a done: code_wrap { eph, ex_id, wrap }, wrapped to
+    // seal (this request's key) as an owner handshake's session key is
+    // (fcUnwrap), NUL-padded. '' when there is none or it does not open.
+    async function fcCodeFrom(r, seal) {
+      const w = r && r.code_wrap;
+      if (!w || !seal) return '';
+      try {
+        const raw = await fcUnwrapRaw(await seal.deriveShared(base64ToU8(w.eph || '')), fcHexBytes(w.ex_id), w.wrap);
+        let n = raw.length;
+        while (n > 0 && raw[n - 1] === 0) n--;
+        return new TextDecoder().decode(raw.slice(0, n)).trim();
+      } catch (_) { return ''; }
+    }
+    // fcPrereg makes this device's passkey for full control on the machine
+    // (key) before Set up full control asks anything, over the prereg
+    // challenge (FullControl.preregChallenge: this device, a fresh nonce,
+    // the time), kept in memory for the pair act (fcPreregCred: one a
+    // machine, reused while it is fresh). null when the sheet was
+    // dismissed, failed, or this device has no owner key.
+    //
+    // The helper takes a prereg's time only within 30 minutes before the
+    // pair act: one older than FC_PREREG_MAX_MS is thrown away (fcPreregFresh)
+    // and a new one made, or at Set it up the pair act makes its own.
+    const FC_PREREG_MAX_MS = 25 * 60 * 1000;
+    let fcPreregCred = null; // { key, cred, credId, nonce, unix }
+    function fcPreregFresh(p) {
+      return !!p && Date.now() - p.unix * 1000 < FC_PREREG_MAX_MS;
+    }
+    async function fcPrereg(key) {
+      if (fcPreregCred && fcPreregCred.key === key && fcPreregFresh(fcPreregCred)) return fcPreregCred;
+      const dk = await loadDeviceKeyPair();
+      if (!dk) return null;
+      const nonce = crypto.getRandomValues(new Uint8Array(32));
+      const unix = Math.floor(Date.now() / 1000);
+      let c = null;
+      try {
+        const challenge = await FullControl.preregChallenge(ownerTranscript, dk.pubRaw, nonce, unix);
+        c = await navigator.credentials.create(fcCreateOptions(challenge, dk));
+      } catch (_) {}
+      if (!c) return null;
+      fcPreregCred = { key, cred: c, credId: FullControl.b64url(c.rawId), nonce, unix };
+      return fcPreregCred;
+    }
+    // A code already waiting on the computer (a setup run there, such as
+    // an elevated `reminal add owner`, leaves one for a while): the
+    // first-time box asks for it once per machine a page load, never on
+    // each draw (fcPendingAsked), and only of the machine this connection
+    // verified. A pending ask never starts a setup there. No answer, or an
+    // older computer, is silent: the box stays as it is.
+    const FC_PENDING_WAIT_MS = 8000;
+    const fcPendingAsked = new Set();
+    // As a press, the passkey is made first (from the tap that opened the
+    // box) and the ask names it, with its own seal key; the sheet dismissed,
+    // nothing is asked.
+    function fcPendingAsk() {
+      if (!fcWindowsOwned() || !fcHelperId() || fcUI.paired || fcUI.code) return;
+      const key = fcMachineKey();
+      if (!key || fcPendingAsked.has(key)) return;
+      fcPendingAsked.add(key);
+      (async () => {
+        const pre = await fcPrereg(key);
+        if (!pre) return;
+        const seal = await fcSessionKey();
+        await queryDirectory(base64ToU8(b64URLToStd(key)), { helperInstall: { pending: true, onStep: (r) => fcOnPending(r, seal, pre), firstMs: FC_PENDING_WAIT_MS, credId: pre.credId, sealPub: u8ToBase64(seal.pub) }, timeout: 2 * FC_PENDING_WAIT_MS });
+      })().catch(() => {});
+    }
+    // Its answer: done with a code (code_wrap, as fcOnInstall's) pairs as if
+    // typed and Pair pressed, with the passkey made for it; installed says
+    // to pair at the computer; anything else, none included, changes
+    // nothing. Never the not-set-up card's stages (fcUI.install), and never
+    // over a code typed or paired meanwhile.
+    async function fcOnPending(r, seal, pre) {
+      if (!r || (r.stage !== 'done' && r.stage !== 'installed')) return;
+      const code = r.stage === 'done' ? await fcCodeFrom(r, seal) : '';
+      if (fcUI.paired || fcUI.code) return;
+      if (code) { fcPair(code, pre); return; }
+      if (r.stage === 'installed') { fcUI.installedLine = true; renderHost(); }
     }
 
     // fcBegin: a tap on Full control (start) or on the agents toggle
@@ -1033,10 +1210,18 @@
       return true;
     }
     // Step 1 of the first-time box: the code is kept for step 2, which
-    // sends it with the passkey it makes (one pair act).
-    function fcPair() {
-      const input = document.querySelector('#host-list .fc-code');
-      if (input) fcUI.code = input.value.trim();
+    // sends it with the passkey it makes (one pair act). code: one the
+    // computer gave (Set up full control), in place of the field's, and
+    // pre the passkey made for it (fcPrereg's { cred, nonce, unix }), which
+    // the pair act sends. fcCodeCred: that passkey, kept for that code only.
+    let fcCodeCred = null; // { code, pre }
+    function fcPair(code, pre) {
+      if (code !== undefined) fcUI.code = String(code).trim();
+      else {
+        const input = document.querySelector('#host-list .fc-code');
+        if (input) fcUI.code = input.value.trim();
+      }
+      fcCodeCred = code !== undefined && pre ? { code: fcUI.code, pre } : null;
       fcUI.codeErr = '';
       fcUI.paired = !!fcUI.code;
       renderHost();
@@ -1047,7 +1232,18 @@
       const kind = fcUI.setup, id = fcHelperId(), computer = ownMachineName();
       if (!id || !fcUI.code) return;
       let r = null, cred = '';
-      try { r = await fcSend(await fcChannel(id), 'pair', {}, { pair: fcUI.code }, (m) => { cred = m.credId; }); } catch (_) {}
+      // The passkey made early (fcPrereg) goes with the code, no second
+      // sheet: the one made for a code the computer gave, else this
+      // machine's, for a code typed by hand too (the helper takes a prereg
+      // on any pair). One too old for the helper to take is thrown away;
+      // with none fresh, the pair act makes its own.
+      const key = fcMachineKey();
+      const fresh = (p) => (p && fcPreregFresh(p) ? p : null);
+      const prereg = fresh(fcCodeCred && fcCodeCred.code === fcUI.code ? fcCodeCred.pre : null)
+        || fresh(fcPreregCred && key && fcPreregCred.key === key ? fcPreregCred : null);
+      if (fcCodeCred && !fcPreregFresh(fcCodeCred.pre)) fcCodeCred = null;
+      if (fcPreregCred && !fcPreregFresh(fcPreregCred)) fcPreregCred = null;
+      try { r = await fcSend(await fcChannel(id), 'pair', {}, { pair: fcUI.code, prereg }, (m) => { cred = m.credId; }); } catch (_) {}
       if (!r || r.error === FC_CANCELLED) {
         fcUI.line = kind === 'start' ? fcW().notSetUpStart : fcW().notSetUpAgents;
         renderHost();
@@ -1068,7 +1264,8 @@
         return;
       }
       try { localStorage.setItem(FC_CRED_PREFIX + id, cred); } catch (_) {}
-      Object.assign(fcUI, { setup: '', code: '', codeErr: '', paired: false });
+      Object.assign(fcUI, { setup: '', code: '', codeErr: '', paired: false, installedLine: false });
+      fcCodeCred = null; fcPreregCred = null; // paired: made and used
       fcBegin(kind);
     }
     async function fcAgentsOn(minutes) {
@@ -6446,12 +6643,15 @@
       const dirID = await deriveDirectoryID(machinePubU8);
       const url = relayURL(dirID);
       return await new Promise((resolve, reject) => {
-        let settled = false, state = 'auth', att = null, box = null;
+        // lastTimer: a wait shorter than the whole ask's (Set up full
+        // control's first answer, opts.helperInstall.firstMs).
+        let settled = false, state = 'auth', att = null, box = null, lastTimer = null;
         const sock = new WebSocket(url);
         const done = (err, val) => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
+          clearTimeout(lastTimer);
           try { sock.close(); } catch (_) {}
           if (err) { reject(err); return; }
           if (val && Array.isArray(val.sessions)) noteDirectorySessions(machineB64Cmp, val.sessions);
@@ -6539,6 +6739,29 @@
                 const enc = await encrypt(box, JSON.stringify({ device_pub: u8ToBase64(dk.pubRaw), sig: u8ToBase64(sig), req_id: att.reqId }));
                 sock.send(JSON.stringify({ type: 'dir_revoke_self', data: enc }));
                 state = 'revoke';
+              } else if (opts.helperInstall) {
+                // Set up full control (fcInstall): the machine runs the setup,
+                // asking at the computer first. Owners only: its answer can
+                // carry the pair code, so never on a session's connection,
+                // whose key every viewer (a PIN guest too) holds. The owner
+                // signs it, as for a channel switch.
+                att.reqId = dirReqId();
+                const proof = await signOwnerAction('helper_install', dirID);
+                if (!proof) return done(new Error('this device has no owner key'));
+                // pending: only a code already waiting there is asked for
+                // (fcPendingAsk); the machine never starts a setup for it.
+                const body = { req_id: att.reqId, proof };
+                if (opts.helperInstall.pending) body.pending = true;
+                // This device's passkey, made first (cred_id), and the key the
+                // pair code comes back wrapped to (seal_pub), one per request.
+                if (opts.helperInstall.credId) body.cred_id = opts.helperInstall.credId;
+                if (opts.helperInstall.sealPub) body.seal_pub = opts.helperInstall.sealPub;
+                const enc = await encrypt(box, JSON.stringify(body));
+                sock.send(JSON.stringify({ type: 'helper_install', data: enc }));
+                state = 'helperInstall';
+                // A machine that does not know it says nothing at all: no
+                // first answer in firstMs is that.
+                if (opts.helperInstall.firstMs) lastTimer = setTimeout(() => done(new Error('unsupported')), opts.helperInstall.firstMs);
               } else if (opts.kill) {
                 att.reqId = dirReqId();
                 const enc = await encrypt(box, JSON.stringify({ id: opts.kill, req_id: att.reqId }));
@@ -6600,6 +6823,19 @@
                 if (r.tagged || r.req_id) { if (r.req_id !== att.reqId) return; }
                 else if (!r.open_url && !r.open_error) { att.maybe = r; return; }
               }
+              return done(null, r);
+            }
+            // Set up full control's answers: { stage, code?, error? }, each
+            // told to onStep, until one that ends it. Another owner's (its id)
+            // is skipped.
+            if (state === 'helperInstall') {
+              if (msg.type !== 'helper_install') return;
+              const pt = await decrypt(box, msg.data || '');
+              const r = JSON.parse(new TextDecoder().decode(pt));
+              if (att.reqId && r.req_id && r.req_id !== att.reqId) return;
+              clearTimeout(lastTimer); // it answers: the first-answer wait is over
+              if (opts.helperInstall.onStep) opts.helperInstall.onStep(r);
+              if (r.stage === 'asking') return;
               return done(null, r);
             }
             // An owner action's answer: the reply of its own type, carrying its

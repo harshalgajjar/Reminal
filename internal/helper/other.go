@@ -30,9 +30,12 @@ func HoldSelf() error { return errWindowsOnly }
 
 // PairOptions are pair's choices (install_windows.go).
 type PairOptions struct {
-	Owner string
-	Wait  bool
+	Owner, Cred       string
+	Wait              bool
+	CodeFile, CodeSID string
 }
+
+func WriteUserFile(string, string, []byte) error { return errWindowsOnly }
 
 func Pair(PairOptions, io.Writer) error { return errWindowsOnly }
 

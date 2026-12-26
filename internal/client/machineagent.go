@@ -145,6 +145,7 @@ var machineAccepts = map[protocol.MessageType]bool{
 	protocol.TypeChangelog:     true,
 	protocol.TypeUpgrade:       true,
 	protocol.TypeSwitchChannel: true,
+	protocol.TypeHelperInstall: true,
 	protocol.TypeWindowList:    true,
 	protocol.TypeWindowNoteAct: true,
 	protocol.TypeWindowCtl:     true,
@@ -186,6 +187,10 @@ var dirChannelOnly = map[protocol.MessageType]bool{
 	protocol.TypeDirFolders: true,
 	// Replaces the binary under every session here: never a PIN guest's to ask.
 	protocol.TypeSwitchChannel: true,
+	// Installs full control as the PC's administrator, and its last step
+	// carries the pairing code: told only on the owners' channel, never on a
+	// session's, whose key every PIN guest holds.
+	protocol.TypeHelperInstall: true,
 }
 
 // servesOnThisChannel reports whether an incoming message of type t should be

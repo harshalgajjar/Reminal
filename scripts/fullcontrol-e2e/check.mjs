@@ -211,10 +211,22 @@ for (const width of [412, 1440]) {
   await page.evaluate(() => { for (const id of [...panes.keys()]) closePane(id); });
   await sleep(300);
   const tag = (what) => what + ' at ' + width;
-  // Not set up: the install command breaks only at spaces.
-  const helperId = await page.evaluate(() => { const h = lastHostInfo.helper; lastHostInfo = Object.assign({}, lastHostInfo, { helper: '' }); renderHost(); return h; });
+  // Not set up: Set up full control, no command to copy, the code box kept.
+  const helperId = await page.evaluate(() => { const h = lastHostInfo.helper; lastHostInfo = Object.assign({}, lastHostInfo, { helper: '' }); fcUI.install = ''; renderHost(); return h; });
   await openHost();
   await until(() => page.$('#host-list .fc-notsetup'), 3000, tag('the not-set-up box'));
+  want((await page.$eval('#host-list .fc-notsetup .fc-install', (b) => b.textContent)) === 'Set up full control', tag('no Set up full control button'));
+  want(!(await page.$('#host-list .fc-notsetup .copy-cmd')), tag('a copy chip is still on the card'));
+  want(!(await page.$eval('#host-list .fc-notsetup', (b) => /reminal-helper|--sas/.test(b.textContent))), tag('the old command is still on the card'));
+  want(!!(await page.$('#host-list .fc-notsetup .fc-code')) && !!(await page.$('#host-list .fc-notsetup .fc-pair')), tag('the code box is gone from the card'));
+  // The button is the panel's own size (as Set it up is).
+  want((await css('#host-list .fc-notsetup .fc-install', 'fontSize')) === '12.5px', tag('Set up full control is not the panel button size'));
+  await shot(page, 'layout-notsetup-' + width);
+  // No answer in 15 s (this rig's computer has no helper_install): the command
+  // to run there, which copies exactly as shown.
+  await page.evaluate(() => { fcUI.install = 'unsupported'; renderHost(); });
+  await until(() => page.$('#host-list .fc-notsetup .copy-cmd'), 3000, tag('the fallback command'));
+  want((await page.$eval('#host-list .fc-notsetup code', (c) => c.textContent)) === 'reminal helper install --sas', tag('the fallback chip is not the plain command'));
   want((await css('#host-list .fc-notsetup code', 'wordBreak')) !== 'break-all', tag('the install command breaks mid-word'));
   // A --flag moves down whole: "--sas" on one line, never "-- / sas".
   const flagLines = await page.$eval('#host-list .fc-notsetup code', (code) => {
@@ -228,16 +240,12 @@ for (const width of [412, 1440]) {
     return -1;
   });
   want(flagLines === 1, tag('"--sas" splits over ' + flagLines + ' lines'));
-  // Copy takes the command as it is, plain.
-  want((await page.$eval('#host-list .fc-notsetup .copy-cmd', (b) => b.dataset.cmd)) === 'reminal-helper install --sas', tag('the copy button does not hold the plain command'));
-  want((await page.$eval('#host-list .fc-notsetup code', (c) => c.textContent)) === 'reminal-helper install --sas', tag('the chip text is not the plain command'));
-  // Its copy button puts exactly that command on the clipboard (not the
-  // Host panel's owner command, which a shared class once wrote over it).
   await setClip('before');
   await page.click('#host-list .fc-notsetup .copy-cmd');
   const copiedInstall = await clip();
-  want(copiedInstall === 'reminal-helper install --sas', tag('the install chip copied ' + JSON.stringify(copiedInstall)));
-  await shot(page, 'layout-notsetup-' + width);
+  want(copiedInstall === 'reminal helper install --sas', tag('the install chip copied ' + JSON.stringify(copiedInstall)));
+  await shot(page, 'layout-notsetup-fallback-' + width);
+  await page.evaluate(() => { fcUI.install = ''; renderHost(); });
   await page.evaluate((h) => { lastHostInfo = Object.assign({}, lastHostInfo, { helper: h }); fcInfo = null; renderHost(); }, helperId);
   // The first-time box (this browser's passkey set aside): Pair as tall as
   // its code box, Set it up at the panel's button size.
@@ -251,7 +259,7 @@ for (const width of [412, 1440]) {
   await setClip('before');
   await page.click('#host-list .fc-setup .copy-cmd');
   const copiedPair = await clip();
-  want(copiedPair === 'reminal-helper pair', tag('the pair chip copied ' + JSON.stringify(copiedPair)));
+  want(copiedPair === 'reminal helper pair', tag('the pair chip copied ' + JSON.stringify(copiedPair)));
   await shot(page, 'layout-firsttime-' + width);
   await page.click('#host-list .fc-setup-cancel');
   await page.evaluate(([h, v]) => { localStorage.setItem('reminal:fc:passkey:' + h, v); }, [helperId, kept]);

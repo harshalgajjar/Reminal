@@ -31,6 +31,11 @@ import (
 // no-op while the machine is unowned (runDirectoryHost re-checks periodically),
 // so it's harmless to leave running after every owner is revoked.
 func RunDaemon(version string) error {
+	// Never an administrator's daemon in a person's session: handed over to
+	// the signed-in user, and this one exits (daemon_stepdown.go).
+	if stepDownElevatedDaemon() {
+		return nil
+	}
 	// The directory-host lock, held still, when this is a daemon re-exec'd in
 	// place onto a new binary (execDaemonInPlace): taken first, before any
 	// child is started.

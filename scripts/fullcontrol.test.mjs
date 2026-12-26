@@ -99,7 +99,7 @@ test('passkey answers go as the helper reads them: base64url, no padding', () =>
 
 test('a pair’s refusals in the signed words', () => {
   assert.equal(FC.pairError('the code does not match', 'winbox'), 'That code doesn’t match. Check it on winbox and try again');
-  assert.equal(FC.pairError('the code has expired or was used: run reminal-helper pair on that computer for a new one', 'winbox'), 'That code has run out. Run reminal-helper pair on winbox for a new one');
+  assert.equal(FC.pairError('the code has expired or was used: run reminal-helper pair on that computer for a new one', 'winbox'), 'That code has run out. Run reminal helper pair on winbox for a new one');
   assert.equal(FC.pairError(FC.PAIR_HAS, 'winbox'), '');
   // The helper's own strings, so a change there shows here.
   const pk = readFileSync(new URL('../internal/helper/passkeys.go', import.meta.url), 'utf8');
@@ -327,13 +327,77 @@ test('people’s words never say helper, SYSTEM or SAS, and use no ellipsis', ()
   for (const v of Object.values(FC.WORDS)) all.push(typeof v === 'function' ? v('X', 'Y') : v);
   for (const w of all) {
     // Commands to type are as they are.
-    const bare = w.replace(/reminal-helper[a-z -]*/g, '').replace(/--sas/g, '');
+    const bare = w.replace(/reminal[- ]helper[a-z -]*/g, '').replace(/--sas/g, '');
     assert.ok(!/\bhelper\b|SYSTEM|\bSAS\b|session 0/i.test(bare), w);
     assert.ok(!/…|\.\.\./.test(w), w);
+    assert.ok(!/—/.test(w), 'no em dash: ' + w);
   }
 });
 
 // ------------------------------------------------------------ Host menu
+// Parts of app.js that only some versions have (a page without them draws
+// the same, and the tests that need them fail).
+const has = (n) => app.includes('\n    function ' + n + '(') || app.includes('\n    async function ' + n + '(');
+// This device's passkey as the browser makes it: its rawId's base64 holds
+// + and /, so base64url shows. Its create() calls are kept (c.creates), and
+// the order of what happened (c.events).
+const CRED_RAW = Uint8Array.from([0xfb, 0xff, 0xbf, ...new Array(29).fill(1)]);
+const CRED_ID = b64url(CRED_RAW);
+function fakeCred(n) {
+  const buf = (k) => new Uint8Array(4).fill(k).buffer;
+  return { tag: 'cred' + n, rawId: CRED_RAW.slice().buffer,
+    response: { getPublicKey: () => buf(2), getPublicKeyAlgorithm: () => -8, getAuthenticatorData: () => buf(3), clientDataJSON: buf(4) } };
+}
+// The page's stand-ins every rig shares: real crypto and base64, the owner
+// key, the passkey sheet (opts.cancel dismisses it), the machine channel
+// (each ask kept, to be answered by the test).
+function standIns(c, opts) {
+  Object.assign(c, { crypto: globalThis.crypto, TextEncoder, TextDecoder, Uint8Array, DataView, Buffer, Promise, Error,
+    creates: [], events: [], asks: [], cancel: !!opts.cancel });
+  c.navigator = { credentials: { create: async (o) => {
+    c.creates.push(o); c.events.push('create');
+    if (c.cancel) throw new Error('NotAllowedError');
+    return fakeCred(c.creates.length);
+  } } };
+  return [
+    "async function loadDeviceKeyPair() { return { pubRaw: new Uint8Array(32).fill(7) }; }",
+    fnSrc('ownerTranscript'),
+    "const FC_PREREG_MAX_MS = 25 * 60 * 1000;",
+    "function u8ToBase64(u) { return Buffer.from(u).toString('base64'); }",
+    "function base64ToU8(s) { return new Uint8Array(Buffer.from(String(s), 'base64')); }",
+    "function b64URLToStd(s) { let t = s.replace(/-/g, '+').replace(/_/g, '/'); while (t.length % 4) t += '='; return t; }",
+    "const fcHexBytes = (h) => Uint8Array.from((String(h).match(/../g) || []).map((x) => parseInt(x, 16)));",
+    "async function newEphemeralX25519() { throw new Error('no fallback here'); }",
+    "let fcPreregCred = null, fcCodeCred = null;",
+    "function queryDirectory(pub, opts) { events.push('ask'); return new Promise((resolve, reject) => asks.push({ pub, opts, resolve, reject })); }",
+    "const document = { querySelector() { return null; } };",
+    ...['fcSessionKey', 'fcCreateOptions', 'fcUnwrapRaw', 'fcPrereg', 'fcPreregFresh', 'fcCodeFrom'].filter(has).map(fnSrc),
+  ];
+}
+// Waits (a few ms at a time, half a second at most) for f() to hold: the
+// page's crypto takes turns of the event loop, not only microtasks.
+async function until(f, ms = 500) {
+  for (let t = 0; t < ms && !f(); t += 5) await new Promise((r) => setTimeout(r, 5));
+}
+const quiet = () => new Promise((r) => setTimeout(r, 60));
+// A pair code wrapped to seal_pub as the computer wraps it (the primitive
+// fcUnwrap opens: X25519, HKDF-SHA256 over the exchange id with
+// "reminal-wrap-v2", AES-GCM with the nonce first), NUL-padded to 32.
+async function wrapCode(sealPubB64, code) {
+  const eph = await crypto.subtle.generateKey({ name: 'X25519' }, true, ['deriveBits']);
+  const ephPub = new Uint8Array(await crypto.subtle.exportKey('raw', eph.publicKey));
+  const peer = await crypto.subtle.importKey('raw', Buffer.from(sealPubB64, 'base64'), { name: 'X25519' }, false, []);
+  const shared = new Uint8Array(await crypto.subtle.deriveBits({ name: 'X25519', public: peer }, eph.privateKey, 256));
+  const exID = crypto.getRandomValues(new Uint8Array(16));
+  const hk = await crypto.subtle.importKey('raw', shared, 'HKDF', false, ['deriveBits']);
+  const kb = await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: exID, info: new TextEncoder().encode('reminal-wrap-v2') }, hk, 256);
+  const k = await crypto.subtle.importKey('raw', kb, { name: 'AES-GCM' }, false, ['encrypt']);
+  const pt = new Uint8Array(32); pt.set(new TextEncoder().encode(code));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, pt));
+  return { eph: Buffer.from(ephPub).toString('base64'), ex_id: Buffer.from(exID).toString('hex'), wrap: Buffer.from([...iv, ...ct]).toString('base64') };
+}
+
 // app.js's full-control part of the Host menu, with stand-ins for the page.
 function hostMenu(opts) {
   const c = {
@@ -342,8 +406,9 @@ function hostMenu(opts) {
     iOwnThisMachine: opts.owner !== false, ownFp: 'dv_me', fcLive: null,
     fcInfo: opts.info === undefined ? null : opts.info,
     fcUI: Object.assign({ line: '', confirming: '', setup: '', code: '', codeErr: '', paired: false, choosing: false }, opts.ui || {}),
-    checked: [],
+    checked: [], renders: 0, MACHINE: opts.machine || '',
   };
+  const more = standIns(c, opts);
   c.window.FullControl = FC;
   c.window.PublicKeyCredential = opts.passkeys === false ? undefined : function () {};
   vm.createContext(c);
@@ -352,12 +417,19 @@ function hostMenu(opts) {
     "function escHTML(v) { return String(v == null ? '' : v).replace(/[&<>\"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;' }[ch])); }",
     "const fcW = () => FullControl.WORDS;",
     "const FC_RECHECK_MS = 30000;",
+    "const FC_PENDING_WAIT_MS = 8000;",
+    "const fcPendingAsked = new Set();",
+    "let connMachineKey = MACHINE;",
     "const fcPasskeys = () => typeof window.PublicKeyCredential === 'function';",
     "function ownMachineName() { return 'winbox'; }",
     "function fcCheck(id) { checked.push(id); }",
-    ...['fcWindowsOwned', 'fcHelperId', 'fcHostHTML', 'fcNotSetUpHTML', 'fcSetupHTML', 'fcChipHTML', 'fcCodeHTML'].map(fnSrc),
+    "function renderHost() { renders++; }",
+    ...more,
+    ...['fcWindowsOwned', 'fcHelperId', 'fcHostHTML', 'fcNotSetUpHTML', 'fcSetupHTML', 'fcChipHTML', 'fcCodeHTML', 'fcPair', 'fcMachineKey'].map(fnSrc),
+    ...['fcPendingAsk', 'fcOnPending'].filter(has).map(fnSrc),
   ].join('\n'), c);
-  return { html: vm.runInContext('fcHostHTML()', c), checked: c.checked };
+  const render = () => vm.runInContext('fcHostHTML()', c);
+  return { html: render(), checked: c.checked, c, render };
 }
 const text = (h) => h.replace(/<[^>]+>/g, ' ').replace(/&#10003;/g, 'v').replace(/\s+/g, ' ').trim();
 const okInfo = (hello) => ({ helperId: 'rmnl_' + b64url(new Uint8Array(32).fill(5)), state: 'ok', hello });
@@ -366,17 +438,567 @@ test('Host menu: nothing on a computer this device does not own, or not Windows'
   assert.equal(hostMenu({ owner: false }).html, '');
 });
 
-test('Host menu: not set up shows the install, the code field and Pair', () => {
-  const t = text(hostMenu({ helper: '' }).html);
-  assert.match(t, /^Full control isn’t set up on this computer It lets you use every screen/);
-  assert.match(t, /reminal-helper install --sas copy/);
-  // --sas moves down whole; copy holds the plain command.
+test('Host menu: not set up shows Set up full control, the code field and Pair, and no command to copy', () => {
   const ns = hostMenu({ helper: '' }).html;
-  assert.match(ns, /<code[^>]*>reminal-helper install <span style="white-space:nowrap">--sas<\/span><\/code>/);
-  assert.match(ns, /data-cmd="reminal-helper install --sas"/);
+  const t = text(ns);
+  assert.match(t, /^Full control isn’t set up on this computer It lets you use every screen, including sign-in and admin prompts\. /);
+  assert.ok(!/PowerShell/.test(t), 'the body no longer says to open PowerShell');
+  assert.match(t, /sets up once/);
+  assert.match(t, /asks before it changes anything/);
+  // The button, at the panel's own button class, and no chip of the old command.
+  assert.match(ns, /<button class="wpane-btn fc-install"[^>]*>Set up full control<\/button>/);
+  assert.ok(!/<button class="wpane-btn fc-install"[^>]*disabled/.test(ns), 'idle: the button can be pressed');
+  assert.ok(!/copy-cmd/.test(ns), 'no copy chip');
+  assert.ok(!/reminal-helper|--sas/.test(ns), 'no reminal-helper command anywhere on the card');
+  // The pair-code box stays, with its words.
   assert.match(t, /It asks before it changes anything, and ends by showing a code\. Type that code here: Pair/);
-  assert.match(t, /To remove it later: reminal-helper uninstall$/);
-  assert.match(hostMenu({ helper: '' }).html, /placeholder="Code from winbox"/);
+  assert.match(ns, /placeholder="Code from winbox"/);
+  assert.match(ns, /class="own-copy fc-pair"/);
+  assert.match(t, /To remove it later: reminal helper uninstall$/);
+});
+
+test('Host menu: each setup stage reads its line on the not-set-up card', () => {
+  const card = (ui) => hostMenu({ helper: '', ui }).html;
+  const btnOn = /<button class="wpane-btn fc-install"(?![^>]*disabled)[^>]*>Set up full control<\/button>/;
+  const btnOff = /<button class="wpane-btn fc-install"[^>]*disabled[^>]*>Set up full control<\/button>/;
+  const codeBox = (h) => /placeholder="Code from winbox"/.test(h) && /fc-pair/.test(h);
+  // Asking (straight after the click, or the agent's asking): disabled, waiting.
+  let h = card({ install: 'asking' });
+  assert.match(h, btnOff);
+  assert.match(text(h), /Waiting for you to say Yes on winbox/);
+  assert.ok(codeBox(h));
+  // Done: the line above the code box, no button.
+  h = card({ install: 'done' });
+  assert.ok(!/fc-install/.test(h));
+  assert.match(text(h), /Full control is set up on winbox\. Type the code it shows here: Pair/);
+  assert.ok(codeBox(h));
+  // Declined: the line, and the button back.
+  h = card({ install: 'declined' });
+  assert.match(text(h), /Not set up: No was chosen on winbox/);
+  assert.match(h, btnOn);
+  assert.ok(codeBox(h));
+  // Failed: the reason, and the button back.
+  h = card({ install: 'failed', installErr: 'the setup exited with code 5' });
+  assert.match(text(h), /Setup didn’t finish on winbox: the setup exited with code 5/);
+  assert.match(h, btnOn);
+  assert.ok(codeBox(h));
+  // Busy: a setup already waits there; the button comes back.
+  h = card({ install: 'busy' });
+  assert.match(text(h), /A setup is already waiting on winbox/);
+  assert.match(h, btnOn);
+  assert.ok(codeBox(h));
+  // Installed: set up already, no code for this device: pair at the
+  // computer, its command to copy, the code box kept; no button.
+  h = card({ install: 'installed' });
+  assert.match(text(h), /Full control is already set up on winbox\. To pair this device, run reminal helper pair at winbox\. reminal helper pair copy/);
+  assert.match(h, /data-cmd="reminal helper pair"/);
+  assert.ok(!/fc-install/.test(h));
+  assert.ok(codeBox(h));
+  // The passkey sheet dismissed: not confirmed, the button back.
+  h = card({ install: 'cancelled' });
+  assert.match(text(h), /Not confirmed, so full control wasn’t set up/);
+  assert.match(h, btnOn);
+  assert.ok(codeBox(h));
+  // Unsupported (or no answer in 15 s): the command to run there, then the code box.
+  h = card({ install: 'unsupported' });
+  assert.match(text(h), /This computer can’t set it up from here yet\. On it, open PowerShell as administrator and run: reminal helper install --sas copy It asks before it changes anything, and ends by showing a code\. Type that code here: Pair/);
+  assert.match(h, /data-cmd="reminal helper install --sas"/);
+  assert.ok(!/fc-install/.test(h));
+  assert.ok(codeBox(h));
+  // Never a key or id on the card.
+  for (const ui of [{}, { install: 'asking' }, { install: 'done' }, { install: 'unsupported' }]) assert.ok(!/rmnl_|dv_/.test(card(ui)));
+});
+
+// app.js's Set up full control press and its answers, with stand-ins.
+function installRig(opts) {
+  opts = opts || {};
+  const c = {
+    FullControl: FC, window: { FullControl: FC }, Date, Number, String, Math, JSON,
+    lastHostInfo: { os: 'Windows', hostname: 'winbox', helper: '' }, iOwnThisMachine: true, ownFp: 'dv_me',
+    fcUI: { line: '', confirming: '', setup: '', code: '', codeErr: '', paired: false, choosing: false, devices: false, removing: '', removeLine: '', install: '', installErr: '' },
+    sent: [], pairs: [], begun: [], stored: {}, renders: 0,
+    MACHINE: 'A'.repeat(43) + '=',
+  };
+  const more = standIns(c, opts);
+  c.window.PublicKeyCredential = function () {};
+  vm.createContext(c);
+  vm.runInContext([
+    "const fcW = () => FullControl.WORDS;",
+    "const FC_INSTALL_WAIT_MS = 15000;",
+    "const FC_INSTALL_ALL_MS = 300000;",
+    "const FC_CRED_PREFIX = 'reminal:fc:passkey:', FC_CRED_UNKNOWN = '*', FC_CANCELLED = 'fc:cancelled';",
+    "let connMachineKey = MACHINE, sessionId = 'S1';",
+    "const sessionHomes = new Map();",
+    "function ownMachineName() { return 'winbox'; }",
+    "function renderHost() { renders++; }",
+    "const localStorage = { setItem(k, v) { stored[k] = v; }, removeItem(k) { delete stored[k]; } };",
+    // The session connection: Set up full control must never use it.
+    "async function sendWin(type, obj) { sent.push([type, obj]); }",
+    // The service's channel: a pair act's opts kept, answered ok.
+    "async function fcChannel(id) { return { helperId: id }; }",
+    "async function fcSend(ch, command, args, o, made) { pairs.push({ command, o }); if (made) made({ credId: 'cid' }); return { ok: true }; }",
+    "function fcBegin(kind) { begun.push(kind); }",
+    ...more,
+    ...['fcWindowsOwned', 'fcHelperId', 'fcHostClick', 'fcMachineKey', 'fcInstall', 'fcOnInstall', 'fcPair', 'fcSetUpPasskey'].map(fnSrc),
+  ].join('\n'), c);
+  // A press: on to its ask, or to where it stopped.
+  const click = async () => {
+    const n = c.asks.length;
+    const hit = { classList: { contains: (k) => k === 'fc-install' } };
+    const r = vm.runInContext('fcHostClick', c)({ target: { closest: (sel) => (sel.includes('.fc-install') ? hit : null) }, stopPropagation() {} });
+    await until(() => c.asks.length > n || c.fcUI.install !== 'asking', 300);
+    return r;
+  };
+  const tick = () => until(() => false, 30);
+  // An answer as the machine channel hands it on (onStep), and the body the
+  // last ask would seal (what queryDirectoryOnce's branch puts in it).
+  const answer = (o) => c.asks[c.asks.length - 1].opts.helperInstall.onStep(o);
+  const last = () => c.asks[c.asks.length - 1].opts.helperInstall;
+  return { c, click, answer, tick, last };
+}
+
+// The source of queryDirectoryOnce's branch for opts.helperInstall, and of
+// its answers' state.
+function helperInstallBranch() {
+  // Up to the next function at its level (its regex literals keep fnSrc out).
+  const at = app.indexOf('\n    async function queryDirectoryOnce(');
+  assert.ok(at >= 0, 'app.js has no queryDirectoryOnce');
+  const src = app.slice(at, app.indexOf('\n    function ', at + 10));
+  const send = src.match(/\} else if \(opts\.helperInstall\) \{([\s\S]*?)\} else if \(/);
+  const recv = src.match(/if \(state === 'helperInstall'\) \{([\s\S]*?)\n            \}/);
+  return { send: send && send[1], recv: recv && recv[1] };
+}
+
+test('Set up full control: a press asks on the machine channel, once, never on the session connection', async () => {
+  const { c, click, answer } = installRig();
+  assert.equal(await click(), true);
+  assert.equal(c.fcUI.install, 'asking', 'disabled and waiting straight after the press');
+  assert.equal(c.asks.length, 1);
+  assert.equal(Buffer.from(c.asks[0].pub).toString('base64'), c.MACHINE, 'the machine this connection verified');
+  assert.equal(c.asks[0].opts.helperInstall.firstMs, 15000);
+  assert.ok(c.asks[0].opts.timeout >= 60000, 'the whole wait outlasts the question at the computer');
+  assert.equal(c.sent.length, 0, 'nothing on the session connection');
+  // A second press while it waits asks nothing more.
+  await click();
+  assert.equal(c.asks.length, 1);
+  answer({ stage: 'asking' });
+  assert.equal(c.fcUI.install, 'asking');
+  answer({ stage: 'declined' });
+  assert.equal(c.fcUI.install, 'declined');
+  // Pressed again after No: asked again.
+  await click();
+  assert.equal(c.asks.length, 2);
+  answer({ stage: 'busy' });
+  assert.equal(c.fcUI.install, 'busy');
+  await click();
+  answer({ stage: 'failed', error: 'the setup exited with code 5' });
+  assert.equal(c.fcUI.install, 'failed');
+  assert.equal(c.fcUI.installErr, 'the setup exited with code 5');
+  await click();
+  await answer({ stage: 'done' });
+  assert.equal(c.fcUI.install, 'done');
+  assert.equal(c.fcUI.setup, '', 'no code: typed by hand, as before');
+  // An answer once it has ended, or an unknown stage, changes nothing.
+  answer({ stage: 'declined' });
+  assert.equal(c.fcUI.install, 'done');
+  await click();
+  answer({ stage: 'whatever' });
+  assert.equal(c.fcUI.install, 'asking');
+  assert.equal(c.sent.length, 0);
+  assert.match(app, /const FC_INSTALL_WAIT_MS = 15000;/);
+  // No machine known: the command to run there, nothing sent anywhere.
+  const r2 = installRig();
+  vm.runInContext("connMachineKey = '';", r2.c);
+  await r2.click();
+  assert.equal(r2.c.fcUI.install, 'unsupported');
+  assert.equal(r2.c.asks.length + r2.c.sent.length, 0);
+  // A machine this page pinned for the session by other means may be
+  // another computer: never asked, the command to run there instead.
+  const r3 = installRig();
+  vm.runInContext("connMachineKey = ''; sessionHomes.set('S1', 'B'.repeat(43) + '=');", r3.c);
+  await r3.click();
+  assert.equal(r3.c.fcUI.install, 'unsupported');
+  assert.equal(r3.c.asks.length + r3.c.sent.length, 0);
+});
+
+test('Set up full control: the machine channel branch signs for the channel and sends helper_install', () => {
+  const { send, recv } = helperInstallBranch();
+  assert.ok(send, 'queryDirectoryOnce has an opts.helperInstall branch');
+  assert.match(send, /att\.reqId = dirReqId\(\);/);
+  assert.match(send, /const proof = await signOwnerAction\('helper_install', dirID\);/);
+  assert.match(send, /if \(!proof\) return done\(/);
+  assert.match(send, /const body = \{ req_id: att\.reqId, proof \};/);
+  // The passkey made first, and the key the code comes back wrapped to.
+  assert.match(send, /if \(opts\.helperInstall\.credId\) body\.cred_id = opts\.helperInstall\.credId;/);
+  assert.match(send, /if \(opts\.helperInstall\.sealPub\) body\.seal_pub = opts\.helperInstall\.sealPub;/);
+  assert.match(send, /encrypt\(box, JSON\.stringify\(body\)\)/);
+  assert.match(send, /sock\.send\(JSON\.stringify\(\{ type: 'helper_install', data: enc \}\)\)/);
+  assert.match(send, /state = 'helperInstall';/);
+  assert.match(send, /setTimeout\(\(\) => done\(new Error\('unsupported'\)\), opts\.helperInstall\.firstMs\)/);
+  // Its answers: decrypted with that channel's box, another owner's skipped,
+  // each told on, until one that ends it.
+  assert.ok(recv, 'queryDirectoryOnce takes helper_install answers');
+  assert.match(recv, /if \(msg\.type !== 'helper_install'\) return;/);
+  assert.match(recv, /await decrypt\(box, msg\.data \|\| ''\)/);
+  assert.match(recv, /if \(att\.reqId && r\.req_id && r\.req_id !== att\.reqId\) return;/);
+  assert.match(recv, /opts\.helperInstall\.onStep\(r\)/);
+  assert.match(recv, /if \(r\.stage === 'asking'\) return;\s*return done\(null, r\);/);
+  // And the session connection is never the path: no sendWin of it, and its
+  // messages never reach the card.
+  assert.ok(!/sendWin\('helper_install'/.test(app));
+  assert.ok(!/case 'helper_install':/.test(app));
+  assert.ok(!/sendOwnerAction\('helper_install'/.test(app));
+});
+
+test('Set up full control: no first answer in 15 s, or unsupported, gives the command to run there', async () => {
+  let { c, click, answer, tick } = installRig();
+  await click();
+  c.asks[0].reject(new Error('unsupported'));
+  await tick();
+  assert.equal(c.fcUI.install, 'unsupported');
+  ({ c, click, answer, tick } = installRig());
+  await click();
+  answer({ stage: 'unsupported' });
+  assert.equal(c.fcUI.install, 'unsupported');
+  // The channel lost mid-way: did not finish, in plain words.
+  ({ c, click, answer, tick } = installRig());
+  await click();
+  c.asks[0].reject(new Error('unreachable'));
+  await tick();
+  assert.equal(c.fcUI.install, 'failed');
+  assert.equal(c.fcUI.installErr, 'it stopped answering');
+});
+
+test('Set up full control: the passkey is made first, then the ask names it, with a fresh seal key each time', async () => {
+  const { c, click, answer, last } = installRig();
+  await click();
+  assert.deepEqual(c.events, ['create', 'ask'], 'the passkey before anything is asked');
+  assert.equal(c.creates.length, 1);
+  // Its challenge: the prereg one, over this device, its nonce and time.
+  const kept = vm.runInContext('fcPreregCred', c);
+  assert.equal(kept.nonce.length, 32);
+  assert.ok(Math.abs(kept.unix - Date.now() / 1000) < 5);
+  const want = await FC.preregChallenge(cx.ownerTranscript, new Uint8Array(32).fill(7), kept.nonce, kept.unix);
+  assert.equal(Buffer.from(c.creates[0].publicKey.challenge).toString('hex'), Buffer.from(want).toString('hex'));
+  // cred_id: the passkey's rawId, base64url with no padding.
+  const first = last();
+  assert.equal(first.credId, CRED_ID);
+  assert.match(first.credId, /^[A-Za-z0-9_-]+$/);
+  assert.ok(/[-_]/.test(first.credId) && !/=/.test(first.credId));
+  // seal_pub: a 32-byte X25519 key, base64.
+  assert.equal(Buffer.from(first.sealPub, 'base64').length, 32);
+  assert.equal(Buffer.from(Buffer.from(first.sealPub, 'base64')).toString('base64'), first.sealPub);
+  // Pressed again (after No): the same passkey, no second sheet, a new seal key.
+  answer({ stage: 'declined' });
+  await click();
+  assert.equal(c.creates.length, 1, 'no second create()');
+  assert.equal(last().credId, CRED_ID);
+  assert.notEqual(last().sealPub, first.sealPub, 'one seal key a request');
+  // One too old for the helper (over 25 min): thrown away, a new one made.
+  vm.runInContext('fcPreregCred.unix -= 26 * 60;', c);
+  answer({ stage: 'declined' });
+  await click();
+  assert.equal(c.creates.length, 2, 'a stale passkey is made again');
+  assert.match(app, /const FC_PREREG_MAX_MS = 25 \* 60 \* 1000;/);
+});
+
+test('the prereg challenge is the helper’s own (test vector)', async () => {
+  const ch = await FC.preregChallenge(cx.ownerTranscript, new Uint8Array(32).fill(1), new Uint8Array(16).fill(2), 1767225600);
+  assert.equal(Buffer.from(ch).toString('hex'), '620c9b9a520d6a31b746cf289293e7f4651bea1072da1124d7710c0aa47334ee');
+});
+
+test('Set up full control: the passkey sheet dismissed sends nothing and says not confirmed', async () => {
+  const { c, click } = installRig({ cancel: true });
+  await click();
+  assert.equal(c.creates.length, 1);
+  assert.equal(c.asks.length + c.sent.length, 0, 'nothing sent');
+  assert.equal(c.fcUI.install, 'cancelled');
+  const h = hostMenu({ helper: '', ui: c.fcUI }).html;
+  assert.match(text(h), /Not confirmed, so full control wasn’t set up/);
+  assert.match(h, /<button class="wpane-btn fc-install"(?![^>]*disabled)/, 'the button back');
+});
+
+test('Set up full control: done with a wrapped code pairs it with the same passkey, no second create()', async () => {
+  const { c, click, answer, last } = installRig();
+  await click();
+  await answer({ stage: 'done', code_wrap: await wrapCode(last().sealPub, '48 21 07') });
+  assert.equal(c.fcUI.install, 'done');
+  assert.equal(c.fcUI.code, '48 21 07', 'unwrapped, NULs stripped, as if typed');
+  assert.equal(c.fcUI.paired, true, 'as if Pair was pressed');
+  assert.equal(c.fcUI.setup, 'start');
+  // Done through the Pair function itself, not a copy of it.
+  assert.match(fnSrc('fcOnInstall'), /fcPair\(code, pre\)/);
+  // Once the computer says it is set up: the first-time box, Set it up
+  // enabled, the code in the field.
+  const h = hostMenu({ info: okInfo({}), ui: c.fcUI }).html;
+  assert.match(h, /class="own-box fc-setup"/);
+  assert.match(h, /fc-setup-go" style="font-size:12\.5px">/);
+  assert.match(h, /value="48 21 07"/);
+  assert.match(h, /class="own-copy fc-pair"/, 'the code box stays for typing');
+  // Set it up: the pair act sends the passkey made before the ask.
+  c.lastHostInfo.helper = 'rmnl_' + b64url(new Uint8Array(32).fill(5));
+  await vm.runInContext('fcSetUpPasskey()', c);
+  assert.equal(c.pairs.length, 1);
+  assert.equal(c.pairs[0].command, 'pair');
+  assert.equal(c.pairs[0].o.pair, '48 21 07');
+  const pre = c.pairs[0].o.prereg;
+  assert.equal(pre && pre.cred && pre.cred.tag, 'cred1', 'the same credential');
+  assert.equal(pre.nonce.length, 32);
+  assert.equal(c.creates.length, 1, 'no second create()');
+  assert.deepEqual(c.begun, ['start'], 'paired: on with the tap');
+  // A code typed by hand instead makes its passkey in the pair act, as before.
+  const r2 = installRig();
+  r2.c.lastHostInfo.helper = c.lastHostInfo.helper;
+  vm.runInContext("fcUI.setup = 'start'; fcPair('11 22 33');", r2.c);
+  await vm.runInContext('fcSetUpPasskey()', r2.c);
+  assert.equal(r2.c.pairs[0].o.prereg, null);
+});
+
+test('Set it up: a typed code goes with this machine’s fresh early passkey; none, old or another machine’s makes its own', async () => {
+  const helper = 'rmnl_' + b64url(new Uint8Array(32).fill(5));
+  // An early passkey from a press that found no code (No at the computer),
+  // then a code typed by hand from reminal helper pair.
+  const typedAfterPress = async () => {
+    const r = installRig();
+    await r.click();
+    r.answer({ stage: 'declined' });
+    r.c.lastHostInfo.helper = helper;
+    vm.runInContext("fcUI.setup = 'start'; fcPair('11 22 33');", r.c);
+    return r;
+  };
+  let { c } = await typedAfterPress();
+  await vm.runInContext('fcSetUpPasskey()', c);
+  assert.equal(c.pairs[0].o.pair, '11 22 33');
+  assert.equal(c.pairs[0].o.prereg && c.pairs[0].o.prereg.cred.tag, 'cred1', 'the early passkey, with prereg');
+  assert.equal(c.pairs[0].o.prereg.nonce.length, 32);
+  assert.equal(c.creates.length, 1, 'one create() in all');
+  // Too old: thrown away, the in-act create() path.
+  ({ c } = await typedAfterPress());
+  vm.runInContext('fcPreregCred.unix -= 26 * 60;', c);
+  await vm.runInContext('fcSetUpPasskey()', c);
+  assert.equal(c.pairs[0].o.prereg, null);
+  assert.equal(vm.runInContext('fcPreregCred', c), null);
+  // Another machine's (this connection verified a different one): not used.
+  ({ c } = await typedAfterPress());
+  vm.runInContext("connMachineKey = 'B'.repeat(43) + '=';", c);
+  await vm.runInContext('fcSetUpPasskey()', c);
+  assert.equal(c.pairs[0].o.prereg, null);
+  // None at all: the in-act create() path (no early sheet).
+  const r = installRig();
+  r.c.lastHostInfo.helper = helper;
+  vm.runInContext("fcUI.setup = 'start'; fcPair('11 22 33');", r.c);
+  await vm.runInContext('fcSetUpPasskey()', r.c);
+  assert.equal(r.c.pairs[0].o.prereg, null);
+  assert.equal(r.c.creates.length, 0, 'no early create(); the pair act makes it');
+});
+
+test('Set it up: a passkey made over 25 min before is thrown away; the pair act makes its own', async () => {
+  const { c, click, answer, last } = installRig();
+  await click();
+  await answer({ stage: 'done', code_wrap: await wrapCode(last().sealPub, '48 21 07') });
+  // The card left open: its create is now 26 minutes old.
+  vm.runInContext('fcPreregCred.unix -= 26 * 60;', c);
+  c.lastHostInfo.helper = 'rmnl_' + b64url(new Uint8Array(32).fill(5));
+  await vm.runInContext('fcSetUpPasskey()', c);
+  assert.equal(c.pairs[0].o.pair, '48 21 07', 'the code still goes');
+  assert.equal(c.pairs[0].o.prereg, null, 'without the old passkey: the in-act create path');
+  assert.equal(vm.runInContext('fcPreregCred', c), null, 'thrown away');
+  // Within the window it is sent (the test above), so the line is the age.
+  assert.match(fnSrc('fcPreregFresh'), /FC_PREREG_MAX_MS/);
+});
+
+test('Set up full control: the pair act sends a passkey given to it and makes none', async () => {
+  // fcAuthorize with opts.prereg: no create(), its passkey and its create's
+  // nonce and time in the pair's arguments, in that order.
+  const c = { FullControl: FC, Date, Math, JSON, crypto: globalThis.crypto, TextEncoder, Uint8Array, Buffer, ownFp: 'dv_me', creates: [] };
+  c.navigator = { credentials: { create: async (o) => { c.creates.push(o); return fakeCred(9); } } };
+  vm.createContext(c);
+  vm.runInContext([
+    "const FC_CANCELLED = 'fc:cancelled', FC_CRED_UNKNOWN = '*', FC_CRED_PREFIX = 'p:';",
+    "async function loadDeviceKeyPair() { return { pubRaw: new Uint8Array(32).fill(7) }; }",
+    "async function deviceSign() { return new Uint8Array(64); }",
+    "function u8ToBase64(u) { return Buffer.from(u).toString('base64'); }",
+    "function fcCred() { return ''; }",
+    fnSrc('ownerTranscript'),
+    ...['fcCreateOptions'].filter(has).map(fnSrc),
+    fnSrc('fcAuthorize'),
+  ].join('\n'), c);
+  const id = 'rmnl_' + b64url(new Uint8Array(32).fill(5));
+  c.given = { cred: fakeCred(1), nonce: new Uint8Array(32).fill(3), unix: 1767225600 };
+  const m = await vm.runInContext("fcAuthorize('" + id + "', 'pair', {}, '', { pair: '48 21 07', prereg: given })", c);
+  assert.equal(c.creates.length, 0, 'no create()');
+  assert.equal(m.credId, CRED_ID);
+  const args = JSON.parse(m.act.args);
+  assert.deepEqual(Object.keys(args), ['code', 'passkey', 'prereg']);
+  assert.equal(args.code, '48 21 07');
+  assert.equal(args.passkey.cred_id, CRED_ID, 'the same early credential');
+  assert.deepEqual(args.prereg, { nonce: Buffer.from(new Uint8Array(32).fill(3)).toString('base64'), unix: 1767225600 });
+  // Its own act still: its own nonce and time, not the create's.
+  assert.notEqual(m.act.nonce, args.prereg.nonce);
+  // Without one, it is made there, as before, with no prereg.
+  const m2 = await vm.runInContext("fcAuthorize('" + id + "', 'pair', {}, '', { pair: '48 21 07' })", c);
+  assert.equal(c.creates.length, 1);
+  assert.deepEqual(Object.keys(JSON.parse(m2.act.args)), ['code', 'passkey']);
+});
+
+test('Set up full control: a plain code, or a wrap that does not open, is no code', async () => {
+  for (const extra of [{ code: '48 21 07' }, { code: '48 21 07', code_wrap: { eph: 'AAAA', ex_id: '00', wrap: 'AAAA' } }]) {
+    const { c, click, answer } = installRig();
+    await click();
+    await answer(Object.assign({ stage: 'done' }, extra));
+    assert.equal(c.fcUI.install, 'done');
+    assert.equal(c.fcUI.code, '', 'never a code in the clear');
+    assert.equal(c.fcUI.paired, false);
+    assert.equal(c.fcUI.setup, '');
+    assert.match(text(hostMenu({ helper: '', ui: c.fcUI }).html), /Full control is set up on winbox\. Type the code it shows here: Pair/);
+  }
+  // A wrap to another request's key does not open either.
+  const { c, click, answer } = installRig();
+  await click();
+  const other = await crypto.subtle.generateKey({ name: 'X25519' }, true, ['deriveBits']);
+  const otherPub = Buffer.from(new Uint8Array(await crypto.subtle.exportKey('raw', other.publicKey))).toString('base64');
+  await answer({ stage: 'done', code_wrap: await wrapCode(otherPub, '48 21 07') });
+  assert.equal(c.fcUI.code, '');
+});
+
+test('Set up full control: installed reads its line', async () => {
+  const { c, click, answer } = installRig();
+  await click();
+  await answer({ stage: 'installed' });
+  assert.equal(c.fcUI.install, 'installed');
+  assert.match(text(hostMenu({ helper: '', ui: c.fcUI }).html), /Full control is already set up on winbox\. To pair this device, run reminal helper pair at winbox\./);
+});
+
+// ------------------------------------------------- a code waiting there
+// The first-time box (set up, this device not paired) asks the computer
+// once for a code a setup there left waiting.
+const MACH = 'A'.repeat(43) + '=';
+const firstTime = (extra) => hostMenu(Object.assign({ info: okInfo({}), ui: { setup: 'start' }, machine: MACH }, extra || {}));
+// The first-time box drawn, and its ask out (the passkey made first).
+async function firstTimeAsked(extra) {
+  const r = firstTime(extra);
+  await until(() => r.c.asks.length > 0);
+  return r;
+}
+
+test('first-time box: asks once for a waiting code, pending, on the verified machine', async () => {
+  const r = await firstTimeAsked();
+  assert.match(r.html, /class="own-box fc-setup"/);
+  assert.equal(r.c.asks.length, 1, 'one pending ask');
+  const a = r.c.asks[0];
+  assert.equal(Buffer.from(a.pub).toString('base64'), MACH);
+  assert.equal(a.opts.helperInstall.pending, true);
+  assert.ok(a.opts.helperInstall.firstMs > 0 && a.opts.helperInstall.firstMs <= 10000, 'a short first-answer wait');
+  // As a press: the passkey first, then the ask naming it, with a seal key.
+  assert.deepEqual(r.c.events, ['create', 'ask']);
+  assert.equal(a.opts.helperInstall.credId, CRED_ID);
+  assert.equal(Buffer.from(a.opts.helperInstall.sealPub, 'base64').length, 32);
+  // Drawn again (and again): no second ask, no second sheet.
+  r.render(); r.render();
+  await quiet();
+  assert.equal(r.c.asks.length, 1, 'never on each draw');
+  assert.equal(r.c.creates.length, 1);
+  assert.match(app, /const FC_PENDING_WAIT_MS = 8000;/);
+  // The channel branch carries pending: true in the sealed body, signed as a press is.
+  const at = app.indexOf('\n    async function queryDirectoryOnce(');
+  const src = app.slice(at, app.indexOf('\n    function ', at + 10));
+  const send = src.match(/\} else if \(opts\.helperInstall\) \{([\s\S]*?)\} else if \(/)[1];
+  assert.match(send, /signOwnerAction\('helper_install', dirID\)/);
+  assert.match(send, /if \(opts\.helperInstall\.pending\) body\.pending = true;/);
+  assert.match(send, /encrypt\(box, JSON\.stringify\(body\)\)/);
+});
+
+test('first-time box: no ask with no verified machine, a code typed, paired, or not set up', async () => {
+  const cases = [
+    [firstTime({ machine: '' }), 'no machine key: no ask'],
+    [firstTime({ ui: { setup: 'start', code: '12' } }), 'a code typed'],
+    [firstTime({ ui: { setup: 'start', code: '12', paired: true } }), 'paired'],
+    [firstTime({ ui: {} }), 'no first-time box drawn'],
+    [firstTime({ helper: '' }), 'the not-set-up card does not ask'],
+  ];
+  await quiet();
+  for (const [r, why] of cases) {
+    assert.equal(r.c.asks.length, 0, why);
+    assert.equal(r.c.creates.length, 0, why + ': no passkey sheet either');
+  }
+});
+
+test('first-time box: the passkey sheet dismissed asks nothing, and the box stays', async () => {
+  const r = firstTime({ cancel: true });
+  const before = r.html;
+  await until(() => r.c.creates.length > 0);
+  await quiet();
+  assert.equal(r.c.asks.length, 0);
+  assert.equal(r.render(), before);
+});
+
+test('first-time box: a waiting code pairs it and readies Set it up', async () => {
+  const r = await firstTimeAsked();
+  assert.match(r.html, /fc-setup-go" style="font-size:12\.5px;opacity:\.5;cursor:default" disabled/);
+  const a = r.c.asks[0];
+  const msg = { stage: 'done', code_wrap: await wrapCode(a.opts.helperInstall.sealPub, '93 11 40') };
+  await a.opts.helperInstall.onStep(msg);
+  a.resolve(msg);
+  await until(() => r.c.fcUI.paired);
+  assert.equal(r.c.fcUI.code, '93 11 40');
+  assert.equal(r.c.fcUI.paired, true);
+  const h = r.render();
+  assert.match(h, /value="93 11 40"/);
+  assert.match(h, /fc-setup-go" style="font-size:12\.5px">/, 'Set it up enabled');
+  assert.equal(r.c.asks.length, 1);
+  // Kept with that code: the pair act will send the passkey made for the ask.
+  assert.equal(vm.runInContext('fcCodeCred && fcCodeCred.code', r.c), '93 11 40');
+  assert.equal(vm.runInContext('fcCodeCred.pre.cred.tag', r.c), 'cred1');
+});
+
+test('first-time box: none, a plain code, a timeout or an older computer change nothing', async () => {
+  for (const end of [
+    (a) => { a.opts.helperInstall.onStep({ stage: 'none' }); a.resolve({ stage: 'none' }); },
+    (a) => { a.opts.helperInstall.onStep({ stage: 'done', code: '93 11 40' }); a.resolve({ stage: 'done', code: '93 11 40' }); },
+    (a) => a.reject(new Error('unsupported')),
+    (a) => a.reject(new Error('timeout')),
+  ]) {
+    const r = await firstTimeAsked();
+    const before = r.html;
+    end(r.c.asks[0]);
+    await quiet();
+    assert.equal(r.c.fcUI.code, '');
+    assert.equal(r.c.fcUI.paired, false);
+    assert.equal(r.render(), before, 'the box is as it was');
+  }
+});
+
+test('first-time box: installed says to pair at the computer, unless a code is typed', async () => {
+  let r = await firstTimeAsked();
+  await r.c.asks[0].opts.helperInstall.onStep({ stage: 'installed' });
+  let t = text(r.render());
+  assert.match(t, /Full control is already set up on winbox\. To pair this device, run reminal helper pair at winbox\./);
+  assert.match(t, /reminal helper pair copy/, 'the pair chip stays');
+  assert.match(r.render(), /class="own-copy fc-pair"/, 'and the code box');
+  assert.equal(r.c.fcUI.install, undefined, 'not a setup stage');
+  // Typed meanwhile: no line.
+  r = await firstTimeAsked();
+  r.c.fcUI.code = '55';
+  await r.c.asks[0].opts.helperInstall.onStep({ stage: 'installed' });
+  assert.ok(!/already set up/.test(text(r.render())));
+});
+
+test('first-time box: a pending answer never moves the setup stages, nor a typed code', async () => {
+  for (const stage of ['asking', 'declined', 'busy', 'failed', 'unsupported', 'done', 'installed']) {
+    const r = await firstTimeAsked();
+    await r.c.asks[0].opts.helperInstall.onStep({ stage, error: 'x' });
+    await quiet();
+    assert.equal(r.c.fcUI.install, undefined, stage + ': no setup stage');
+    assert.ok(!/Waiting for you to say Yes|Not set up: No|already waiting|didn’t finish|can’t set it up|Not confirmed/.test(text(r.render())), stage + ': no setup words');
+  }
+  // A code typed meanwhile wins over a wrapped one.
+  const r = await firstTimeAsked();
+  r.c.fcUI.code = '55';
+  await r.c.asks[0].opts.helperInstall.onStep({ stage: 'done', code_wrap: await wrapCode(r.c.asks[0].opts.helperInstall.sealPub, '93 11 40') });
+  assert.equal(r.c.fcUI.code, '55');
+  assert.equal(r.c.fcUI.paired, false);
+  // The press's handler is not the pending ask's.
+  assert.ok(!/fcOnInstall/.test(fnSrc('fcPendingAsk')));
 });
 
 test('Host menu: no line before the check, then the button', () => {
@@ -423,7 +1045,7 @@ test('Host menu: confirming disables the button; the first-time box has its two 
   const t = text(h);
   assert.match(t, /Confirm it’s you first Full control asks for this device’s fingerprint, face or PIN each time/);
   assert.match(t, /Type the code winbox showed at the end of its setup: Pair That code doesn’t match\. Check it on winbox and try again/);
-  assert.match(t, /No code, or it ran out\? On winbox, open PowerShell as administrator and run reminal-helper pair copy for a new one\./);
+  assert.match(t, /No code, or it ran out\? On winbox, open PowerShell as administrator and run reminal helper pair copy for a new one\./);
   assert.match(t, /Set up your fingerprint, face or PIN for full control Set it up Cancel/);
   assert.match(h, /value="12 34"/, 'the field keeps what was typed');
   assert.match(h, /fc-setup-go" style="font-size:12.5px;opacity:.5;cursor:default" disabled/, 'step 2 waits for step 1, grey');

@@ -317,6 +317,30 @@ func (h *Host) presence(t Taken, a Act) (bool, error) {
 	return uv, nil
 }
 
+// regChallenge is the challenge the new passkey's attestation must carry:
+// the act's own (RegChallenge), or, for a pair act whose passkey the page
+// made before the helper existed (Prereg), HelperPreregChallenge of the
+// act's device and the page's nonce and time, made at most PreregMaxAge
+// before now and not after it (two minutes of clock difference allowed).
+func regChallenge(t Taken, a Act, now time.Time) ([]byte, error) {
+	if t.Prereg == nil {
+		return a.RegChallenge()
+	}
+	at := time.Unix(t.Prereg.Unix, 0)
+	if at.Before(now.Add(-PreregMaxAge)) || at.After(now.Add(2*time.Minute)) {
+		return nil, ErrPasskeyFormat
+	}
+	nonce, err := base64.StdEncoding.DecodeString(t.Prereg.Nonce)
+	if err != nil {
+		return nil, err
+	}
+	dev, err := base64.StdEncoding.DecodeString(a.DevicePub)
+	if err != nil {
+		return nil, err
+	}
+	return crypto.HelperPreregChallenge(dev, nonce, t.Prereg.Unix), nil
+}
+
 // register keeps a new passkey for the device: its first only with the
 // pairing code opened for that device (pair), another only with an
 // existing passkey (passkey_add, checked by authorize). Every owner is
@@ -325,7 +349,7 @@ func (h *Host) register(t Taken, a Act, now time.Time) error {
 	if h.Passkeys == nil || h.Pairs == nil {
 		return ErrPresence
 	}
-	ch, err := a.RegChallenge()
+	ch, err := regChallenge(t, a, now)
 	if err != nil {
 		return ErrPasskeyFormat
 	}
@@ -337,7 +361,7 @@ func (h *Host) register(t Taken, a Act, now time.Time) error {
 		if len(h.Passkeys.ForDevice(t.DeviceID)) > 0 {
 			return ErrPaired
 		}
-		if err := h.Pairs.Try(t.DeviceID, t.Code, now); err != nil {
+		if err := h.Pairs.Try(t.DeviceID, t.Code, pk.CredID, now); err != nil {
 			return err
 		}
 	}

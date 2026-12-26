@@ -151,6 +151,21 @@ func HelperPresenceChallenge(actTranscript, devicePub []byte) []byte {
 	return ownerHash(helperPresenceTag, "", actTranscript, devicePub)
 }
 
+// helperPreregTag domain-separates the WebAuthn challenge of a passkey the
+// page makes before the helper exists (Host panel, Set up full control).
+const helperPreregTag = "reminal-helper-prereg-v1:"
+
+// HelperPreregChallenge is the registration challenge of a passkey made
+// before any helper is there to name: the owner device it is for, and a
+// nonce and time of the page's. The pair act that registers it later
+// carries the nonce and time (its args' prereg), and the helper checks the
+// attestation's clientDataJSON against these 32 bytes.
+func HelperPreregChallenge(devicePub, nonce []byte, unix int64) []byte {
+	var ts [8]byte
+	binary.BigEndian.PutUint64(ts[:], uint64(unix))
+	return ownerHash(helperPreregTag, "", devicePub, nonce, ts[:])
+}
+
 const directoryTag = "reminal-directory-v1:"
 
 // directoryAlphabet matches session.NewID's Crockford-ish set so a directory id

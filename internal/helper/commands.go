@@ -77,6 +77,7 @@ type Request struct {
 
 	SessionKey []byte      // start: the X25519 public key the page made for this session alone
 	Code       string      // pair: the code shown on the computer
+	Prereg     *Prereg     // pair: the passkey was made before the helper (HelperPreregChallenge)
 	Passkey    *NewPasskey // pair, passkey_add: the credential to register
 	Target     string      // revoke: the device to unpin, its id (IDPrefix...) as ID writes it
 }
@@ -198,12 +199,23 @@ func ParseRequest(command, args string) (Request, error) {
 		var a struct {
 			Code    string      `json:"code"`
 			Passkey *NewPasskey `json:"passkey"`
+			Prereg  *Prereg     `json:"prereg"`
 		}
 		if err := strictArgs(args, &a); err != nil {
 			return r, err
 		}
 		if a.Passkey == nil {
 			return r, fmt.Errorf("passkey is needed")
+		}
+		if a.Prereg != nil {
+			if command != CmdPair {
+				return r, errBadArgs
+			}
+			n, err := base64.StdEncoding.DecodeString(a.Prereg.Nonce)
+			if err != nil || len(n) < 16 || base64.StdEncoding.EncodeToString(n) != a.Prereg.Nonce {
+				return r, fmt.Errorf("prereg nonce must be at least 16 bytes, base64")
+			}
+			r.Prereg = a.Prereg
 		}
 		if command == CmdPair && (a.Code == "" || len(a.Code) > 32) {
 			return r, fmt.Errorf("code is needed")

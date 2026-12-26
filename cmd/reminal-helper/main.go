@@ -23,14 +23,14 @@ import (
 var version = "dev"
 
 const usage = `usage (in an administrator prompt):
-  reminal-helper install --owner <device id>[=<label>] [--owner ...]... [--relay <ws url>] [--origin <page>]
+  reminal helper install --owner <device id>[=<label>] [--owner ...]... [--relay <ws url>] [--origin <page>]
                          [--sas] [--pair <device id>] [--no-wait] [--yes]
-  reminal-helper pair [--owner <device id>] [--no-wait]   (a pairing code for a device's first passkey)
-  reminal-helper passkeys [--remove <pk_... | dv_...>]
-  reminal-helper uninstall [--keep-log]
-  reminal-helper status`
+  reminal helper pair [--owner <device id>] [--no-wait]   (a pairing code for a device's first passkey)
+  reminal helper passkeys [--remove <pk_... | dv_...>]
+  reminal helper uninstall [--keep-log]
+  reminal helper status`
 
-const explain = `This installs the reminal helper, a Windows service running as SYSTEM.
+const explain = `This installs reminal's full-control service, a Windows service running as SYSTEM.
 While installed, the owner devices pinned now can, from anywhere:
   - see every screen of this computer, including the sign-in and lock screens
     and administrator (UAC) prompts,
@@ -42,7 +42,7 @@ to pair the first one. Sessions and refusals are logged in
 C:\ProgramData\reminal-helper\helper.log. While someone is in control, a
 banner at the top of the screen says so; its Stop button ends it. Agents can
 act only while an owner allows it, for a time the owner picks. Remove it
-with: reminal-helper uninstall`
+with: reminal helper uninstall`
 
 func main() {
 	if helper.IsService() {
@@ -76,7 +76,7 @@ func run(args []string) error {
 		// environment, which an elevated prompt takes from the user.
 		o := helper.InstallOptions{Relay: config.DefaultCloudRelay}
 		pair := helper.PairOptions{Wait: true}
-		yes := false
+		yes, enter := false, false
 		for i := 1; i < len(args); i++ {
 			switch {
 			case args[i] == "--owner" && i+1 < len(args):
@@ -94,8 +94,13 @@ func run(args []string) error {
 			case args[i] == "--pair" && i+1 < len(args):
 				i++
 				pair.Owner = args[i]
+			case args[i] == "--pair-cred" && i+1 < len(args):
+				i++
+				pair.Cred = args[i]
 			case args[i] == "--no-wait":
 				pair.Wait = false
+			case args[i] == "--enter": // reminal's own setup: Enter is the yes
+				enter = true
 			case args[i] == "--relay" && i+1 < len(args):
 				i++
 				o.Relay = args[i]
@@ -106,6 +111,12 @@ func run(args []string) error {
 				o.SAS = true
 			case args[i] == "--yes":
 				yes = true
+			case args[i] == "--code-file" && i+1 < len(args): // reminal's own setup (client.HelperSetup)
+				i++
+				pair.CodeFile = args[i]
+			case args[i] == "--code-sid" && i+1 < len(args):
+				i++
+				pair.CodeSID = args[i]
 			default:
 				return errors.New(usage)
 			}
@@ -120,8 +131,14 @@ func run(args []string) error {
 		}
 		fmt.Println("Relay: " + o.Relay)
 		fmt.Println("Page: " + o.Config().Origin + " (owners start full control there, with a passkey)")
-		if !yes && !confirm() {
-			return errors.New("not installed: nothing was changed")
+		switch {
+		case yes:
+		case enter:
+			if !confirmEnter() {
+				return errNotConfirmed
+			}
+		case !confirm():
+			return errNotConfirmed
 		}
 		if err := helper.Install(o, os.Stdout); err != nil {
 			return err
@@ -146,6 +163,9 @@ func run(args []string) error {
 			case args[i] == "--owner" && i+1 < len(args):
 				i++
 				pair.Owner = args[i]
+			case args[i] == "--cred" && i+1 < len(args):
+				i++
+				pair.Cred = args[i]
 			case args[i] == "--no-wait":
 				pair.Wait = false
 			default:
@@ -174,4 +194,16 @@ func confirm() bool {
 	fmt.Print("Type yes to install: ")
 	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 	return strings.TrimSpace(strings.ToLower(line)) == "yes"
+}
+
+// errNotConfirmed: the administrator did not say yes (or closed the input).
+var errNotConfirmed = errors.New("not installed: nothing was changed")
+
+// confirmEnter is the yes of reminal's own setup (--enter): the window
+// reminal opened elevated shows the devices above, and Enter gives them
+// full control. Anything but a bare Enter, or the input closing, is a no.
+func confirmEnter() bool {
+	fmt.Print("\nPress Enter to give these devices full control, or close this window: ")
+	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	return err == nil && strings.TrimSpace(line) == ""
 }

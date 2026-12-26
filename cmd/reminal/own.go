@@ -52,7 +52,7 @@ func runOwn(args []string) error {
 func runAddOwner(args []string) error {
 	id, label, yes := parseAddOwnerArgs(args)
 	if id == "" {
-		return fmt.Errorf("usage: reminal add owner <id> [--label <name>] [-y]")
+		return fmt.Errorf("usage: reminal add owner <id> [--label <name>] [-y] [--no-full-control]")
 	}
 
 	// The disclaimer, before anything is written. Skipped with -y, when stdin
@@ -105,6 +105,7 @@ func runAddOwner(args []string) error {
 	if client.TellDirectoryHosts(sayServiceWait) {
 		sayServiceDown()
 	}
+	setUpFullControlWithOwner(args)
 	return nil
 }
 
