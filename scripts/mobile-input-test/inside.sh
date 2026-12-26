@@ -15,4 +15,6 @@ JOIN=$(/out/reminal new "mobile input rig" 2>&1 | sed -n 's/^ *Join: *//p' | hea
 sleep 2
 # The page's leg: 40 ms each way, as a phone's.
 node proxy.mjs 8081 8079 40 0 0 0 0 & sleep 1
-URL=$(echo "$JOIN" | sed 's/:8080/:8081/') timeout 1500 node check.mjs
+# check.mjs opens a session of its own per case (BIN new), each reached the
+# way URL is.
+URL=$(echo "$JOIN" | sed 's/:8080/:8081/') BIN=/out/reminal timeout 2400 node check.mjs

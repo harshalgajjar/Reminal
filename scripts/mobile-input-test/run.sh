@@ -14,6 +14,7 @@
 #   CASES      default all (see check.mjs)
 #   STALL/BURST/EVERY  a STALL ms busy page and BURST keys at once, every
 #              EVERY keys (default 250, 3, 9)
+#   MAXDROPS   socket closes a case at most (default 4)
 #   SRC        the tree whose reminal (and page) is built (default this one):
 #              SRC=<a checkout of an older ref> shows what that page does
 # Nothing here touches the host's reminal.
@@ -35,5 +36,5 @@ docker run --rm --name "$NAME-build" --cpus 2 -v "$SRC":/src:ro -v "$OUT":/out \
   -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false golang:1.26-bookworm \
   sh -c 'mkdir -p /w && cp -r /src/. /w/ && cd /w && go build -o /out/reminal ./cmd/reminal'
 docker run --rm --name "$NAME" --cpus 2 --memory 3g --shm-size=1g -v "$OUT":/out:ro -v "$PWD":/s:ro -v "$ROOT/scripts/typing-stall-test":/rig:ro \
-  -e PLATFORMS="${PLATFORMS:-}" -e CASES="${CASES:-}" -e STALL="${STALL:-}" -e BURST="${BURST:-}" -e EVERY="${EVERY:-}" \
+  -e PLATFORMS="${PLATFORMS:-}" -e CASES="${CASES:-}" -e STALL="${STALL:-}" -e BURST="${BURST:-}" -e EVERY="${EVERY:-}" -e MAXDROPS="${MAXDROPS:-}" \
   -w /e2e mcr.microsoft.com/playwright:v1.56.0-noble bash /s/inside.sh

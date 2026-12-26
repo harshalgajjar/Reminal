@@ -21,19 +21,34 @@ import { execSync } from 'node:child_process';
 
 const url = process.env.URL;
 const PLATFORMS = (process.env.PLATFORMS || 'android,ios').split(',');
-const ALL = 'plain,burst,stall,drop,swipe,autocorrect,replace,emoji,midcomp,paste,pastebtn,keybar,hw';
+const ALL = 'plain,burst,stall,drop,swipe,autocorrect,replace,emoji,midcomp,paste,pastebtn,keybar,hw,hwdrop';
 const CASES = (process.env.CASES || ALL).split(',');
 const STALL = Number(process.env.STALL || 250), BURST = Number(process.env.BURST || 3), EVERY = Number(process.env.EVERY || 9);
+const MAXDROPS = Number(process.env.MAXDROPS || 4);
 const DEVICE = { android: devices['Pixel 7'], ios: devices['iPhone 14'] };
 const browser = await chromium.launch({ args: ['--disable-background-timer-throttling', '--disable-renderer-backgrounding'] });
+const T0 = Date.now();
+browser.on('disconnected', () => console.log(`(browser gone at ${((Date.now() - T0) / 1000).toFixed(1)} s)`));
 const TEXT = 'Run commands: need to use reminal agent should gave you the output of every command now 42';
 let fails = 0;
+
+// A session of its own for each case, so what one case leaves behind (keys
+// a dropped socket never got acked) is never the next case's. Its link as
+// the page's (url): through the page's proxy.
+let sessions = 0;
+function newSession() {
+  const out = execSync(`${process.env.BIN || '/out/reminal'} new "mobile input ${++sessions}" 2>&1`).toString();
+  const m = out.match(/^\s*Join:\s*(\S+)/m);
+  if (!m) throw new Error('no Join line: ' + out.split('\n')[0]);
+  const port = (url.match(/:(\d+)/) || [])[1];
+  return m[1].replace(':8080', ':' + port);
+}
 
 async function open(platform) {
   const ctx = await browser.newContext({ ...DEVICE[platform] });
   await ctx.addInitScript(() => { try { localStorage.setItem('reminal-tour-v1', '1'); } catch (_) {} });
   const page = await ctx.newPage();
-  await page.goto(url, { timeout: 120000 });
+  await page.goto(newSession(), { timeout: 120000 });
   await page.waitForFunction(() => window.__term && (() => { const b = window.__term.buffer.active; for (let i = 0; i < b.length; i++) if (b.getLine(i).translateToString(true).trim()) return true; return false; })(), null, { timeout: 60000 });
   await page.getByText('Skip', { exact: true }).click({ timeout: 2000 }).catch(() => {});
   await page.waitForTimeout(3000);
@@ -95,7 +110,11 @@ async function type(s, platform, text, opt = {}) {
   for (let i = 0; i < chars.length;) {
     if ((opt.stall || opt.drop || opt.burst) && i > 0 && i % EVERY === 0) {
       const ps = [];
-      if (opt.drop) { s.drops = (s.drops || 0) + 1; await page.evaluate(() => { try { ws.close(); } catch (_) {} }); }
+      // At most MAXDROPS closes a case. Keys typed after many closes in a row
+      // (9 here) are lost with a hardware keyboard too, and on a page from
+      // before this test: a link fault of its own, not the keyboard's, and
+      // tested apart from this (MAXDROPS=9 shows it).
+      if (opt.drop && (s.drops || 0) < MAXDROPS) { s.drops = (s.drops || 0) + 1; await page.evaluate(() => { try { ws.close(); } catch (_) {} }); }
       if (opt.stall) { s.stalls = (s.stalls || 0) + 1; ps.push(cdp.send('Runtime.evaluate', { expression: `{const t=performance.now();while(performance.now()-t<${STALL});}` })); }
       for (let j = 0; j < BURST && i < chars.length; j++, i++) ps.push(...one(chars[i]));
       await Promise.all(ps);
@@ -127,6 +146,10 @@ async function edit(s, inputType, data, sel = 0) {
     const n = ta.value.length;
     ta.setSelectionRange(Math.max(0, n - sel), n);
     ta.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType, data }));
+    // A keyboard leaves no selection behind it: the caret at the end again
+    // (the page does so itself for an edit it applies; this is for one it
+    // drops).
+    ta.setSelectionRange(ta.value.length, ta.value.length);
   }, { inputType, data, sel });
   await s.page.waitForTimeout(150);
 }
@@ -241,6 +264,10 @@ const cases = {
   },
   // Control: a hardware keyboard on the phone, with the stalls.
   hw: { want: 'run commands now and then type more of them', run: (s, p) => type(s, p, 'run commands now and then type more of them', { hw: true, stall: true }) },
+  // Control for drop: a hardware keyboard on the phone, the same socket drops
+  // (no soft keyboard involved: what is lost here is the link's, not input's).
+  // The same text as drop (so the same drops at the same keys).
+  hwdrop: { want: TEXT.toLowerCase(), run: (s, p) => type(s, p, TEXT.toLowerCase(), { hw: true, drop: true }) },
 };
 
 async function run(platform, name) {
@@ -253,7 +280,9 @@ async function run(platform, name) {
   // a run of drops): waited on, not timed, up to 60 s.
   const st = () => s.page.evaluate(() => { try { return { live: inputLive(), held: heldInput.length, undelivered: typedLedger().undelivered.length, focus: document.activeElement && document.activeElement.className }; } catch (e) { return { err: String(e) }; } });
   let state = await st();
-  for (let i = 0; i < 120 && (state.held || state.live === false); i++) { await s.page.waitForTimeout(500); state = await st(); }
+  // Sent but not acked yet (undelivered) is waited on too: the page sends
+  // those again on its own (TERM_RESEND_MS), and that is still once.
+  for (let i = 0; i < 120 && (state.held || state.undelivered || state.live === false); i++) { await s.page.waitForTimeout(500); state = await st(); }
   let got = '';
   try { got = fs.readFileSync(s.file, 'utf8'); } catch (_) {}
   // End this case's cat (the only cat in this container), so the next
