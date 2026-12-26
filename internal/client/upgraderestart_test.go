@@ -113,3 +113,61 @@ func TestRestartOtherSessionsStaggersTheRestarts(t *testing.T) {
 		t.Errorf("restarting %d sessions took %v", n, took)
 	}
 }
+
+// A remote restart gives the host 45 s in all, its dial and handshake
+// included. A host with many sessions that never come back waited the full
+// cap for each, a few at a time (100 of them: 75 s), and its caller gave up
+// before the answer. The waits now share a budget that leaves room for the
+// rest: every session is still asked once, a few at a time, and the whole
+// restart is over well inside the 45 s.
+func TestAStaggeredRestartOfManyStuckSessionsFitsTheRemoteBudget(t *testing.T) {
+	const n, inFlightMax = 100, 4
+	const within = 40 * time.Second // the remote 45 s less its dial and handshake
+	var list []*session.Active
+	for i := 0; i < n; i++ {
+		list = append(list, &session.Active{ID: fmt.Sprintf("M%03d", i), PID: 200000 + i})
+	}
+	var (
+		mu          sync.Mutex
+		inFlight    int
+		maxInFlight int
+		restarts    = map[string]int{}
+	)
+	keepWait, keepCap, keepN := restartWaitReady, restartReadyCap, restartInFlight
+	t.Cleanup(func() { restartWaitReady, restartReadyCap, restartInFlight = keepWait, keepCap, keepN })
+	restartReadyCap, restartInFlight = 3*time.Second, inFlightMax
+	restartWaitReady = func(ctx context.Context, a *session.Active, since time.Time) {
+		<-ctx.Done() // never comes back
+		mu.Lock()
+		inFlight--
+		mu.Unlock()
+	}
+	send := func(a *session.Active) error {
+		mu.Lock()
+		defer mu.Unlock()
+		restarts[a.ID]++
+		inFlight++
+		maxInFlight = max(maxInFlight, inFlight)
+		return nil
+	}
+	start := time.Now()
+	done := make(chan struct{})
+	go func() { RestartStaggered(list, send, nil); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(within):
+		t.Fatalf("restarting %d sessions that never come back still going after %v", n, within)
+	}
+	took := time.Since(start)
+	mu.Lock()
+	defer mu.Unlock()
+	for _, a := range list {
+		if restarts[a.ID] != 1 {
+			t.Errorf("%s was asked to restart %d times, want once", a.ID, restarts[a.ID])
+		}
+	}
+	if maxInFlight > inFlightMax {
+		t.Errorf("%d sessions were restarting at once, want at most %d", maxInFlight, inFlightMax)
+	}
+	t.Logf("%d stuck sessions restarted in %v", n, took)
+}

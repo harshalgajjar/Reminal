@@ -98,10 +98,20 @@ var (
 	restartWaitReady = waitRestarted
 	restartReadyCap  = 3 * time.Second
 	restartInFlight  = 4
+	// restartStaggerBudget bounds the waits of one staggered restart, however
+	// many sessions it has: a remote restart's caller gives the host 45 s
+	// in all (restartOpTimeout, cmd/reminal/fleetops.go), its dial and
+	// handshake included, and a host whose sessions never came back made it
+	// give up before the answer.
+	restartStaggerBudget = 30 * time.Second
 )
 
 // restartPoll is how often a restarting session is asked whether it is back.
 const restartPoll = 50 * time.Millisecond
+
+// restartReadyFloor is the shortest a session's wait shrinks to when many
+// share restartStaggerBudget.
+const restartReadyFloor = 250 * time.Millisecond
 
 // imageStartedAt is when this process image started: what the control verb
 // "image" answers, so a restart's caller can tell the image it asked from the
@@ -113,8 +123,20 @@ var imageStartedAt = time.Now()
 // come back or been given restartReadyCap to. done hears each answer to send,
 // in list order, from the caller's goroutine. A session that refuses takes no
 // slot.
+//
+// The waits all fit in restartStaggerBudget: each is restartReadyCap, or the
+// budget shared out among the sessions when there are many (no less than
+// restartReadyFloor), and none goes past the budget's end, after which the
+// rest are asked one after another without waiting.
 func RestartStaggered(list []*session.Active, send func(*session.Active) error, done func(*session.Active, error)) {
-	slots := make(chan struct{}, max(1, restartInFlight))
+	inFlight := max(1, restartInFlight)
+	slots := make(chan struct{}, inFlight)
+	end := time.Now().Add(restartStaggerBudget)
+	readyCap := restartReadyCap
+	if len(list) > 0 {
+		share := restartStaggerBudget * time.Duration(inFlight) / time.Duration(len(list))
+		readyCap = min(readyCap, max(restartReadyFloor, share))
+	}
 	var wg sync.WaitGroup
 	for _, a := range list {
 		slots <- struct{}{}
@@ -131,7 +153,11 @@ func RestartStaggered(list []*session.Active, send func(*session.Active) error, 
 		go func() {
 			defer wg.Done()
 			defer func() { <-slots }()
-			ctx, cancel := context.WithTimeout(context.Background(), restartReadyCap)
+			until := since.Add(readyCap)
+			if end.Before(until) {
+				until = end
+			}
+			ctx, cancel := context.WithDeadline(context.Background(), until)
 			defer cancel()
 			restartWaitReady(ctx, a, since)
 		}()

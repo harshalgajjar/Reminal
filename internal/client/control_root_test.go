@@ -29,13 +29,14 @@ func TestRootMaySendTheControlSocketRekeyOnly(t *testing.T) {
 		{"keys abc", false},
 		{"pin", false},
 		{"restart", false},
+		{"image", false}, // a staggered restart's caller runs as the person
 		{"quit", false},
 	} {
 		if got := controlVerbAllowed(0, true, c.line); got != c.want {
 			t.Errorf("root sending %q: allowed %v, want %v", c.line, got, c.want)
 		}
 	}
-	for _, line := range []string{"rekey", "transcript", "atrest-key", "keys abc", "dirhost"} {
+	for _, line := range []string{"rekey", "transcript", "atrest-key", "keys abc", "dirhost", "image"} {
 		if !controlVerbAllowed(uint32(os.Geteuid()), true, line) {
 			t.Errorf("this user sending %q was refused", line)
 		}
