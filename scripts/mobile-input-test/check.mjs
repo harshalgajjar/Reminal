@@ -21,7 +21,7 @@ import { execSync } from 'node:child_process';
 
 const url = process.env.URL;
 const PLATFORMS = (process.env.PLATFORMS || 'android,ios').split(',');
-const ALL = 'plain,burst,stall,drop,swipe,autocorrect,replace,emoji,midcomp,paste,pastebtn,keybar,hw,hwdrop,busydrop';
+const ALL = 'plain,burst,stall,drop,swipe,autocorrect,replace,emoji,midcomp,paste,pastebtn,keybar,hw,hwdrop,busydrop,hwjank';
 const CASES = (process.env.CASES || ALL).split(',');
 const STALL = Number(process.env.STALL || 250), BURST = Number(process.env.BURST || 3), EVERY = Number(process.env.EVERY || 9);
 const MAXDROPS = Number(process.env.MAXDROPS || 4);
@@ -276,6 +276,19 @@ const cases = {
   // close are held through that wait and must still arrive, once each: the
   // page once set them aside as held too long. Waited on for up to waitS s.
   busydrop: { want: TEXT.toLowerCase(), waitS: 150, run: (s, p) => type(s, p, TEXT.toLowerCase(), { hw: true, drop: true, maxDrops: 9, every: 9 }) },
+  // Hardware keys through four socket closes on a slow phone: each key's
+  // own dispatch takes 8 ms more (work after xterm's keypress, before the
+  // browser's edit). A space goes from xterm's keypress, and the browser's
+  // edit of it reaches the field mirror after that: held while the socket
+  // was down, the echo once came more than 5 ms late and was held as a
+  // second space ("commands:  need  to  use").
+  hwjank: {
+    want: TEXT.toLowerCase(),
+    run: async (s, p) => {
+      await s.page.evaluate((ms) => { document.addEventListener('keypress', () => { const t = performance.now(); while (performance.now() - t < ms); }); }, 8);
+      await type(s, p, TEXT.toLowerCase(), { hw: true, drop: true, maxDrops: 4, every: 9 });
+    },
+  },
 };
 
 async function run(platform, name) {
@@ -286,11 +299,15 @@ async function run(platform, name) {
   await s.page.waitForTimeout(2500);
   // Keys held while the socket redials go once it is back (with backoff after
   // a run of drops): waited on, not timed, up to 60 s (a case's waitS).
-  const st = () => s.page.evaluate(() => { try { return { live: inputLive(), held: heldInput.length, undelivered: typedLedger().undelivered.length, focus: document.activeElement && document.activeElement.className }; } catch (e) { return { err: String(e) }; } });
+  // sending: sent, not acked yet. Waited on as well: the keys a busy wait
+  // held go the moment its handshake is through, and read then, the file
+  // did not have them yet.
+  const st = () => s.page.evaluate(() => { try { const l = typedLedger(); return { live: inputLive(), held: heldInput.length, undelivered: l.undelivered.length, sending: l.pieces.filter((p) => p.state === 'sending').length, focus: document.activeElement && document.activeElement.className }; } catch (e) { return { err: String(e) }; } });
   let state = await st();
   // Sent but not acked yet (undelivered) is waited on too: the page sends
   // those again on its own (TERM_RESEND_MS), and that is still once.
-  for (let i = 0; i < (c.waitS || 60) * 2 && (state.held || state.undelivered || state.live === false); i++) { await s.page.waitForTimeout(500); state = await st(); }
+  for (let i = 0; i < (c.waitS || 60) * 2 && (state.held || state.undelivered || state.sending || state.live === false); i++) { await s.page.waitForTimeout(500); state = await st(); }
+  await s.page.waitForTimeout(500); // acked is typed into the terminal: a moment for cat to write it
   let got = '';
   try { got = fs.readFileSync(s.file, 'utf8'); } catch (_) {}
   // End this case's cat (the only cat in this container), so the next

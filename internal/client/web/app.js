@@ -13071,12 +13071,28 @@
           return; // phantom IME-driven backspace; drop
         }
       }
+      if (window.reminalMoments) try { reminalMoments.input(sessionId, data); } catch (_) {}
+      // What went out by any path other than the mirror, and when. The mirror
+      // consults this before sending: on iOS a SHIFTED letter arrives as a real
+      // keydown carrying the character (an unshifted one is keyCode 229 with no
+      // character at all), so xterm's own keydown handler sends it, and then
+      // the edit reaches the mirror, which sends it again. One tap of shift+S
+      // put "SS" on the shell, and at a password prompt, where nothing echoes,
+      // it looked like the password was simply wrong.
+      // Recorded before the key is held, too: a hardware keyboard's space goes
+      // from xterm's keypress, and the browser's edit of it follows into the
+      // mirror. Held while the page was not live (a socket closed, its next
+      // handshake not through), the key was not recorded, and an edit that
+      // came more than 5 ms later (a busy phone) was held as a second key.
+      if (!(opts && opts.ime)) {
+        lastNonMirrorSend = data;
+        lastNonMirrorSendAt = now;
+      }
       // Not live yet (the terminal is shown while it connects, its session
       // is still starting, the agent is away or its handshake is being
       // redone): held, and sent once it is. Dropped here, the keys vanished
       // with nothing to say so. Behind keys already held, so nothing typed
       // overtakes them.
-      if (window.reminalMoments) try { reminalMoments.input(sessionId, data); } catch (_) {}
       const n = ++inputSerial;
       if (!inputLive() || heldInput.length) {
         holdInput(data, n);
@@ -13087,18 +13103,7 @@
       // Predicting earlier would dim-render keystrokes we never sent
       // (autocorrect suppression, phantom IME backspace, offline drop)
       // and they'd then linger on screen until the 700ms stale-timer
-      // wiped them — visible noise for the user.
-      // What went out by any path other than the mirror, and when. The mirror
-      // consults this before sending: on iOS a SHIFTED letter arrives as a real
-      // keydown carrying the character (an unshifted one is keyCode 229 with no
-      // character at all), so xterm's own keydown handler sends it — and then
-      // the edit reaches the mirror, which sends it again. One tap of shift+S
-      // put "SS" on the shell, and at a password prompt, where nothing echoes,
-      // it looked like the password was simply wrong.
-      if (!(opts && opts.ime)) {
-        lastNonMirrorSend = data;
-        lastNonMirrorSendAt = now;
-      }
+      // wiped them: visible noise for the user.
       predictLocalEcho(data);
       return deliverInput(data, n);
     }
