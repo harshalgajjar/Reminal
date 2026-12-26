@@ -188,6 +188,12 @@ jobs:
       - name: Test keys held through a busy handshake are kept
         run: node --test scripts/busy-keys-kept.test.mjs
 
+      # A key held while not live is held once, its late echo in the field
+      # mirror taken for the echo it is (functions lifted from app.js): plain
+      # Node.
+      - name: Test a held key's late echo is not a second key
+        run: node --test scripts/held-key-echo.test.mjs
+
       # An owner's page on a slow link gets its key however late the
       # machine's answers come (functions lifted from app.js): plain Node.
       - name: Test owner answers that come late
