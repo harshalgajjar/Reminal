@@ -197,8 +197,10 @@ var forwardableTypes = map[protocol.MessageType]bool{
 	protocol.TypeUpload: true, protocol.TypeUploadAck: true,
 	protocol.TypeChangelog: true, protocol.TypeUpgrade: true, protocol.TypeSwitchChannel: true,
 	// The Windows helper's signed acts and its answers (internal/helper).
-	protocol.TypeHelperAct:   true,
-	protocol.TypeWebRTCHello: true, protocol.TypeWebRTCOffer: true,
+	protocol.TypeHelperAct: true,
+	// A full-control setup an owner asks a PC's machine channel for.
+	protocol.TypeHelperInstall: true,
+	protocol.TypeWebRTCHello:   true, protocol.TypeWebRTCOffer: true,
 	protocol.TypeWebRTCAnswer: true, protocol.TypeWebRTCICE: true,
 }
 

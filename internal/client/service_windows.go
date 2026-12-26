@@ -8,6 +8,7 @@ package client
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"os/user"
@@ -15,7 +16,9 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unsafe"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 
 	"reminal/internal/proc"
@@ -100,12 +103,17 @@ func installService(exe string, u *user.User) error {
 	if pid, ok := daemonPID(); ok && proc.Alive(pid) {
 		return nil // already running; the Run key covers future logons
 	}
-	if err := spawnDetachedDaemon(exe); err != nil {
-		// The Run key stays: it starts the service at the next logon, so the
-		// service is installed, not started (ServiceStartError).
-		return serviceStartError(err, nil)
-	}
-	return nil
+	// A failure leaves the Run key in place: it starts the service at the next
+	// logon, so the service is installed, not started (ServiceStartError).
+	return daemonStartNow.start(exe)
+}
+
+// daemonStartNow starts the daemon as the signed-in user: the plain way, or,
+// from an administrator terminal, with the user's non-elevated token.
+var daemonStartNow = daemonStarter{
+	elevated:   ProcessElevated,
+	plain:      spawnDetachedDaemon,
+	asSignedIn: spawnDetachedDaemonUnelevated,
 }
 
 // uninstallService deletes the Run-key entry (missing = already uninstalled)
@@ -173,7 +181,7 @@ func restartService(u *user.User) error {
 	// Heal machines that got the Run key from an older reminal but never
 	// an Explorer approval — otherwise the next logon skips the daemon again.
 	_ = approveLogonStartup()
-	return spawnDetachedDaemon(exe)
+	return daemonStartNow.launch(exe)
 }
 
 // spawnDetachedDaemon starts `exe daemon` fully detached: no console window, its
@@ -187,18 +195,127 @@ func spawnDetachedDaemon(exe string) error {
 	}
 	defer devnull.Close()
 
-	cmd := exec.Command(exe, "daemon")
+	args := daemonArgs(exe)
+	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = devnull, devnull, devnull
 	cmd.SysProcAttr = &syscall.SysProcAttr{
-		HideWindow: true,
-		// detachedProcess (see spawnutil_windows.go) severs the console; the new
-		// process group keeps a console Ctrl+C from ever reaching the daemon.
-		CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP | detachedProcess,
+		HideWindow:    true,
+		CreationFlags: daemonCreationFlags,
 	}
 	if err := cmd.Start(); err != nil {
 		return err
 	}
 	return cmd.Process.Release()
+}
+
+// daemonArgs is the daemon's command line: the binary, then `daemon`.
+func daemonArgs(exe string) []string { return []string{exe, "daemon"} }
+
+// daemonCreationFlags detach the daemon: detachedProcess (see
+// spawnutil_windows.go) severs the console, and the new process group keeps a
+// console Ctrl+C from ever reaching it.
+const daemonCreationFlags = syscall.CREATE_NEW_PROCESS_GROUP | detachedProcess
+
+// procCreateProcessWithTokenW starts a process with a given primary token. It
+// is not in golang.org/x/sys/windows.
+var procCreateProcessWithTokenW = windows.NewLazySystemDLL("advapi32.dll").NewProc("CreateProcessWithTokenW")
+
+// spawnDetachedDaemonUnelevated starts `exe daemon` like spawnDetachedDaemon
+// (same command line, detached, hidden), but with the signed-in user's
+// ordinary token instead of ours. Used when we run elevated: the token comes
+// from the desktop shell (Explorer), which runs non-elevated. Any failure is
+// returned as is; the caller never retries with our own elevated token.
+func spawnDetachedDaemonUnelevated(exe string) error {
+	tok, err := shellUserToken()
+	if err != nil {
+		return err
+	}
+	defer tok.Close()
+
+	// The user's own environment, not this administrator terminal's.
+	var env *uint16
+	if err := windows.CreateEnvironmentBlock(&env, tok, false); err != nil {
+		return fmt.Errorf("read the user's environment: %w", err)
+	}
+	defer windows.DestroyEnvironmentBlock(env)
+
+	cmdLine, err := windows.UTF16PtrFromString(windows.ComposeCommandLine(daemonArgs(exe)))
+	if err != nil {
+		return err
+	}
+	appName, err := windows.UTF16PtrFromString(exe)
+	if err != nil {
+		return err
+	}
+	desktop, err := windows.UTF16PtrFromString(`winsta0\default`)
+	if err != nil {
+		return err
+	}
+	si := windows.StartupInfo{
+		Desktop:    desktop,
+		Flags:      windows.STARTF_USESHOWWINDOW,
+		ShowWindow: windows.SW_HIDE,
+	}
+	si.Cb = uint32(unsafe.Sizeof(si))
+	var pi windows.ProcessInformation
+	r, _, e := procCreateProcessWithTokenW.Call(
+		uintptr(tok),
+		0, // no logon flags: the profile is already loaded, the user is signed in
+		uintptr(unsafe.Pointer(appName)),
+		uintptr(unsafe.Pointer(cmdLine)),
+		// CREATE_NO_WINDOW, not detachedProcess: this call turns
+		// CREATE_NEW_CONSOLE on by itself, which detachedProcess conflicts with.
+		uintptr(syscall.CREATE_NEW_PROCESS_GROUP|windows.CREATE_NO_WINDOW|windows.CREATE_UNICODE_ENVIRONMENT),
+		uintptr(unsafe.Pointer(env)),
+		0, // our current directory, as spawnDetachedDaemon does
+		uintptr(unsafe.Pointer(&si)),
+		uintptr(unsafe.Pointer(&pi)),
+	)
+	if r == 0 {
+		return fmt.Errorf("start as the signed-in user: %w", e)
+	}
+	// Release the handles, as spawnDetachedDaemon releases its process.
+	windows.CloseHandle(pi.Thread)
+	windows.CloseHandle(pi.Process)
+	return nil
+}
+
+// shellUserToken is a primary token of the signed-in user who owns the desktop
+// shell, taken from Explorer's process. It is an error when there is no shell
+// (a service or remote console session) or when the shell itself runs
+// elevated (UAC off), since the daemon would then be elevated anyway.
+func shellUserToken() (windows.Token, error) {
+	hwnd := windows.GetShellWindow()
+	if hwnd == 0 {
+		return 0, errors.New("no desktop shell is running for this user")
+	}
+	var pid uint32
+	if _, err := windows.GetWindowThreadProcessId(hwnd, &pid); err != nil {
+		return 0, fmt.Errorf("find the desktop shell's process: %w", err)
+	}
+	if pid == 0 {
+		return 0, errors.New("find the desktop shell's process: no process id")
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return 0, fmt.Errorf("open the desktop shell's process: %w", err)
+	}
+	defer windows.CloseHandle(h)
+	var shellTok windows.Token
+	if err := windows.OpenProcessToken(h, windows.TOKEN_DUPLICATE|windows.TOKEN_QUERY, &shellTok); err != nil {
+		return 0, fmt.Errorf("open the desktop shell's token: %w", err)
+	}
+	defer shellTok.Close()
+	if shellTok.IsElevated() {
+		return 0, errors.New("the desktop shell runs as administrator too")
+	}
+	var tok windows.Token
+	const access = windows.TOKEN_QUERY | windows.TOKEN_DUPLICATE | windows.TOKEN_ASSIGN_PRIMARY |
+		windows.TOKEN_IMPERSONATE | windows.TOKEN_ADJUST_DEFAULT | windows.TOKEN_ADJUST_SESSIONID
+	if err := windows.DuplicateTokenEx(shellTok, access, nil, windows.SecurityImpersonation, windows.TokenPrimary, &tok); err != nil {
+		return 0, fmt.Errorf("copy the desktop shell's token: %w", err)
+	}
+	return tok, nil
 }
 
 // daemonPID reads the recorded daemon pid. (0, false) when the file is missing

@@ -79,7 +79,7 @@ func watchResize() (<-chan os.Signal, func()) {
 // binary: nothing supervises the Windows daemon (the Run key only fires at
 // logon), so the exiting instance starts its own replacement.
 func respawnDaemonAfterUpgrade(exe string) {
-	_ = spawnDetachedDaemon(exe)
+	_ = daemonStartNow.launch(exe)
 }
 
 // execDaemonInPlace is Unix's: Windows has no exec, and hands off to a fresh

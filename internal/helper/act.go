@@ -83,6 +83,19 @@ func RegistrationChallenge(helperPub ed25519.PublicKey, command, actor string, n
 	return crypto.HelperPresenceChallenge(crypto.HelperActTranscript(helperPub, command, nil, actor, nonce, unix), devicePub)
 }
 
+// Prereg is a pair act's note that its passkey was made before the helper
+// existed (Set up full control makes it first): the nonce and time of
+// crypto.HelperPreregChallenge, which its attestation signed.
+type Prereg struct {
+	Nonce string `json:"nonce"` // base64, at least 16 bytes
+	Unix  int64  `json:"unix"`  // seconds
+}
+
+// PreregMaxAge is how long before its pair act such a passkey may have been
+// made: the setup's whole cap (the prompt, Enter, the download) and the
+// pairing window after it.
+const PreregMaxAge = 30 * time.Minute
+
 // RegChallenge is RegistrationChallenge for this act.
 func (a Act) RegChallenge() ([]byte, error) {
 	hp, err := ParseID(a.Helper)

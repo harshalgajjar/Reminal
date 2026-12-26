@@ -23,7 +23,7 @@ func TestRemoteInstallSucceedsAndSaysWhereToPair(t *testing.T) {
 	want := "Installed. Full control is set up on DESK-1, but no device can use it yet.\n" +
 		"The pairing code shows only at the computer itself, not over a remote session.\n" +
 		"At DESK-1, open PowerShell as administrator and run:\n" +
-		"  reminal-helper pair\n" +
+		"  reminal helper pair\n" +
 		"Then type the code it shows into Full control in the Host menu on your device.\n"
 	if out.String() != want {
 		t.Fatalf("remote install said:\n%s\nwant:\n%s", out.String(), want)

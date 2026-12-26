@@ -3985,6 +3985,10 @@ func (a *Agent) runReader(conn *websocket.Conn, cursorCh chan uint64) error {
 		case protocol.TypeSwitchChannel:
 			// As an upgrade: long-running, ends in a re-exec, owner-proven inside.
 			go a.handleSwitchChannel(conn, msg.Data)
+		case protocol.TypeHelperInstall:
+			// Waits on the person at the PC, so off the reader goroutine;
+			// owner-proven inside, before anything runs.
+			go a.handleHelperInstall(conn, msg.Data)
 		case protocol.TypeAppOpen:
 			d := msg.Data
 			a.enqueueWinOp(func() { a.handleAppOpen(d) })

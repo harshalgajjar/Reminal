@@ -429,6 +429,18 @@ const (
 	// {"notice"} when a control session starts or ends.
 	TypeHelperAct MessageType = "helper_act"
 
+	// TypeHelperInstall is bidirectional, on the machine channel only (never
+	// a session's: its last step carries a pairing code): the Host panel's
+	// "Set up full control". Viewer→agent: Data = encrypted JSON {"req_id",
+	// "proof": an owner proof for "helper_install", "pending"}. A code a
+	// setup run at the PC left waiting is the answer (done); else a pending
+	// ask is answered none, and a press runs full control's setup, which
+	// asks the person at the PC before it changes anything. Agent→viewer:
+	// one message per step, Data = encrypted JSON {"req_id","stage":
+	// "asking|done|declined|busy|failed|unsupported|none","code":"…",
+	// "error":"…"}, code (on done) the pairing code the setup ends with.
+	TypeHelperInstall MessageType = "helper_install"
+
 	// ---- WebRTC signaling (peer-to-peer frame transport) ----
 	// Window frames are high-volume; when a viewer and agent can open a
 	// WebRTC DataChannel, frames (and their acks) flow directly peer-to-peer

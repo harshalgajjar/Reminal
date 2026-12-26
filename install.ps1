@@ -256,3 +256,19 @@ Write-Host "  reminal integrate      show each session as working, needs you, or
 Write-Host "                         and let the coding agents here drive your sessions"
 Write-Host ""
 Write-Host "Open a NEW terminal window for PATH + completion to load there."
+
+# Full control (Windows): every screen, including sign-in and admin prompts.
+# One administrator prompt, as part of this install. Optional: a declined
+# prompt or any failure leaves reminal installed. Skipped when nobody is
+# here to answer, or with REMINAL_NO_HELPER=1.
+$interactive = $false
+try { $interactive = [Environment]::UserInteractive -and -not [Console]::IsInputRedirected } catch {}
+if ($interactive -and $env:REMINAL_NO_HELPER -ne "1") {
+    Write-Host ""
+    $ok = $false
+    try {
+        & (Join-Path $installDir "reminal.exe") helper install --sas
+        $ok = ($LASTEXITCODE -eq 0)
+    } catch {}
+    if (-not $ok) { Write-Host "Full control was not set up. You can set it up later from the Host panel." }
+}

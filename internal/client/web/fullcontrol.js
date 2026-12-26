@@ -25,10 +25,22 @@
     nobodySignedIn: 'Nobody is signed in on this computer. Use full control to sign in',
     // Not set up (section 4)
     notSetUpTitle: 'Full control isn’t set up on this computer',
-    notSetUpBody: 'It lets you use every screen, including sign-in and admin prompts. Set it up once: on that computer, open PowerShell as administrator and run:',
-    installCmd: 'reminal-helper install --sas',
+    // PLACEHOLDER: notSetUpBody, installButton, the install* lines,
+    // installCmd and notSetUpFoot have no signed words yet.
+    notSetUpBody: 'It lets you use every screen, including sign-in and admin prompts. It sets up once, at the press of the button, and the computer asks before it changes anything.',
+    installButton: 'Set up full control',
+    installWaiting: (computer) => 'Waiting for you to say Yes on ' + computer,
+    installDone: (computer) => 'Full control is set up on ' + computer + '. Type the code it shows here:',
+    installDeclined: (computer) => 'Not set up: No was chosen on ' + computer,
+    installBusy: (computer) => 'A setup is already waiting on ' + computer,
+    installInstalled: (computer) => 'Full control is already set up on ' + computer + '. To pair this device, run reminal helper pair at ' + computer + '.',
+    installNotConfirmed: 'Not confirmed, so full control wasn’t set up',
+    installFailed: (computer, error) => 'Setup didn’t finish on ' + computer + (error ? ': ' + error : ''),
+    installNoReply: 'it stopped answering',
+    installFallback: 'This computer can’t set it up from here yet. On it, open PowerShell as administrator and run:',
+    installCmd: 'reminal helper install --sas',
     notSetUpCode: 'It asks before it changes anything, and ends by showing a code. Type that code here:',
-    notSetUpFoot: 'To remove it later: reminal-helper uninstall',
+    notSetUpFoot: 'To remove it later: reminal helper uninstall',
     notAnswering: 'Full control isn’t answering on this computer right now',
     // Viewer header (section 2)
     title: (computer) => 'Full control of ' + computer,
@@ -75,14 +87,14 @@
     pairStep: (computer) => 'Type the code ' + computer + ' showed at the end of its setup:',
     pairAgain: (computer) => 'No code, or it ran out? On ' + computer + ', open PowerShell as administrator and run',
     pairAgainTail: 'for a new one.',
-    pairCmd: 'reminal-helper pair',
+    pairCmd: 'reminal helper pair',
     pairField: (computer) => 'Code from ' + computer,
     pair: 'Pair',
     passkeyStep: 'Set up your fingerprint, face or PIN for full control',
     setUp: 'Set it up',
     cancel: 'Cancel',
     pairWrong: (computer) => 'That code doesn’t match. Check it on ' + computer + ' and try again',
-    pairOld: (computer) => 'That code has run out. Run reminal-helper pair on ' + computer + ' for a new one',
+    pairOld: (computer) => 'That code has run out. Run reminal helper pair on ' + computer + ' for a new one',
     confirming: 'Confirm it’s you',
     notSetUpStart: 'Not set up, so full control didn’t start',
     notSetUpAgents: 'Not set up, so agents still can’t use full control',
@@ -140,7 +152,7 @@
   }
 
   // A helper id is "rmnl_" and the helper's Ed25519 key in base64url, as
-  // reminal-helper install prints it (helper.ID). null when it is not one.
+  // reminal helper install prints it (helper.ID). null when it is not one.
   const ID_PREFIX = 'rmnl_';
   function parseHelperId(id) {
     const s = String(id || '').trim();
@@ -199,6 +211,14 @@
   // challenge of the act with no arguments (they hold what create makes).
   async function registrationChallenge(ownerTranscript, helperPub, command, actor, nonce, unix, devicePub) {
     return presenceChallenge(ownerTranscript, await actTranscript(ownerTranscript, helperPub, command, '', actor, nonce, unix), devicePub);
+  }
+  // What navigator.credentials.create signs when the passkey is made before
+  // the setup (Set up full control), when there is no service key yet to
+  // bind: this device, the create's nonce and its time. The pair act then
+  // carries that nonce and time (args.prereg) for the helper to check.
+  const PREREG_TAG = 'reminal-helper-prereg-v1:';
+  function preregChallenge(ownerTranscript, devicePub, nonce, unix) {
+    return ownerTranscript(PREREG_TAG, '', [devicePub, nonce, be64(unix)]);
   }
   function b64url(u8) {
     return b64(u8 instanceof Uint8Array ? u8 : new Uint8Array(u8)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -490,7 +510,7 @@
   const api = {
     WORDS, ALLOW, LIMITS, KEYS_MENU, ACT_TAG, PRESENCE_TAG, PAIR_HAS,
     parseHelperId, argsText, actTranscript, buildAct, b64url,
-    presenceChallenge, registrationChallenge, assertionFields, passkeyFields, pairError, deviceName, deviceRows,
+    presenceChallenge, registrationChallenge, preregChallenge, assertionFields, passkeyFields, pairError, deviceName, deviceRows,
     toScreen, chordVKs, pressActs, textActs, textTooLong, menuActs, inputActs,
     deskLine, parseEvent, noticeFor, controllingLine, untilText, allowArgs, frameWidth,
   };

@@ -30,10 +30,10 @@ func TestPairingTakesItsCodeOnce(t *testing.T) {
 	}
 	// Typed as shown (with its dash, in lower case): the same code.
 	typed := strings.ToLower(code[:4] + "-" + code[4:])
-	if err := b.Try("dv_a", typed, t0.Add(time.Minute)); err != nil {
+	if err := b.Try("dv_a", typed, "", t0.Add(time.Minute)); err != nil {
 		t.Fatalf("right code: %v", err)
 	}
-	if err := b.Try("dv_a", code, t0.Add(time.Minute)); !errors.Is(err, ErrPairExpired) {
+	if err := b.Try("dv_a", code, "", t0.Add(time.Minute)); !errors.Is(err, ErrPairExpired) {
 		t.Fatalf("the same code again: %v", err)
 	}
 	if b.IsOpen(t0) {
@@ -44,11 +44,28 @@ func TestPairingTakesItsCodeOnce(t *testing.T) {
 func TestPairingIsForOneDevice(t *testing.T) {
 	b := OpenPairBook("")
 	code, _ := b.Open("dv_a", t0)
-	if err := b.Try("dv_b", code, t0); !errors.Is(err, ErrPairCode) {
+	if err := b.Try("dv_b", code, "", t0); !errors.Is(err, ErrPairCode) {
 		t.Fatalf("another device with the code: %v", err)
 	}
-	if err := b.Try("dv_a", code, t0); err != nil {
+	if err := b.Try("dv_a", code, "", t0); err != nil {
 		t.Fatalf("its device: %v", err)
+	}
+}
+
+// A window opened for one passkey registers that one only: another passkey
+// of the same device, with the right code, is a wrong try (another holder
+// of the device key that read the code cannot pair with it).
+func TestPairingForOnePasskey(t *testing.T) {
+	b := OpenPairBook("")
+	code, _ := b.OpenFor("dv_a", "cred-page", t0)
+	if err := b.Try("dv_a", code, "cred-other", t0); !errors.Is(err, ErrPairCode) {
+		t.Fatalf("another passkey with the code: %v", err)
+	}
+	if err := b.Try("dv_a", code, "", t0); !errors.Is(err, ErrPairCode) {
+		t.Fatalf("no passkey named with the code: %v", err)
+	}
+	if err := b.Try("dv_a", code, "cred-page", t0); err != nil {
+		t.Fatalf("its passkey: %v", err)
 	}
 }
 
@@ -56,29 +73,29 @@ func TestPairingWrongCodesDoNotCloseTheWindowUntilTheFifth(t *testing.T) {
 	b := OpenPairBook("")
 	code, _ := b.Open("dv_a", t0)
 	for i := 1; i < PairTries; i++ {
-		if err := b.Try("dv_a", "WRONGCOD", t0); !errors.Is(err, ErrPairCode) {
+		if err := b.Try("dv_a", "WRONGCOD", "", t0); !errors.Is(err, ErrPairCode) {
 			t.Fatalf("wrong try %d: %v", i, err)
 		}
 	}
-	if err := b.Try("dv_a", code, t0); err != nil {
+	if err := b.Try("dv_a", code, "", t0); err != nil {
 		t.Fatalf("the right code after %d wrong: %v", PairTries-1, err)
 	}
 	code, _ = b.Open("dv_a", t0)
 	for i := 0; i < PairTries; i++ {
-		_ = b.Try("dv_a", "WRONGCOD", t0)
+		_ = b.Try("dv_a", "WRONGCOD", "", t0)
 	}
-	if err := b.Try("dv_a", code, t0); !errors.Is(err, ErrPairExpired) {
+	if err := b.Try("dv_a", code, "", t0); !errors.Is(err, ErrPairExpired) {
 		t.Fatalf("the right code after %d wrong: %v", PairTries, err)
 	}
 }
 
 func TestPairingExpires(t *testing.T) {
 	b := OpenPairBook("")
-	if err := b.Try("dv_a", "ANYTHING", t0); !errors.Is(err, ErrPairExpired) {
+	if err := b.Try("dv_a", "ANYTHING", "", t0); !errors.Is(err, ErrPairExpired) {
 		t.Fatalf("no window open: %v", err)
 	}
 	code, _ := b.Open("dv_a", t0)
-	if err := b.Try("dv_a", code, t0.Add(PairWindow)); !errors.Is(err, ErrPairExpired) {
+	if err := b.Try("dv_a", code, "", t0.Add(PairWindow)); !errors.Is(err, ErrPairExpired) {
 		t.Fatalf("after the window: %v", err)
 	}
 	if ErrPairCode.Error() == ErrPairExpired.Error() {

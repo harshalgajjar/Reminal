@@ -23,7 +23,7 @@ const helperUsage = `usage:
 Commands: hello, frame {"max_width":N}, pointer {"x","y","act","button","delta"},
 key {"vk","up"} or {"chord":[vk,...]}, text {"text"}, sas, end,
 agent_allow {"until":<unix seconds, at most 24 h ahead>}, agent_end.
-The helper id is what reminal-helper install printed on the Windows machine.
+The helper id is what reminal helper status shows on the Windows machine.
 Acts are signed with this device's owner key: any program running as you on
 this device (an agent included) can sign them as you, agent_allow too.`
 
@@ -31,8 +31,11 @@ this device (an agent included) can sign them as you, agent_allow too.`
 // with this device's owner key; the helper takes it only if that key was
 // pinned when it was installed.
 func runHelper(args []string) error {
+	if len(args) > 0 && helperSetupVerbs[args[0]] {
+		return runHelperSetup(args)
+	}
 	if len(args) < 3 {
-		return errors.New(helperUsage)
+		return errors.New(helperSetupUsage + "\n\n" + helperUsage)
 	}
 	verb, id := args[0], args[1]
 	switch verb {

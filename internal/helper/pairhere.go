@@ -18,7 +18,7 @@ var ErrNotAtComputer = errors.New("pair runs only at this computer, not over a r
 const installedNotPairedWords = `Installed. Full control is set up on %[1]s, but no device can use it yet.
 The pairing code shows only at the computer itself, not over a remote session.
 At %[1]s, open PowerShell as administrator and run:
-  reminal-helper pair
+  reminal helper pair
 Then type the code it shows into Full control in the Host menu on your device.
 `
 

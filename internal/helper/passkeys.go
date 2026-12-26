@@ -236,8 +236,14 @@ var (
 
 // PairWindowFile is one open window.
 type PairWindowFile struct {
-	Code    string `json:"code"`
-	Device  string `json:"device"`  // the owner device it is for (fingerprint)
+	Code   string `json:"code"`
+	Device string `json:"device"` // the owner device it is for (fingerprint)
+	// Cred, when set, is the one passkey (its credential id, base64url) the
+	// code may register: the page made it before it asked for the setup, so
+	// another holder of the same device key who reads the code cannot pair
+	// a passkey of its own with it. Unset for a code an administrator reads
+	// at the computer (pair, or an install from a terminal).
+	Cred    string `json:"cred,omitempty"`
 	Expires int64  `json:"expires"` // unix
 	Tries   int    `json:"tries"`   // wrong codes so far
 }
@@ -258,6 +264,12 @@ func OpenPairBook(path string) *PairBook { return &PairBook{path: path} }
 
 // Open starts a new window for device, replacing any, and returns its code.
 func (b *PairBook) Open(device string, now time.Time) (string, error) {
+	return b.OpenFor(device, "", now)
+}
+
+// OpenFor is Open for one passkey of the device: cred, its credential id
+// (base64url), when not "" (PairWindowFile.Cred).
+func (b *PairBook) OpenFor(device, cred string, now time.Time) (string, error) {
 	raw := make([]byte, pairLen)
 	if _, err := rand.Read(raw); err != nil {
 		return "", err
@@ -266,7 +278,7 @@ func (b *PairBook) Open(device string, now time.Time) (string, error) {
 	for i, c := range raw {
 		code[i] = pairAlphabet[int(c)%len(pairAlphabet)]
 	}
-	w := PairWindowFile{Code: string(code), Device: device, Expires: now.Add(PairWindow).Unix()}
+	w := PairWindowFile{Code: string(code), Device: device, Cred: cred, Expires: now.Add(PairWindow).Unix()}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return w.Code, b.store(&w)
@@ -281,10 +293,11 @@ func (b *PairBook) IsOpen(now time.Time) bool {
 }
 
 // Try spends a try of the open window for device: nil when code is its
-// code (the window is then closed, so a code is used once), ErrPairCode
-// for another code or another device (the fifth closes it),
-// ErrPairExpired when none is open or it ran out.
-func (b *PairBook) Try(device, code string, now time.Time) error {
+// code and, for a window opened for one passkey, cred is that passkey (the
+// window is then closed, so a code is used once), ErrPairCode for another
+// code, device or passkey (the fifth closes it), ErrPairExpired when none
+// is open or it ran out.
+func (b *PairBook) Try(device, code, cred string, now time.Time) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	w := b.load()
@@ -293,7 +306,8 @@ func (b *PairBook) Try(device, code string, now time.Time) error {
 		return ErrPairExpired
 	}
 	codeOK := subtle.ConstantTimeCompare([]byte(normCode(code)), []byte(w.Code)) == 1
-	if codeOK && subtle.ConstantTimeCompare([]byte(device), []byte(w.Device)) == 1 {
+	credOK := w.Cred == "" || subtle.ConstantTimeCompare([]byte(cred), []byte(w.Cred)) == 1
+	if codeOK && credOK && subtle.ConstantTimeCompare([]byte(device), []byte(w.Device)) == 1 {
 		return b.store(nil)
 	}
 	w.Tries++
