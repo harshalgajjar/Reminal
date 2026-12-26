@@ -1938,19 +1938,7 @@ func runRestartAll() error {
 	current := strings.ToUpper(strings.TrimSpace(os.Getenv("REMINAL_SESSION")))
 	var self *session.Active
 	var ok, skipped, failed int
-	restart := func(a *session.Active) {
-		label := a.ID
-		if a.Name != "" {
-			label = fmt.Sprintf("%s (%s)", a.Name, a.ID)
-		}
-		if _, err := sendControl(a.PID, "restart"); err != nil {
-			fmt.Fprintf(os.Stderr, "  %-24s failed: %v\n", label, err)
-			failed++
-			return
-		}
-		fmt.Printf("  restarted %s\n", label)
-		ok++
-	}
+	var shells []*session.Active
 	for i := range all {
 		a := &all[i]
 		if a.IsPort() {
@@ -1976,8 +1964,25 @@ func runRestartAll() error {
 			self = a
 			continue
 		}
-		restart(a)
+		shells = append(shells, a)
 	}
+	// A few at a time, not all at once (client.RestartStaggered).
+	client.RestartStaggered(shells, func(a *session.Active) error {
+		_, err := sendControl(a.PID, "restart")
+		return err
+	}, func(a *session.Active, err error) {
+		label := a.ID
+		if a.Name != "" {
+			label = fmt.Sprintf("%s (%s)", a.Name, a.ID)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "  %-24s failed: %v\n", label, err)
+			failed++
+			return
+		}
+		fmt.Printf("  restarted %s\n", label)
+		ok++
+	})
 	if self != nil {
 		ok++ // count it now; the restart below may cut us off before we can print
 		fmt.Printf("  restarted %s (this session, last)\n", self.ID)

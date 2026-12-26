@@ -403,6 +403,11 @@ func (a *Agent) handleControlConn(conn net.Conn) {
 		// put back. Same-user socket; "" when this process has none that
 		// matches atrest.json.
 		_, _ = fmt.Fprintln(conn, "ok", atrest.CurrentKeyHex())
+	case line == "image":
+		// When this process image started, in Unix nanoseconds: a caller
+		// restarting sessions a few at a time waits for the image that
+		// replaced the one it asked (restartedSince).
+		_, _ = fmt.Fprintln(conn, "ok", imageStartedAt.UnixNano())
 	case line == "pin":
 		// The PIN of this running session, for `reminal info` / list when
 		// the copy in its record could not be opened (the keystore locked
