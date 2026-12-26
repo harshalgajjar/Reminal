@@ -21,7 +21,7 @@ import { execSync } from 'node:child_process';
 
 const url = process.env.URL;
 const PLATFORMS = (process.env.PLATFORMS || 'android,ios').split(',');
-const ALL = 'plain,burst,stall,drop,swipe,autocorrect,replace,emoji,midcomp,paste,pastebtn,keybar,hw,hwdrop';
+const ALL = 'plain,burst,stall,drop,swipe,autocorrect,replace,emoji,midcomp,paste,pastebtn,keybar,hw,hwdrop,busydrop';
 const CASES = (process.env.CASES || ALL).split(',');
 const STALL = Number(process.env.STALL || 250), BURST = Number(process.env.BURST || 3), EVERY = Number(process.env.EVERY || 9);
 const MAXDROPS = Number(process.env.MAXDROPS || 4);
@@ -55,7 +55,7 @@ async function open(platform) {
   const file = '/tmp/typed-' + Math.random().toString(36).slice(2, 10);
   // Raw mode: cat writes each byte as it arrives (Enter, Backspace and Ctrl
   // keys too), so the file is what reached the host.
-  await page.evaluate(async (cmd) => { const t = window.__term; for (const c of cmd) { t.input(c, true); await new Promise((r) => setTimeout(r, 30)); } }, 'stty raw -echo; timeout 120 cat > ' + file + '; stty sane\r');
+  await page.evaluate(async (cmd) => { const t = window.__term; for (const c of cmd) { t.input(c, true); await new Promise((r) => setTimeout(r, 30)); } }, 'stty raw -echo; timeout 300 cat > ' + file + '; stty sane\r');
   await page.waitForTimeout(1500);
   await page.locator('.xterm-helper-textarea').focus();
   const cdp = await ctx.newCDPSession(page);
@@ -107,14 +107,14 @@ async function type(s, platform, text, opt = {}) {
   const { page, cdp } = s;
   const one = (c) => (opt.hw ? hwKey(cdp, c) : softKey(platform, cdp, c));
   const chars = Array.from(text);
+  const every = opt.every || EVERY;
   for (let i = 0; i < chars.length;) {
-    if ((opt.stall || opt.drop || opt.burst) && i > 0 && i % EVERY === 0) {
+    if ((opt.stall || opt.drop || opt.burst) && i > 0 && i % every === 0) {
       const ps = [];
-      // At most MAXDROPS closes a case. Keys typed after many closes in a row
-      // (9 here) are lost with a hardware keyboard too, and on a page from
-      // before this test: a link fault of its own, not the keyboard's, and
-      // tested apart from this (MAXDROPS=9 shows it).
-      if (opt.drop && (s.drops || 0) < MAXDROPS) { s.drops = (s.drops || 0) + 1; await page.evaluate(() => { try { ws.close(); } catch (_) {} }); }
+      // At most MAXDROPS closes a case (opt.maxDrops for a case of its own).
+      // Many closes in a row spend the PIN handshake allowance, and the next
+      // handshake waits out "busy" on an open socket: busydrop tests that.
+      if (opt.drop && (s.drops || 0) < (opt.maxDrops || MAXDROPS)) { s.drops = (s.drops || 0) + 1; await page.evaluate(() => { try { ws.close(); } catch (_) {} }); }
       if (opt.stall) { s.stalls = (s.stalls || 0) + 1; ps.push(cdp.send('Runtime.evaluate', { expression: `{const t=performance.now();while(performance.now()-t<${STALL});}` })); }
       for (let j = 0; j < BURST && i < chars.length; j++, i++) ps.push(...one(chars[i]));
       await Promise.all(ps);
@@ -268,6 +268,14 @@ const cases = {
   // (no soft keyboard involved: what is lost here is the link's, not input's).
   // The same text as drop (so the same drops at the same keys).
   hwdrop: { want: TEXT.toLowerCase(), run: (s, p) => type(s, p, TEXT.toLowerCase(), { hw: true, drop: true }) },
+  // Nine quick closes while typing (a hardware keyboard: the link's case, not
+  // the keyboard's). Each reconnect runs a PIN handshake, and nine in a few
+  // seconds spend the allowance the machine and the relay keep for them: the
+  // last handshake is answered "busy" (by the machine, then by the relay, for
+  // about 40 s) while its socket stays open. The keys typed after the last
+  // close are held through that wait and must still arrive, once each: the
+  // page once set them aside as held too long. Waited on for up to waitS s.
+  busydrop: { want: TEXT.toLowerCase(), waitS: 150, run: (s, p) => type(s, p, TEXT.toLowerCase(), { hw: true, drop: true, maxDrops: 9, every: 9 }) },
 };
 
 async function run(platform, name) {
@@ -277,12 +285,12 @@ async function run(platform, name) {
   await c.run(s, platform);
   await s.page.waitForTimeout(2500);
   // Keys held while the socket redials go once it is back (with backoff after
-  // a run of drops): waited on, not timed, up to 60 s.
+  // a run of drops): waited on, not timed, up to 60 s (a case's waitS).
   const st = () => s.page.evaluate(() => { try { return { live: inputLive(), held: heldInput.length, undelivered: typedLedger().undelivered.length, focus: document.activeElement && document.activeElement.className }; } catch (e) { return { err: String(e) }; } });
   let state = await st();
   // Sent but not acked yet (undelivered) is waited on too: the page sends
   // those again on its own (TERM_RESEND_MS), and that is still once.
-  for (let i = 0; i < 120 && (state.held || state.undelivered || state.live === false); i++) { await s.page.waitForTimeout(500); state = await st(); }
+  for (let i = 0; i < (c.waitS || 60) * 2 && (state.held || state.undelivered || state.live === false); i++) { await s.page.waitForTimeout(500); state = await st(); }
   let got = '';
   try { got = fs.readFileSync(s.file, 'utf8'); } catch (_) {}
   // End this case's cat (the only cat in this container), so the next

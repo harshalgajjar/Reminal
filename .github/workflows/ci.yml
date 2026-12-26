@@ -182,6 +182,12 @@ jobs:
       - name: Test held keys stay in typed order
         run: node --test scripts/held-keys-in-order.test.mjs
 
+      # Keys typed while the PIN handshake waits out "busy" on a socket that is
+      # up are kept and sent once it is through, and the page keeps asking
+      # (functions lifted from app.js): plain Node.
+      - name: Test keys held through a busy handshake are kept
+        run: node --test scripts/busy-keys-kept.test.mjs
+
       # An owner's page on a slow link gets its key however late the
       # machine's answers come (functions lifted from app.js): plain Node.
       - name: Test owner answers that come late

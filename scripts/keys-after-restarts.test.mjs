@@ -111,7 +111,7 @@ function page(sid = 'AAAA1111') {
     kexAttempts: new Set(), ownerAttempts: new Set(), kexExID: '', ownerCheckingSock: null, earlyResume: null,
     sealKept: null, winStreamsNeedRestart: false, keyAskReset() {}, retryWebRTC() {},
     notes: [],
-    updateHeldChip() {}, viewerNote: (s) => ctx.notes.push(s), dbg() {}, noteKeySent() {},
+    updateHeldChip() {}, heldWaitSettle() {}, busyWaitEnd() {}, viewerNote: (s) => ctx.notes.push(s), dbg() {}, noteKeySent() {},
     encrypt: async (_k, d) => 'sealed:' + (typeof d === 'string' ? btoa(d) : ctx.u8ToBase64(d)),
   };
   for (const c of CONSTS) ctx[c] = num(c);

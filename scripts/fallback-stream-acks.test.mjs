@@ -91,7 +91,7 @@ function page() {
     termProcWait: null, termProc: 1, termLastAckAt: 0, term: { cols: 80, rows: 24 },
     notes: [],
     heldWake: '', wakeFrameFor: '', wakeSeen: null, wakeAwaitPrompt: false, sleepWaitsAgent: () => false,
-    updateHeldChip() {}, viewerNote: (s) => ctx.notes.push(s), dbg() {}, noteKeySent() {},
+    updateHeldChip() {}, heldWaitSettle() {}, busyWaitEnd() {}, viewerNote: (s) => ctx.notes.push(s), dbg() {}, noteKeySent() {},
     viewOnly: () => false,
     encrypt: async (_k, d) => 'sealed:' + (typeof d === 'string' ? btoa(d) : ctx.u8ToBase64(d)),
     decrypt: async (_k, d) => ctx.base64ToU8(String(d).slice(7)),

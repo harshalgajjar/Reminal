@@ -66,7 +66,7 @@ function page() {
     authed: true, agentLive: true, helloShown: true, reconnectMessagePending: false, winStreamsNeedRestart: false, backoffMs: 1000,
     linkRtts: [], linkStalls: [], silence: null, linkType: '',
     hedgeTimes: [], hedgeSince: 0, lastInAt: 0, nextDialWhy: '', cryptoKey: 'K1', lastSeq: 10, mbbPrev: null, switchingTo: '', keyByPin: false,
-    liveLost() {}, dbg() {}, cancelReconnect() {},
+    liveLost() {}, busyWaitEnd() {}, busyWait: null, dbg() {}, cancelReconnect() {},
     viewerNote: (t) => notes.push(t),
     openSocket: () => { dials.push(clock); ctx.ws = sock(); },
   };

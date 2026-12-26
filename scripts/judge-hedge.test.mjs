@@ -130,7 +130,7 @@ function page() {
     liveOrphans: [], termCaps: { sid: '', link: false, acks: false, epoch: '', from: [] }, termHs: { sid: '', kid: '' }, termLastSt: null, termLastSid: '',
     termProcWait: null, termProc: 1, termLastAckAt: 0, rtcTerm: null, rtcPc: null, termInAt: 0, handshakeSock: null, iOwnThisMachine: false,
     notes: [],
-    sleepWaitsAgent: () => false, updateHeldChip: noop, viewerNote: (s) => ctx.notes.push(s), dbg: noop, diag: noop,
+    sleepWaitsAgent: () => false, updateHeldChip: noop, heldWaitSettle: noop, busyWaitEnd: noop, busyWait: null, viewerNote: (s) => ctx.notes.push(s), dbg: noop, diag: noop,
     viewOnly: () => false,
     encrypt: async (_k, d) => 'sealed:' + (typeof d === 'string' ? btoa(d) : ctx.u8ToBase64(d)),
     decrypt: async (_k, d) => ctx.base64ToU8(String(d).slice(7)),

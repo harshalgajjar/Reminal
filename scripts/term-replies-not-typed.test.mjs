@@ -70,7 +70,7 @@ function page(sid = 'AAAA1111') {
     INPUT_HOLD_MS: 30000, INPUT_HOLD_BYTES: 65536, TERM_RESEND_MS: 15000, TERM_RESEND_MAX: 256,
     live: true, notes: [],
     // Around the input path, not under test.
-    viewOnly: () => false, askIntervene() {}, updateHeldChip() {}, predictLocalEcho() {}, noteKeySent() {},
+    viewOnly: () => false, askIntervene() {}, updateHeldChip() {}, heldWaitSettle() {}, busyWaitEnd() {}, predictLocalEcho() {}, noteKeySent() {},
     termLinkHold: () => false, termProcWaiting: () => false, reholdRetry() {}, sleepWaitsAgent: () => false,
     viewerNote: (s) => ctx.notes.push(s), dbg() {}, liveOrphansFlush() {}, termMergedPieces: () => new Set(),
     encrypt: async (_k, u8) => 'sealed:' + ctx.u8ToBase64(u8),

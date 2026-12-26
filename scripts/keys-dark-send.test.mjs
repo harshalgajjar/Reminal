@@ -145,7 +145,7 @@ function page(sid = 'AAAA1111') {
     sealKept: null, winStreamsNeedRestart: false, keyAskReset() {}, retryWebRTC() {},
     notes: [],
     wakeGate: null, // no session waking here
-    updateHeldChip() {}, viewerNote: (s) => ctx.notes.push(s), dbg() {}, noteKeySent() {},
+    updateHeldChip() {}, heldWaitSettle() {}, busyWaitEnd() {}, viewerNote: (s) => ctx.notes.push(s), dbg() {}, noteKeySent() {},
     encrypt: async (_k, d) => 'sealed:' + (typeof d === 'string' ? btoa(d) : ctx.u8ToBase64(d)),
   };
   const m = new Machine((f, ms) => ctx.setTimeout(f, ms));

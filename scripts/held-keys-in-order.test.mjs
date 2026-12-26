@@ -61,7 +61,7 @@ function page(sid = 'AAAA1111') {
     heldInput: [], heldBytes: 0, heldSince: 0, heldOverflow: false, heldLateTimer: 0, reholdTries: 0, reholdTimer: 0,
     sendChain: Promise.resolve(), bytesSent: 0, liveOrphans: [], wakeGate: null, notes: [], inputSerial: 0,
     term: { focus() {} },
-    updateHeldChip() {}, viewerNote: (s) => ctx.notes.push(s), dbg() {}, noteKeySent() {},
+    updateHeldChip() {}, heldWaitSettle() {}, busyWaitEnd() {}, viewerNote: (s) => ctx.notes.push(s), dbg() {}, noteKeySent() {},
     liveOrphansFlush() {}, termLinkHold: () => false, termProcWaiting: () => false, endWakeGate() {},
     send: async (m) => { sent.push(new TextDecoder().decode(ctx.base64ToU8(m.data))); return true; },
   };
