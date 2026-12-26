@@ -7,24 +7,22 @@
 // waits on the grandchildren forever.
 package procgroup
 
-import (
-	"os/exec"
-	"time"
-)
+import "os/exec"
 
 // Bound makes cmd's timeout real: the child runs in its own process group,
-// cancelling the context kills the whole group, and Wait gives up on the
-// pipes a moment after the child is gone.
+// cancelling the context ends the whole group (asked first, then made to:
+// see setGroup), and Wait gives up on the pipes a moment after the child is
+// gone.
 func Bound(cmd *exec.Cmd) {
 	setGroup(cmd)
-	cmd.WaitDelay = time.Second
+	cmd.WaitDelay = waitDelay
 }
 
 // BoundSession is Bound with the child in a session of its own (setsid), led
 // by it: no controlling terminal it could stop on reading, and its session's
-// process group for a timeout to kill whole. Not with Bound as well: a
+// process group for a timeout to end whole. Not with Bound as well: a
 // session's leader cannot be put in a group.
 func BoundSession(cmd *exec.Cmd) {
 	setSession(cmd)
-	cmd.WaitDelay = time.Second
+	cmd.WaitDelay = waitDelay
 }
