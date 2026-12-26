@@ -136,7 +136,7 @@ function page({ last = 10 } = {}) {
     settleUploadWaiters: noop, orgSetupOnHost: null, ownNoteKind: '', ownNoteUnread: false, holdOwnWarningUntil: noop,
     upgradeState: null, publishSize: noop, agentBehind: () => true, restartWinStreams: noop, pendingRestore: false,
     sendWin: noop, refreshOpenApps: noop, ensureWebRTC: noop,
-    reminalMoments: null, autoWakeTyped: noop, predictLocalEcho: noop, updateHeldChip: noop, sleepWaitsAgent: () => false,
+    reminalMoments: null, autoWakeTyped: noop, predictLocalEcho: noop, updateHeldChip: noop, heldWaitSettle: noop, busyWaitEnd: noop, busyWait: null, sleepWaitsAgent: () => false,
     undeliveredWaitsHere: () => false, termLinkHold: () => false, termProcWaiting: () => false, noteKeySent: noop,
     liveOrphansFlush: noop, keepHeldFor: noop,
     makeSealer: () => ({ open: async () => null, send: noop }), // no sealed frames on these stand-ins

@@ -5341,6 +5341,10 @@
     let kexInFlight = false;
     let pakeTimeouts = 0;       // consecutive unanswered handshakes on this page
     let pakeBusyTries = 0;      // pake_busy answers since the last completed handshake
+    const PAKE_BUSY_MAX_MS = 90000; // the longest wait between handshakes answered "busy"
+    // A handshake's "busy" wait on a socket that is up, { sock, at }: see
+    // busyWaitStart. Here, before anything that connects can run.
+    let busyWait = null;
 
 
     // u8ToBase64 / base64ToU8 mirror the encrypt/decrypt helpers'
@@ -5592,6 +5596,7 @@
         kexTimer = 0;
         if (cryptoKey) return; // raced with a late response
         dbg('✗ KEX TIMEOUT after ' + KEX_TIMEOUT_MS + 'ms (no matching pake_resp)');
+        busyWaitEnd(false); // no answer at all is no wait the page was told of
         if (staleScreen) forgetCachedScreen(sessionId);
         kexAttempts.clear();
         kexExID = '';
@@ -5653,6 +5658,7 @@
       // Install the key only for the connection and attempt it was made for.
       if (ws !== kexSock || cryptoKey || kexAttempts.get(msg.ex_id) !== att) return;
       sealSettle(st, key); // the state kept over a socket switch (the same key), or this one
+      busyWaitEnd(false); // a "busy" wait on the way is over: through now, not counted toward the hold
       dbg('✓ handshake complete — session key set' + (sealState ? ', sealed frames' : ''));
       // In by PIN: not an owner here, even of a machine this device once owned
       // (ownership can be revoked on the host). Owner-only controls go.
@@ -6114,6 +6120,7 @@
       // The PIN won while the key was being opened: recorded, not installed.
       if (cryptoKey) { ownerAttempts.delete(msg.ex_id); await noteOwnedHere(machineB64); return false; }
       sealSettle(st, key); // the state kept over a socket switch (the same key), or this one
+      busyWaitEnd(false); // a "busy" wait on the way is over: through now, not counted toward the hold
       connMachineKey = machineB64; // verified above, by this connection's own owner answer
       dbg('✓ owner handshake complete — PIN-free' + (sealState ? ', sealed frames' : ''));
       // As the PIN path: a "This machine is busy. Retrying…" on the way is over.
@@ -11243,6 +11250,7 @@
       const lost = unechoed;
       unechoed = 0;
       if (lost && !hedge && !numbered) viewerNote('The connection dropped: the last ' + lost + ' character' + (lost === 1 ? '' : 's') + ' you typed may not have reached the session.');
+      busyWaitEnd(true); // a busy wait on the socket given up ends here
       const sock = ws;
       ws = null;
       // Make before break: a socket that may still be alive (silent, a probe
@@ -11588,6 +11596,7 @@
       nextDialWhy = '';
       cancelReconnect();
       cancelDial();
+      busyWaitEnd(!!busyWait && busyWait.sock === ws); // the socket it waited on is given up now
       mbbDrop();
       if (kept) mbbKeep(kept); // before this connection's key and state are reset below
       // A probe or a key's wait belongs to the socket it was for.
@@ -11767,6 +11776,7 @@
       };
 
       sock.onclose = (e) => {
+        if (ws === sock) busyWaitEnd(true); // a busy wait on it ends here: from now on the time counts
         if (ws === sock) liveLost(sealState);
         // A key ask goes with its connection: its sheet, and what was typed.
         // The machine sends an open ask again on the next handshake.
@@ -11965,12 +11975,24 @@
         }
         case 'pake_busy': {
           // The relay or the machine is pacing PIN handshakes. Wait as asked,
-          // then start a fresh handshake on this socket; a few times at most.
+          // then start a fresh handshake on this socket, for as long as the
+          // socket stays up (gone, the reconnect takes over). It once gave up
+          // after three answers ("Try again in a few minutes"), on a socket
+          // still up, with the keys typed meanwhile held and then set aside:
+          // a run of quick reconnects spends the allowance in seconds, and
+          // its answers ask for 40 s and more. The wait is the one asked for
+          // (none given: 1 s, doubling), at most PAKE_BUSY_MAX_MS, and a little
+          // more at random so tabs told alike do not all come back at once.
+          // What is held meanwhile is kept, and not aged by the wait
+          // (busyWaitStart); the chip says so.
           if (!kexAttempts.has(msg.ex_id) || cryptoKey) break;
           if (kexTimer) { clearTimeout(kexTimer); kexTimer = 0; }
           kexAttempts.delete(msg.ex_id);
-          if (++pakeBusyTries > 3) { setStatus('This machine is busy. Try again in a few minutes.', 'error'); break; }
-          const wait = Math.min(Math.max(Number(msg.retry_ms) || 0, 1000), 90000);
+          busyWaitStart();
+          pakeBusyTries++;
+          const asked = Number(msg.retry_ms) || 0;
+          const base = Math.min(Math.max(asked > 0 ? asked : 1000 * 2 ** Math.min(pakeBusyTries - 1, 7), 1000), PAKE_BUSY_MAX_MS);
+          const wait = base + Math.floor(Math.random() * Math.min(1000, base / 10));
           setStatus('This machine is busy. Trying again in ' + Math.ceil(wait / 1000) + 's', 'warn connecting');
           const sock = ws;
           setTimeout(() => { if (ws === sock && !cryptoKey) sendKexInit().catch(() => {}); }, wait);
@@ -12959,6 +12981,62 @@
       if (heldLateTimer) { clearTimeout(heldLateTimer); heldLateTimer = 0; }
       updateHeldChip();
     }
+    // A wait the page knows about: on a socket that is up (open, signed in to
+    // the relay), the relay or the machine answered the PIN handshake "busy"
+    // and asked it to try again later (pake_busy). The keys typed meanwhile
+    // are for the session that very socket is in, and go once its handshake is
+    // through: the time spent waiting it out does not age them toward
+    // INPUT_HOLD_MS (as termProcWaitEnd's wait does not). Before, a run of
+    // quick reconnects spent the PIN handshake allowance (the machine's and the
+    // relay's), the next handshake waited out "busy" for about 40 s on an open
+    // socket, and the keys typed in it were set aside as too late to send. What
+    // makes keys too late to send by themselves is a connection really gone
+    // that long: a socket that goes ends the wait, and from then on the time
+    // counts as before.
+    // busyWait (declared with the handshake's state): { sock, at }, at: up to
+    // when the wait was taken out of the age of what is held (heldWaitSettle
+    // moves it on).
+    function busyWaitStart() {
+      if (!ws || ws.readyState !== WebSocket.OPEN || !authed || cryptoKey) return;
+      if (busyWait && busyWait.sock === ws) return;
+      busyWaitEnd(false);
+      const w = { sock: ws, at: Date.now() };
+      busyWait = w;
+      // However the socket goes (its onclose taken off by a redial, too), the
+      // wait ends with it: up to then, it was a wait on a socket that was up.
+      try { ws.addEventListener('close', () => { if (busyWait === w) busyWaitEnd(true); }); } catch (_) {}
+      updateHeldChip();
+    }
+    // Takes the time the wait has lasted so far out of the age of what is held
+    // (heldSince, and each key's at), and ends the wait once its socket is gone
+    // or its handshake is through. Run before the age is read. closing: called
+    // as the wait's own socket goes, so the time up to now was still a wait on
+    // it; otherwise a socket found gone is counted as gone (nothing taken out).
+    function heldWaitSettle(closing) {
+      const w = busyWait;
+      if (!w) return;
+      const now = Date.now();
+      const up = w.sock === ws && ws && ws.readyState === WebSocket.OPEN;
+      if ((up || closing) && heldInput.length && heldSince) {
+        const d = now - Math.max(w.at, heldSince);
+        if (d > 0) {
+          heldSince += d;
+          for (const it of heldInput) if (it.at) it.at += d;
+          // The chip's own word for keys held too long, from their new age.
+          if (heldLateTimer) clearTimeout(heldLateTimer);
+          heldLateTimer = setTimeout(() => { heldLateTimer = 0; updateHeldChip(); }, Math.max(0, heldSince + INPUT_HOLD_MS + 50 - now));
+        }
+      }
+      w.at = now;
+      if (!up || cryptoKey) busyWait = null;
+    }
+    function busyWaiting() { heldWaitSettle(false); return !!busyWait; }
+    function busyWaitEnd(closing) {
+      const had = !!busyWait;
+      heldWaitSettle(closing);
+      busyWait = null;
+      if (had) updateHeldChip(); // its words go with it
+    }
     // keepHeldFor takes what is held out of the queue without sending it:
     // kept as undelivered for session sid, the one it was typed for (it waits
     // there, with Send and Discard: typedLedger keeps each session's apart),
@@ -13066,6 +13144,7 @@
     function updateHeldChip() {
       const chip = document.getElementById('held-chip');
       if (!chip) return;
+      const busy = busyWaiting(); // first: a wait the page knows about does not age what is held
       const k = heldCount();
       const ns = sentNotShown();
       // Keys held while a session wakes wait as long as the wake does (wakeGate).
@@ -13084,7 +13163,7 @@
       const withReturn = lost && undeliveredHasReturn() ? ', including a Return,' : '';
       const text = lost ? undeliveredWords(lost, split.since, withReturn) : !k ? (heldOverflow ? 'A paste too large to hold was not sent' : ns.n ? heldChars(ns.n) + ' typed, not shown yet' : '') : late
         ? heldChars(k) + ' typed while it was not connected: kept, to send or discard once it connects'
-        : heldChars(k) + (wakeSlow() ? ' typed, held: it is taking long to wake' : wakeGate ? ' typed, waiting for it to wake' : inputLive() ? ' typed, not sent yet' : ' typed, waiting for it to connect') + (heldOverflow ? ' (some too many to hold will not be sent)' : '');
+        : heldChars(k) + (wakeSlow() ? ' typed, held: it is taking long to wake' : wakeGate ? ' typed, waiting for it to wake' : busy ? ' typed. Waiting for the machine (busy). Your keys are kept.' : inputLive() ? ' typed, not sent yet' : ' typed, waiting for it to connect') + (heldOverflow ? ' (some too many to hold will not be sent)' : '');
       document.getElementById('held-chip-text').textContent = text;
       // Waiting on a woken agent that may never be back (its resume refused,
       // it is gone, it went back to the shell): sending what is held into
@@ -13158,6 +13237,7 @@
       // then what was held, so they reach the machine in the order typed.
       if (inputLive() && liveOrphans.length) liveOrphansFlush();
       if (!inputLive() || (!heldInput.length && !heldOverflow)) return;
+      heldWaitSettle(false); // a busy wait just ended by the handshake is not counted in what follows
       // Held too long: not sent by itself (what it was typed at may be gone),
       // and never let go unsaid either: kept as undelivered, for the person to
       // send or discard (typedLedger, the chip).

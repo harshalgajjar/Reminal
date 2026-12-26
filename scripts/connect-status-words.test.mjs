@@ -24,7 +24,8 @@ const APP_WORDS = [
   'Couldn’t connect as an owner. Enter the PIN, or add this device as an owner.',
   'Waiting for this machine to confirm this device. To connect now, enter its PIN.',
   'This machine is busy. Retrying…',
-  'This machine is busy. Try again in a few minutes.',
+  // (No "Try again in a few minutes" here any more: on a socket that is up the
+  // page keeps trying, as asked, for as long as it stays up.)
   'This machine is busy. Trying again in ',
   'This session’s machine is offline. Waiting…',
   'This session’s machine is offline. Waiting for it to come back…',

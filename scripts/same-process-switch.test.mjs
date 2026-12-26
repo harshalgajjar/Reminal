@@ -124,7 +124,7 @@ function page(sid = 'AAAA1111') {
     kexAttempts: new Set(), ownerAttempts: new Set(), kexExID: '', ownerCheckingSock: null, earlyResume: null,
     keyComing: null, droppedBeforeKey: null, unparkProbe: null, sealKept: null, winStreamsNeedRestart: false,
     notes: [],
-    updateHeldChip() {}, viewerNote: (s) => ctx.notes.push(s), dbg() {}, noteKeySent() {}, keyAskReset() {}, rttPong() {},
+    updateHeldChip() {}, heldWaitSettle() {}, busyWaitEnd() {}, viewerNote: (s) => ctx.notes.push(s), dbg() {}, noteKeySent() {}, keyAskReset() {}, rttPong() {},
     setStatus() {}, warmFailed() {}, relayCopyDrawn: () => false, SEAL_SKIPPED: Object.freeze({ type: '' }),
     retryWebRTC: () => { seen.retry++; ctx.rtcTerm = null; },
     sealable: (t) => !!t && !['pake_resp', 'own_resp', 'agent_online', 'connected', 'pong', 'sealed'].includes(t),

@@ -86,7 +86,7 @@ function page() {
     probe: null, echoWatch: 0, unechoed: 0, silence: null, nextDialWhy: '', hedgeSince: 0, lastInAt: 0, setBtnDisconnect: () => {}, keyExID: '', liveOrphans: [], typedLedgerChanged: () => {}, wsRtt: 0, rtcTerm: null, termInAt: 0,
     linkRtts: [], linkStalls: [], notShownTimer: 0, linkType: 'wifi',
     lastSeq: 10, snapAsm: null, snapLive: null, snapPartsOff: false, mbbPrev: null, resumeHold: null,
-    dbg: noop, diag: noop, liveLost: noop, viewerNote: noop, cancelReconnect() { ctx.reconnectTimer = null; },
+    dbg: noop, diag: noop, liveLost: noop, busyWaitEnd: noop, busyWait: null, viewerNote: noop, cancelReconnect() { ctx.reconnectTimer = null; },
     orgAwaySyncWatch: noop, keyAskReset: noop, holdOwnWarning: noop, isOwnedMachine: () => Promise.resolve(false),
     termKeepPeer: () => false, teardownWebRTC: noop, setStatus: noop, showOverlay: noop, hideOverlay: noop, setBtnBusy: noop,
     setBtnConnect: noop, connectBtn: { classList: { add: noop } }, moveOwnCheckOn: noop, relayURL: () => 'wss://relay',
