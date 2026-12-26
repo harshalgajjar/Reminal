@@ -4569,7 +4569,11 @@
     // repeats a held delete key only while the field has text to delete: on an
     // empty field it sends one Backspace and stops. One space, never sent and
     // never deleted (the Backspace that would delete it is the shell's), keeps
-    // the hold repeating.
+    // the hold repeating. iOS only: Android's held delete has always repeated
+    // without one, and a rest would eat a delete there:
+    // with text before the caret an Android keyboard deletes with an edit
+    // (keyCode 229, then deleteContentBackward), not a Backspace keydown, and
+    // that edit would delete the rest instead of reaching the shell.
     const IOS_REST = ' ';
     // Android: where the IME double-fires (Samsung Keyboard commits a tap
     // through composition and then sends the same character again as
@@ -4577,6 +4581,26 @@
     // anywhere else sends each key once, and a key repeated — held down, or
     // typed fast — is meant.
     const ANDROID = /Android/i.test(navigator.userAgent);
+    // MOBILE_IME: a phone's or a tablet's soft keyboard, iOS or Android. Both
+    // type through one path, the field mirror (the beforeinput handler below):
+    // each edit the keyboard makes is cancelled, applied to the field by the
+    // page, and what it changed is sent once, from that event. xterm never
+    // sends typed text on these devices. Its own path for a soft keyboard
+    // (keyCode 229) snapshots the field at the keydown and sends, from a
+    // timer, whatever was added since: when the page is busy (a redial, a
+    // slow phone) several keys land before the first timer runs, and each
+    // timer sends everything since its own snapshot, so "co" + "mma" reached
+    // the shell as "commamaands". Compositions (CJK, a swiped word, Samsung
+    // Keyboard's letters) stay xterm's, which sends each once on its commit.
+    const MOBILE_IME = APPLE_MOBILE || ANDROID;
+    // A composition is live (compositionstart until compositionend): the
+    // field is the keyboard's, and the mirror and its keydown handling stand
+    // down.
+    let mobileComposing = false;
+    // From a compositionend until the mirror has re-read the field: xterm
+    // sends the composed text in that time, and that send is the field's own,
+    // not out-of-band input that would make sendInput drop the mirror.
+    let imeCommitting = false;
     if (helperTA) {
       const isAppleMobile = APPLE_MOBILE;
       helperTA.setAttribute('autocorrect', 'off');
@@ -4639,7 +4663,6 @@
       let inSuspiciousComposition = false;
       let compositionFirstUpdateSeen = false;
       let compositionStartedCold = false;  // composition began with no recent typing → user speech/paste, not autocorrect
-      let iosComposing = false;            // iOS: a CJK composition is live — the mirror and keydown interference stand down
       const DUP_WINDOW_LETTER_MS = 60;     // letters: tight, so "letter" still types fast
       const DUP_WINDOW_PUNCT_MS = 80;      // punctuation: slightly wider; tighter than this lets Samsung dup-fires through, wider feels sluggish for deliberate ".." typing
       const PUNCT_RX = /^[.,!?;:'"\/\\(){}\[\]<>@#$%^&*\-_+=|`~]$/;
@@ -4685,12 +4708,12 @@
 
       document.addEventListener('keydown', (e) => {
         if (!isHelperTarget(e)) return;
-        if (isAppleMobile) {
-          // While a CJK composition is live, Enter CONFIRMS the composition and
+        if (MOBILE_IME) {
+          // While a composition is live, Enter CONFIRMS the composition and
           // Backspace edits it — neither is ours to touch. Clearing the field
           // here would destroy the half-composed word; stand down and let the
           // IME + xterm's CompositionHelper run it.
-          if (iosComposing) return;
+          if (mobileComposing) return;
           // Enter submits the line — the mirrored field is gone; xterm's own
           // keydown handling sends the '\r'.
           if (e.key === 'Enter') { imeField = ''; helperTA.value = ''; return; }
@@ -4699,24 +4722,24 @@
             // keydown (so the browser never edits the field and beforeinput
             // never fires) and emit its own \x7f — invisible to the mirror.
             e.stopPropagation();
+            // A phantom burst: Samsung Keyboard's Backspace keydowns (40 in
+            // under 40 ms, captured with ?debug=1) and iOS's before a
+            // dictation (sub-20 ms runs). A person's key, tapped or held, is
+            // 30 ms or more apart. Not a key: no edit, nothing sent.
+            const bnow = performance.now();
+            if (bnow - lastBackspaceCreditAt < BS_MIN_INTERVAL_MS) { e.preventDefault(); return; }
+            lastBackspaceCreditAt = bnow;
             if (imeField === '') {
               // Nothing mirrored for the browser to delete, but a real
               // backspace must still reach the shell (a TUI, a line that
               // predates this page, a hardware keyboard whose typed chars
-              // never enter the field). Same timing gate as elsewhere, so
-              // iOS's phantom pre-dictation Backspace bursts (sub-20ms runs,
-              // always with an empty field) leak at most one — and that one
-              // lands on an empty readline, where \x7f is a no-op.
-              const bnow = performance.now();
-              if (bnow - lastBackspaceCreditAt >= BS_MIN_INTERVAL_MS) {
-                lastBackspaceCreditAt = bnow;
-                realBackspacesPending++;
-                sendInput('\x7f', { ime: true });
-              }
+              // never enter the field).
+              realBackspacesPending++;
+              sendInput('\x7f', { ime: true });
               // The field is the mirror's to keep: whatever is left in it
               // (nothing, or text an abandoned mirror let go) becomes the
-              // rest, so a held key goes on repeating.
-              helperTA.value = IOS_REST;
+              // rest, so a held key goes on repeating (iOS, see IOS_REST).
+              helperTA.value = APPLE_MOBILE ? IOS_REST : '';
               e.preventDefault(); // no edit to perform; also stops a spurious empty delete event
             }
             // Text mirrored: let the browser's default edit run — the
@@ -4746,35 +4769,41 @@
       // dictation can't diff against stale text and backspace into the shell.
       helperTA.addEventListener('blur', () => { imeField = ''; });
 
-      // iOS CJK: a composition runs through xterm's CompositionHelper (the
-      // mirror stands down — see the beforeinput handler). iosComposing keeps
-      // the keydown handler's Enter/Backspace interference off while it's live;
-      // on commit, re-adopt whatever xterm left in the field as the mirror's
-      // model, a tick later so xterm's synchronous finalize/clear has already
-      // run. Without the resync, the next mirrored edit would diff against ''
-      // and re-send the composed text.
-      if (isAppleMobile) {
+      // A composition (CJK, a swiped word, Samsung Keyboard's letters) runs
+      // through xterm's CompositionHelper (the mirror stands down: see the
+      // beforeinput handler). mobileComposing keeps the keydown handler's
+      // Enter/Backspace interference off while it's live; on commit,
+      // re-adopt whatever xterm left in the field as the mirror's model, once
+      // xterm has sent the composed text (from a timer its own compositionend
+      // listener sets: two ticks on, whichever listener ran first). Without
+      // the resync, the next mirrored edit would diff against '' and re-send
+      // the composed text.
+      if (MOBILE_IME) {
         // What the field held that was never the line's (the rest, or text
         // an abandoned mirror let go) when a composition began on an empty
         // mirror: xterm sends only what was composed, so only that is the
         // line's.
         let compositionBase = '';
         helperTA.addEventListener('compositionstart', () => {
-          iosComposing = true;
+          mobileComposing = true;
           compositionBase = imeField === '' ? helperTA.value : '';
         });
         helperTA.addEventListener('compositionend', () => {
-          iosComposing = false;
-          setTimeout(() => {
+          mobileComposing = false;
+          imeCommitting = true;
+          setTimeout(() => setTimeout(() => {
+            imeCommitting = false;
+            if (mobileComposing) return; // the next composition began: its start re-reads the field
             const v = helperTA.value;
             if (compositionBase && v.startsWith(compositionBase)) {
               imeField = v.slice(compositionBase.length);
-              helperTA.value = imeField || IOS_REST;
+              if (APPLE_MOBILE && !imeField) helperTA.value = IOS_REST;
+              else if (helperTA.value !== imeField) helperTA.value = imeField;
             } else {
               imeField = v;
             }
             compositionBase = '';
-          }, 0);
+          }, 0), 0);
         });
       }
 
@@ -4783,32 +4812,98 @@
       document.addEventListener('beforeinput', (e) => {
         if (!isHelperTarget(e)) return;
 
-        // ── iOS: mirror the hidden field ──────────────────────────────────
-        // On iOS every edit — plain typing, voice dictation, and deletes —
-        // arrives as a beforeinput that rewrites the field. Dictation is why this
-        // exists (captured with ?debug=1&raw=1): it streams its running
-        // transcription, first REPLACING the field with the whole growing phrase
-        // ("Hello" → "Hello, how are?" → "Hello, how are you?"), then re-emitting
-        // it word by word ("hello," → "hello, how" → …). Forwarding each e.data
-        // verbatim makes the shell accumulate every partial. So we don't forward
-        // events at all: compute what the field BECOMES, diff it against what
-        // we've already shown (imeField), and send only backspaces-for-the-
-        // changed-tail plus the new tail — then preventDefault so xterm never
-        // sends, keeping the field as our own model. Android keeps the switch
-        // below (its autocorrect needs different, composition-based handling).
-        if (isAppleMobile) {
+        // ── A soft keyboard (MOBILE_IME): mirror the hidden field ─────────
+        // On iOS and Android every edit (plain typing, voice dictation, and
+        // deletes) arrives as a beforeinput that rewrites the field.
+        // Dictation is why this began (iOS, captured with ?debug=1&raw=1): it
+        // streams its running transcription, first REPLACING the field with
+        // the whole growing phrase ("Hello" → "Hello, how are?" → "Hello, how
+        // are you?"), then re-emitting it word by word ("hello," → "hello,
+        // how" → …). Forwarding each e.data verbatim makes the shell
+        // accumulate every partial. So we don't forward events at all:
+        // compute what the field BECOMES, diff it against what we've already
+        // shown (imeField), and send only backspaces-for-the-changed-tail plus
+        // the new tail, then preventDefault so xterm never sends, keeping the
+        // field as our own model. Each edit is sent once, from its own event:
+        // however late the page runs it, nothing else sends it (xterm's
+        // keyCode 229 snapshot is kept off these devices, see MOBILE_IME).
+        if (MOBILE_IME) {
           const t = e.inputType;
-          // A live CJK composition owns the field: its events mutate the
+          // What the input listener below does with this edit's input event:
+          // nothing, unless a branch here says.
+          mirrorSentEdit = false;
+          mirrorAfterEdit = '';
+          // A live composition owns the field: its events mutate the
           // textarea natively and xterm's CompositionHelper both tracks it and
           // emits the composed text on compositionend (mirroring the commit too
           // would send it twice). Stand down for the whole composition — the
-          // compositionend listener below resyncs the mirror afterwards. This
+          // compositionend listener above resyncs the mirror afterwards. This
           // MUST precede the invariant check: mid-composition the field
           // legitimately diverges from the mirror, and "correcting" it would
-          // wipe the user's half-composed word.
+          // wipe the user's half-composed word. An autocorrect composition
+          // (Samsung Keyboard, see inSuspiciousComposition) is cancelled where
+          // the browser lets it be; its commit is dropped in sendInput.
           if (e.isComposing || t === 'insertCompositionText' || t === 'insertFromComposition') {
+            if (inSuspiciousComposition && t === 'insertCompositionText') {
+              e.preventDefault();
+              e.stopPropagation();
+            }
             imeField = '';
             return;
+          }
+          // Undo and redo in a field the person never sees would edit text
+          // the shell already has: nothing to send, and the field kept.
+          if (t === 'historyUndo' || t === 'historyRedo') {
+            e.preventDefault();
+            e.stopPropagation();
+            return;
+          }
+          // Android: a replacement is the keyboard rewriting typed text on
+          // its own (Gboard ignores autocorrect="off", see the inputmode note
+          // above), never asked for, so it is dropped. iOS honours
+          // autocorrect="off": a replacement there is a suggestion the person
+          // tapped, and it is mirrored like any edit.
+          if (ANDROID && t === 'insertReplacementText') {
+            e.preventDefault();
+            e.stopPropagation();
+            return;
+          }
+          // The text the edit inserts. A paste into a textarea carries it in
+          // data; dataTransfer where a browser only fills that.
+          let data = e.data;
+          if (data == null && e.dataTransfer) { try { data = e.dataTransfer.getData('text/plain'); } catch (_) {} }
+          let source = 'key';
+          if (ANDROID && t === 'insertText' && data && !/[\r\n]/.test(data)) {
+            const now = performance.now();
+            // Samsung "smart punctuation": a single tap on `.`, `,`, `?`,
+            // etc. delivers MULTI-CHAR data: typically the punctuation
+            // followed by an auto-space (e.g. d=". "). Only the punctuation
+            // is the key. Longer multi-char insertText is paste (e.g.
+            // clipboard), left whole.
+            if (data.length > 1 && data.length <= 3 && PUNCT_RX.test(data[0])) {
+              data = data[0];
+              source = 'punct';
+            } else {
+              // Dup-fire (Samsung Keyboard): a single key tap commits via
+              // composition (compositionend d="?") and THEN immediately fires
+              // one OR MORE duplicate insertText d="?". Drop any insertText
+              // within the dup-window of such a commit with the same data.
+              // Don't refresh lastCommittedAt on a drop: Samsung sometimes
+              // fires multiple dups in sequence. Window is wider for
+              // punctuation than letters: punctuation dup-fires arrive ~80ms
+              // later; letters need a tight window so "letter" still types
+              // fast. Only after a commit that is followed by a duplicate (a
+              // composition's, a smart punctuation's): after an insertText of
+              // its own the same key again is the key typed again ("44",
+              // "((", a key held down) and is never dropped.
+              const dupWindow = PUNCT_RX.test(data) ? DUP_WINDOW_PUNCT_MS : DUP_WINDOW_LETTER_MS;
+              if ((lastCommitSource === 'composition' || lastCommitSource === 'punct') &&
+                  data === lastCommittedData && (now - lastCommittedAt) < dupWindow) {
+                e.preventDefault();
+                e.stopPropagation();
+                return;
+              }
+            }
           }
           let cur = helperTA.value;
           let a = helperTA.selectionStart, b = helperTA.selectionEnd;
@@ -4832,7 +4927,7 @@
           let next = null;
           if (t === 'insertText' || t === 'insertReplacementText' ||
               t === 'insertFromPaste' || t === 'insertFromDictation') {
-            next = cur.slice(0, a) + (e.data || '') + cur.slice(b);
+            next = cur.slice(0, a) + (data || '') + cur.slice(b);
           } else if (t === 'deleteContentBackward' || t === 'deleteContent') {
             // A collapsed-caret delete removes one CHARACTER, which in UTF-16
             // can be a surrogate pair (emoji) — slicing one code unit would
@@ -4850,20 +4945,38 @@
                              : cur.slice(0, a) + cur.slice(b);
           }
           if (t === 'insertLineBreak' || t === 'insertParagraph') {
-            // Return delivered as an EDIT (some iOS keyboards/flows emit this
-            // instead of — or in addition to — a keydown Enter). Submit the
-            // line deterministically: never let a literal newline into the
-            // field, send the CR ourselves, and start the next line fresh.
+            // Return delivered as an EDIT (some keyboards/flows emit this
+            // instead of, or in addition to, a keydown Enter; multi-line
+            // text from a keyboard arrives as text, a break, text, …). Submit
+            // the line deterministically: never let a literal newline into
+            // the field, send the CR ourselves, and start the next line fresh.
             e.preventDefault();
             e.stopPropagation();
             imeField = '';
             helperTA.value = '';
             sendInput('\r', { ime: true });
+            lastCommittedData = '\r';
+            lastCommittedAt = performance.now();
+            lastCommitSource = 'key';
             return;
           }
           if (next !== null) {
-            e.preventDefault();
-            e.stopPropagation();
+            if (e.cancelable) {
+              e.preventDefault();
+              e.stopPropagation();
+            }
+            // Line breaks inside the inserted text (a paste, a keyboard's
+            // multi-line insert): each is Enter (\r), as a shell takes it, and
+            // what follows the last one is the new line, the field's text.
+            let breaks = '';
+            const lines = next.split(/\r\n?|\n/);
+            if (lines.length > 1) {
+              const tail = lines.pop();
+              next = lines.shift();
+              breaks = '\r' + lines.map((l) => l + '\r').join('') + tail;
+              e.preventDefault();
+              e.stopPropagation();
+            }
             // Diff in CODEPOINTS, not UTF-16 code units: the shell deletes one
             // character per \x7f, so counting code units would send TWO
             // backspaces for one revised emoji and eat an extra real character.
@@ -4872,7 +4985,11 @@
             let common = 0;
             const min = Math.min(prevCP.length, nextCP.length);
             while (common < min && prevCP[common] === nextCP[common]) common++;
-            const recon = '\x7f'.repeat(prevCP.length - common) + nextCP.slice(common).join('');
+            let recon = '\x7f'.repeat(prevCP.length - common) + nextCP.slice(common).join('');
+            if (breaks) {
+              recon += breaks;
+              next = breaks.slice(breaks.lastIndexOf('\r') + 1);
+            }
             if (recon) {
               // Already sent by xterm's keydown path for this same keystroke?
               // Then this edit is its echo, not a second character. The field
@@ -4890,22 +5007,33 @@
               }
             }
             imeField = next;
-            // An emptied line leaves the rest behind, so a delete key held
-            // through the last mirrored character goes on into the shell's.
-            helperTA.value = next || IOS_REST;
-            try { helperTA.setSelectionRange(helperTA.value.length, helperTA.value.length); } catch (_) {}
-            lastCommittedData = e.data;
-            lastCommittedAt = performance.now();
+            if (e.defaultPrevented) {
+              // An emptied line leaves the rest behind (iOS, see IOS_REST),
+              // so a delete key held through the last mirrored character
+              // goes on into the shell's.
+              helperTA.value = next || (APPLE_MOBILE ? IOS_REST : '');
+              try { helperTA.setSelectionRange(helperTA.value.length, helperTA.value.length); } catch (_) {}
+            } else {
+              // An edit the browser would not let be cancelled makes the
+              // field `next` itself; its input event, already sent here, is
+              // kept from xterm (which would send it again).
+              mirrorSentEdit = true;
+            }
+            if (data) {
+              lastCommittedData = data;
+              lastCommittedAt = performance.now();
+              lastCommitSource = source;
+            }
             return;
           }
-          // Unhandled edit (composition, word-delete, undo/redo, …): abandon the
-          // mirror so we never diff against a stale model, and let xterm handle
-          // it. Field and mirror re-converge on the next mirrored edit or the
-          // compositionend resync.
-          imeField = '';
+          // Any other edit (a word deleted forward, a line deleted, a cut, …):
+          // the browser makes it, and the input event after it sends what it
+          // changed (mirrorAfterEdit), from the field as it then is.
+          mirrorAfterEdit = t;
           return;
         }
 
+        // A desktop keyboard (and its IME): xterm sends what is typed.
         switch (e.inputType) {
           case 'insertReplacementText':
           case 'insertFromComposition':
@@ -4920,79 +5048,47 @@
               e.stopPropagation();
             }
             return;
-          case 'insertLineBreak':
-          case 'insertParagraph':
-            // A line break the keyboard inserts as an edit (multi-line text
-            // from the keyboard arrives as text, a break, text, …). xterm
-            // only forwards insertText, so each break vanished and the lines
-            // ran together. Each one is Enter, the same \r the iOS path
-            // sends. A Return KEY never gets here: xterm sends it from the
-            // keydown and cancels it, so no edit follows.
-            if (ANDROID) {
-              e.preventDefault();
-              e.stopPropagation();
-              sendInput('\r');
-              lastCommittedData = '\r';
-              lastCommittedAt = performance.now();
-              lastCommitSource = 'key';
-            }
-            return;
           case 'insertText':
-            if (ANDROID && !e.isComposing && e.data && /[\r\n]/.test(e.data)) {
-              // The same line breaks inside one insertText: Enter each.
-              e.preventDefault();
-              e.stopPropagation();
-              sendInput(e.data.replace(/\r\n?|\n/g, '\r'));
+            if (!e.isComposing) {
               lastCommittedData = e.data;
               lastCommittedAt = performance.now();
-              lastCommitSource = 'key';
-              return;
-            }
-            if (!e.isComposing) {
-              const now = performance.now();
-              // Samsung "smart punctuation": a single tap on `.`, `,`,
-              // `?`, etc. delivers MULTI-CHAR data — typically the
-              // punctuation followed by an auto-space (e.g. d=". ").
-              // Strip everything after the first char and re-inject
-              // just the punctuation via sendInput. Longer multi-char
-              // insertText is paste (e.g. clipboard) — leave alone.
-              if (ANDROID && e.data && e.data.length > 1 && e.data.length <= 3 && PUNCT_RX.test(e.data[0])) {
-                e.preventDefault();
-                e.stopPropagation();
-                sendInput(e.data[0]);
-                lastCommittedData = e.data[0];
-                lastCommittedAt = now;
-                lastCommitSource = 'punct';
-                return;
-              }
-              // Dup-fire: a single key tap commits via composition
-              // (compositionend d="?") and THEN immediately fires one OR
-              // MORE duplicate insertText d="?". Block any insertText
-              // within the dup-window of an earlier commit with the same
-              // data. Don't refresh lastCommittedAt on a block — Samsung
-              // sometimes fires multiple dups in sequence. Window is
-              // wider for punctuation than letters: punctuation dup-fires
-              // arrive ~80ms later; letters need a tight window so
-              // "letter" still types fast.
-              // On Android only, and only after a commit that is followed
-              // by a duplicate (a composition's, a smart punctuation's):
-              // after an insertText of its own the same key again is the
-              // key typed again — "44", "((", a key held down — and is
-              // never dropped (a desktop keyboard lost them all).
-              const dupWindow = PUNCT_RX.test(e.data) ? DUP_WINDOW_PUNCT_MS : DUP_WINDOW_LETTER_MS;
-              if (ANDROID && (lastCommitSource === 'composition' || lastCommitSource === 'punct') &&
-                  e.data === lastCommittedData && (now - lastCommittedAt) < dupWindow) {
-                e.preventDefault();
-                e.stopPropagation();
-                return;
-              }
-              lastCommittedData = e.data;
-              lastCommittedAt = now;
               lastCommitSource = 'key';
             }
             return;
         }
       }, true);
+
+      // The input event after a mirrored edit the browser would not let be
+      // cancelled (mirrorSentEdit): already sent, so kept from xterm. After an
+      // edit the mirror has no model for (mirrorAfterEdit, see the
+      // beforeinput handler): send what it changed against the mirror, once.
+      // An input event of any other edit (one with no beforeinput, as
+      // Samsung Keyboard's phantom deletions) sends nothing.
+      let mirrorSentEdit = false;
+      let mirrorAfterEdit = '';
+      if (MOBILE_IME) {
+        document.addEventListener('input', (e) => {
+          if (!isHelperTarget(e)) return;
+          if (mirrorSentEdit) {
+            mirrorSentEdit = false;
+            e.stopPropagation();
+            return;
+          }
+          const ours = mirrorAfterEdit !== '' && mirrorAfterEdit === e.inputType;
+          mirrorAfterEdit = '';
+          if (!ours || mobileComposing) return;
+          const prevCP = Array.from(imeField);
+          const nextCP = Array.from(helperTA.value);
+          let common = 0;
+          const min = Math.min(prevCP.length, nextCP.length);
+          while (common < min && prevCP[common] === nextCP[common]) common++;
+          const recon = '\x7f'.repeat(prevCP.length - common) + nextCP.slice(common).join('').replace(/\r\n?|\n/g, '\r');
+          if (recon === '\x7f') realBackspacesPending++;
+          if (recon) sendInput(recon, { ime: true });
+          imeField = helperTA.value;
+          if (/[\r\n]/.test(imeField)) { imeField = ''; helperTA.value = ''; }
+        }, true);
+      }
 
       document.addEventListener('compositionstart', (e) => {
         if (!isHelperTarget(e)) return;
@@ -5056,7 +5152,7 @@
           clearTimeout(suppressTimer);
           suppressTimer = setTimeout(() => { suppressNextDataChunk = null; }, 200);
           suppressMultiCharUntil = performance.now() + SUSPICIOUS_DROP_MS;
-        } else if (ANDROID && e.data && /[\r\n]/.test(e.data)) {
+        } else if (MOBILE_IME && e.data && /[\r\n]/.test(e.data)) {
           // A composition carrying line breaks: xterm commits the field's
           // text as it is, \n and all, which a shell does not take as Enter.
           // Send it with each break as Enter (\r), and drop xterm's raw copy.
@@ -12679,15 +12775,15 @@
     async function sendInput(data, opts) {
       const now = performance.now();
       if (typeDiag) typeDiag.key(data.length);
-      // iOS field-mirror invalidation: input that didn't come through the
-      // mirror (keybar keys, Paste button, an upload's auto-pasted path)
+      // Field-mirror invalidation (MOBILE_IME): input that didn't come through
+      // the mirror (keybar keys, Paste button, an upload's auto-pasted path)
       // changes the shell line behind the mirror's back. Drop the model —
       // and the field text it mirrors — so a later dictation diffs against
       // reality instead of a stale line and can't emit backspaces for
       // characters that are no longer there. (opts.ime marks the mirror's
-      // own sends; xterm-originated sends on iOS are line-neutral except
-      // Enter, which the keydown handler already resets on.)
-      if (APPLE_MOBILE && imeField && !(opts && opts.ime)) {
+      // own sends; a composition's commit, sent by xterm, is the field's own
+      // text, which the mirror re-reads when it is sent.)
+      if (MOBILE_IME && imeField && !(opts && opts.ime) && !mobileComposing && !imeCommitting) {
         imeField = '';
         if (helperTA) { helperTA.value = ''; }
       }
@@ -13937,6 +14033,15 @@
     // Desktop keyboard shortcut. xterm.js's customKeyEventHandler runs
     // before the terminal processes the key, so we can intercept Cmd/Ctrl+F.
     term.attachCustomKeyEventHandler((ev) => {
+      // A soft keyboard's key (keyCode 229): what it types is the field
+      // mirror's to send, from its edit (see MOBILE_IME). xterm would
+      // snapshot the field here and send what was added by a timer, a second
+      // copy, and under load a copy of other keys too. Kept from xterm, which
+      // still scrolls to the bottom for a key typed, as it would have.
+      if (MOBILE_IME && ev.type === 'keydown' && ev.keyCode === 229) {
+        if (term.options.scrollOnUserInput) term.scrollToBottom();
+        return false;
+      }
       if (ev.type === 'keydown' && (ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'f') {
         ev.preventDefault();
         openFind();

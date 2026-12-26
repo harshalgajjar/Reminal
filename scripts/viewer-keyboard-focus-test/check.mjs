@@ -6,7 +6,18 @@ import { chromium } from 'playwright';
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
 const html = readFileSync('/t/index.html');
-http.createServer((q, r) => { const p = q.url.split('?')[0]; const a = /^\/assets\/([\w.-]+\.js)$/.exec(p); if (a) { let b; try { b = readFileSync('/t/assets/' + a[1]); } catch (_) { r.writeHead(404); return r.end(); } r.writeHead(200, { 'content-type': 'text/javascript' }); return r.end(b); } if (p === '/reload.js') { r.writeHead(200, { 'content-type': 'text/javascript' }); return r.end(readFileSync('/t/reload.js')); } r.writeHead(200, { 'content-type': 'text/html' }); r.end(html); }).listen(8099);
+// The built page's own files (assets/, vendor/ (xterm itself), reload.js, …)
+// as they are; any other path is the page.
+const TYPES = { js: 'text/javascript', css: 'text/css', json: 'application/json', woff2: 'font/woff2', png: 'image/png', svg: 'image/svg+xml', webmanifest: 'application/manifest+json' };
+http.createServer((q, r) => {
+  const p = q.url.split('?')[0];
+  const f = /^\/((?:[\w-]+\/)*[\w.-]+\.(\w+))$/.exec(p);
+  if (f && !f[1].includes('..') && TYPES[f[2]]) {
+    let b; try { b = readFileSync('/t/' + f[1]); } catch (_) { r.writeHead(404); return r.end(); }
+    r.writeHead(200, { 'content-type': TYPES[f[2]] }); return r.end(b);
+  }
+  r.writeHead(200, { 'content-type': 'text/html' }); r.end(html);
+}).listen(8099);
 const b = await chromium.launch();
 let fails = 0;
 const expect = (what, got, want) => {

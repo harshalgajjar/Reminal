@@ -6,7 +6,8 @@
 # desktop every key reaches the session — a key typed twice fast ("44",
 # "$(("), a key held down — and on Android the IME's double-fire (a tap
 # committed through composition, then the same character again as
-# insertText) is still dropped, and on iOS a held delete key keeps
+# insertText) is still dropped, on a phone (Android, iOS) soft-keyboard
+# keys behind a busy page are each sent once, and on iOS a held delete key keeps
 # repeating (the field never empty, its spaces kept, one \x7f per
 # Backspace). The page as served, no host behind it.
 # Needs docker; the browser runs in a Playwright container.
