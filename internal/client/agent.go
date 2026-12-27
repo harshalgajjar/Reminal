@@ -833,6 +833,8 @@ func NewAgentWith(version string, opts AgentOptions) (*Agent, error) {
 		// the EKE handshake on their next WS connection and pick up
 		// the new K transparently.
 		r := opts.Resume
+		// A restore and a hot restart (the shell kept, r.PTY) alike.
+		setLoginEnvSession(r.SessionID)
 		sessionKey, err := crypto.NewSessionKey()
 		if err != nil {
 			return nil, err
@@ -896,6 +898,7 @@ func NewAgentWith(version string, opts AgentOptions) (*Agent, error) {
 	if opts.Machine {
 		return newMachineAgent(version, opts.DaemonHost)
 	}
+	setLoginEnvSession(id)
 	pin, err := session.NewPIN(session.PINLength)
 	if err != nil {
 		return nil, err

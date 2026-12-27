@@ -18,8 +18,29 @@ import (
 var agentEnvNames = []string{"CLAUDE_CONFIG_DIR", "GEMINI_CLI_HOME", "PI_CODING_AGENT_DIR", "QWEN_HOME", "QWEN_RUNTIME_DIR", "PATH"}
 
 // loginEnv is the person's login shell's values of agentEnvNames, asked
-// once per process (session.LoginEnv); a test stands in for it.
-var loginEnv = sync.OnceValue(func() map[string]string { return session.LoginEnv(agentEnvNames...) })
+// once per process (session.LoginEnvOf), for the session this process is
+// the agent of (loginEnvSession): what its shell said when it last answered
+// only when the shell can't be asked now. A test stands in for it.
+var loginEnv = sync.OnceValue(func() map[string]string {
+	loginEnvSession.Lock()
+	id := loginEnvSession.id
+	loginEnvSession.Unlock()
+	return session.LoginEnvOf(id, agentEnvNames...)
+})
+
+// loginEnvSession is the session this process is the agent of (set as the
+// agent is made, setLoginEnvSession). None in the daemon, or a command.
+var loginEnvSession struct {
+	sync.Mutex
+	id string
+}
+
+// setLoginEnvSession says this process is session id's agent.
+func setLoginEnvSession(id string) {
+	loginEnvSession.Lock()
+	loginEnvSession.id = id
+	loginEnvSession.Unlock()
+}
 
 // agentEnv is variable name as the agents a person starts see it: this
 // process's when set here, else their login shell's. The daemon, and the
