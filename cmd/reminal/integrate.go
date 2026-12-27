@@ -717,7 +717,16 @@ func runIntegrate(args []string) error {
 	if home == "" {
 		return fmt.Errorf("no home directory: the agents' configs live there")
 	}
-	widenPATH(home)
+	// The start's heals (--heal-plugins, --heal-hooks) read and write the
+	// agents' files under home and use nothing looked up on PATH (a heal's
+	// agent versions are the session's word, never PATH's; the extension
+	// heal's checkIntegration sets Installed, which it never reads), so they
+	// ask no login shell for one: every session runs one as it starts, and a
+	// restart of them all had each ask its login shell at once. Setup,
+	// --check and --remove resolve the agents, and widen it.
+	if check || (!heal && !healPlugin) {
+		widenPATH(home)
+	}
 
 	// The browser (integrate_chrome.go) is set up with everything else, or
 	// alone as `reminal integrate chrome`; the person's consent, asked in
