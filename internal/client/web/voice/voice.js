@@ -33,6 +33,11 @@ const { $ } = panel;
 const log = (...a) => console.log('[voice]', ...a);
 
 let ctx, mic, stt, tts, speaker, wakeLock, starting = false;
+// The text model this run hears with, and how it was loaded ({w, m, stored,
+// model, gpu}); after a Stop it is kept (keptStt) until the words it owes
+// are in (talk.afterOwed), and a Start meanwhile with the same settings
+// takes it again.
+let sttRun = null, keptStt = null;
 // kept: this start's files are all stored here already (integrity.js), so
 // nothing should be downloaded and no download is shown, unless bytes do
 // come from the server after all (netAtStart: how many had, in this page,
@@ -107,7 +112,14 @@ function loadWorker(file, load, onMsg) {
     const w = new Worker(file, { type: 'module' });
     let ready = false;
     const kept = storedAnswer(T.storedAnswerMs);
-    w.onerror = (e) => reject(new Error(file + ' failed: ' + (e.message || 'error')));
+    // Once loaded, an error it did not catch (or a crash) is the worker
+    // lost: onMsg is told, as its requests will get no answer.
+    w.onerror = (e) => {
+      if (!ready) { reject(new Error(file + ' failed: ' + (e.message || 'error'))); return; }
+      if (e.preventDefault) e.preventDefault();
+      onMsg({ type: 'lost', message: file + ' failed: ' + (e.message || 'error') });
+    };
+    w.onmessageerror = () => { if (ready) onMsg({ type: 'lost', message: file + ': a message could not be read' }); };
     w.onmessage = ({ data: m }) => {
       if (m.type === 'progress') progress(file, m);
       else if (m.type === 'ready') { ready = true; kept.expect(); resolve({ w, m, stored: kept.answer }); }
@@ -128,8 +140,8 @@ async function loadModels(s) {
   // the workers this start runs with; all, those and a natural voice dropped as too slow.
   const stored = { ran: [], all: [] };
   const notes = [];
-  const hearing = loadWorker('stt-worker.js', { model: s.stt, gpu: s.gpu }, (m) => talk.onWords(m)).then(({ w, m, stored: kept }) => {
-    stt = w; stored.ran.push(kept); stored.all.push(kept); notes.push(`hearing ${m.device} (${(m.ms / 1000).toFixed(1)} s)`);
+  const hearing = (keptHearing(s) || loadWorker('stt-worker.js', { model: s.stt, gpu: s.gpu }, (m) => talk.onWords(m))).then(({ w, m, stored: kept }) => {
+    stt = w; sttRun = { w, m, stored: kept, model: s.stt, gpu: s.gpu }; stored.ran.push(kept); stored.all.push(kept); notes.push(`hearing ${m.device} (${(m.ms / 1000).toFixed(1)} s)`);
   });
   const voice = !natural ? Promise.resolve(notes.push('voice built-in')) : loadWorker('tts-worker.js', { v: s.who }, (m) => speaker.onWorker(m)).then(({ w, m, stored: kept }) => {
     let note = `Kokoro ${m.device}${m.device === 'wasm' ? (m.isolated ? ' multi-thread' : ' one thread') : ''}, ${m.speed.toFixed(1)}x real time (${(m.ms / 1000).toFixed(1)} s)`;
@@ -185,7 +197,7 @@ async function start() {
     if (refusal()) throw new Error('refused ' + refusal());
     mic.start();
     try { wakeLock = await navigator.wakeLock.request('screen'); } catch (_) {}
-    talk.start({ stt, speaker, turnModel, nods: () => panel.settings().nods });
+    talk.start({ stt, restartStt: restartHearing, speaker, turnModel, nods: () => panel.settings().nods });
     panel.startButton({ label: 'Stop', stop: true });
     panel.showRunning(true);
     startLevels({ agentLevel: talk.agentLevel, muted: () => talk.muted });
@@ -232,13 +244,48 @@ function stop() {
   panel.status('Stopped');
 }
 
-function shutDown() {
+// The text model a Stop kept, for a Start with the same settings; one with
+// other settings is ended (words it still owed go at their give-up).
+function keptHearing(s) {
+  const k = keptStt;
+  keptStt = null;
+  if (!k) return null;
+  if (k.model === s.stt && k.gpu === s.gpu) return Promise.resolve(k);
+  k.w.terminate();
+  return null;
+}
+
+// A new text model for the run whose one went wrong (talk's modelGone): the
+// same model and settings, loaded again. After a Stop it is kept for the
+// words still owed, as the old one was; a Close or another run lets it go.
+function restartHearing() {
+  const run = sttRun || keptStt, dead = run && run.w;
+  if (!run) return Promise.resolve(null);
+  log('hearing started again');
+  return loadWorker('stt-worker.js', { model: run.model, gpu: run.gpu }, (m) => talk.onWords(m)).then(({ w }) => {
+    // The run that still has the old one: this one, kept by a Stop, or taken
+    // again by a Start since.
+    const now = [sttRun, keptStt].find((r) => r && r.w === dead);
+    if (!now) { w.terminate(); return null; }
+    now.w = w;
+    if (now === sttRun) stt = w;
+    return w;
+  });
+}
+
+// closing: the frame is torn down, and the text model goes now. Otherwise
+// (Stop) it is kept until the words it owes are in, then ended.
+function shutDown(closing = false) {
   // Its destroy may be async and refuse when stopped as it was starting.
   try { const r = mic && mic.destroy(); if (r && r.catch) r.catch(() => {}); } catch (_) {}
   try { wakeLock && wakeLock.release(); } catch (_) {}
   kept = false;
   if (speaker) speaker.close();
-  [stt, tts].forEach((w) => w && w.terminate());
+  if (tts) tts.terminate();
+  const k = sttRun;
+  sttRun = null;
+  if (k && closing) k.w.terminate();
+  else if (k) { keptStt = k; talk.afterOwed(() => { if (keptStt === k) { keptStt = null; k.w.terminate(); } }); }
   try { ctx && ctx.close(); } catch (_) {}
   mic = stt = tts = speaker = wakeLock = null;
   spoke = false; misses = 0;
@@ -321,6 +368,13 @@ async function switchToNatural() {
 const typing = (e) => e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT';
 $('go').addEventListener('click', () => (talk.running ? stop() : start()));
 $('close').addEventListener('click', () => send('close')); // voice stays on until Stop
+// The frame torn down (its page left or reloaded): everything goes now,
+// words still owed with it, and nothing is sent after.
+window.addEventListener('pagehide', () => {
+  talk.close();
+  if (keptStt) { keptStt.w.terminate(); keptStt = null; }
+  if (sttRun || tts || mic || speaker) shutDown(true);
+});
 $('hold').addEventListener('pointerdown', (e) => { e.preventDefault(); talk.holdDown(); });
 ['pointerup', 'pointercancel', 'pointerleave'].forEach((ev) => $('hold').addEventListener(ev, talk.holdUp));
 $('mute').addEventListener('click', talk.toggleMute);
