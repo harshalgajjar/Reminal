@@ -42,7 +42,7 @@ const STATUS = {
 const show = (k) => panel.status(...STATUS[k]);
 
 // ---------- state ----------
-let stt, speaker, turnModel, nods;      // set by start()
+let stt, speaker, turnModel, nods, restartStt; // set by start()
 export let running = false;
 export let muted = false;
 let holding = false, ducked = false;
@@ -66,10 +66,15 @@ let cutLate = null;                       // one judged talked over, still taken
 let beforeCut = [];                       // what you said up to stopping for a cut-in: sent with your next turn
 
 export function start(deps) {
-  ({ stt, speaker, turnModel, nods } = deps);
+  // restartStt: a new text model, for one gone wrong (modelGone).
+  ({ stt, speaker, turnModel, nods, restartStt } = deps);
   running = true;
   you = 'quiet'; hot = 0; preRoll = []; frames = []; partsSent = 0;
   show('listening');
+  // Words a Stop kept go on: to this model, or (one let go) to a new one.
+  if (restarting && stt === goneStt) stt = null; // the one gone wrong: its new one is on the way
+  else if (inModel && inModel.w !== stt) modelGone('another text model');
+  nextAsk();
 }
 
 // Another voice from here on (the device's own could not speak): a reply
@@ -86,11 +91,25 @@ export function lineUnheard(r, text) {
   send('unheard', { text });
 }
 
+// Stop: nothing more is heard, but what was said before it is kept. The
+// turn being said ends here, and every turn's words still owed come in as
+// ever (shown, and sent), or go at their give-up; the text model is kept
+// until then (afterOwed).
 export function stop() {
   held = []; heldRow = null; cutIn = null; cutNote = ''; cutLate = null; beforeCut = [];
   running = false;
+  if (you !== 'quiet' && !ducked) endTurn(now(), 'Stop');
+  if (liveRow) { liveRow.remove(); liveRow = null; } // talk over its voice: dropped, as ever
+  you = 'quiet'; partialBusy = false; liveAsk = null;
   if (reply) cutOff(now(), { quietly: true });
   muted = holding = false;
+}
+
+// Close (the frame torn down): stopped, and every word still owed is let
+// go with its row; nothing is sent after.
+export function close() {
+  stop();
+  letGoOwed();
 }
 
 // The agent's voice can be heard now (not merely a reply under way: it works
@@ -201,11 +220,134 @@ function learnYourLevel() {
 }
 
 // ---------- words ----------
-// Finals asked for and not back yet, by utterance and how much speech they
-// cover: each turn gets its own words, however late they come.
+// Words still owed: finals asked for and not back yet, by utterance and how
+// much speech they cover, so each turn gets its own words, however late they
+// come. This is their one owner. A final ends exactly once (finalIn): in its
+// words, or in none when the text model failed or never answered. After
+// Stop they still come, as Stop keeps what was said; at Close every one
+// still owed is let go (letGoOwed). A row shown "(hearing)" for a turn or a
+// part waits on its final through whenHeard, and ends with it.
 const finals = new Map();
 let latest = null;      // the newest final of the current utterance
 let settled = null;     // {id, len, text}: the start of the utterance already transcribed
+
+// Asks for the words of audio, under key (utterance:speech covered). The
+// same stretch asked for again while its words are on the way is the same
+// final: a second one replaced the first, and what waited on it was lost.
+function askFinal(key, id, voiced, audio, more = {}) {
+  const had = finals.get(key);
+  if (had) return had;
+  const f = { id, voiced, text: null, ms: 0, waiting: [], rows: [], before: '', len: 0, ...more };
+  finals.set(key, f);
+  // A text model that never answers (stuck, or behind for good) still ends it.
+  f.giveUp = setTimeout(() => finalIn(key, '', 0), T.finalGiveUpMs + T.finalGiveUpPerSec * audio.length / 16000);
+  transcribe({ id: 'f' + key, key, final: true, voiced, audio });
+  return f;
+}
+
+// The text model is given one request at a time, in order. Sent together,
+// requests all run in it at once (transformers.js takes a step of each in
+// turn), each holding its memory and none finishing first: on a phone,
+// talked to faster than it hears, that runs it out of memory. So they wait
+// here: finals oldest first, then live text, only the newest of it and only
+// while its utterance is still being said.
+const waiting = [];     // finals not yet sent
+let liveAsk = null;     // the live text not yet sent
+let inModel = null;     // the request the text model has now, and which model (w)
+let restarting = false, goneStt = null; // a new model on the way, for this one gone wrong
+function transcribe(job) {
+  if (job.final) waiting.push(job); else liveAsk = job;
+  nextAsk();
+}
+function nextAsk() {
+  if (inModel || !stt) return;
+  // A final given up on, or let go at Close, is not asked for after all.
+  while (waiting.length && !finals.has(waiting[0].key)) waiting.shift();
+  if (liveAsk && (liveAsk.id !== 'p' + uttId || you === 'quiet')) { liveAsk = null; partialBusy = false; }
+  const job = waiting.shift() || liveAsk;
+  if (!job) return;
+  if (job === liveAsk) liveAsk = null;
+  inModel = job; job.w = stt;
+  job.stuck = setTimeout(() => { if (inModel === job) modelGone('no answer in time'); }, T.sttStuckMs + T.sttStuckPerSec * job.audio.length / 16000);
+  stt.postMessage({ type: 'transcribe', id: job.id, voiced: job.voiced, final: job.final, audio: job.audio });
+}
+// Its answer to the request it had: the next one goes.
+function answered(m) {
+  if (inModel && inModel.id === m.id) { clearTimeout(inModel.stuck); inModel = null; }
+}
+// A request that will get no answer: a final in no words.
+function unanswered(job) {
+  clearTimeout(job.stuck);
+  if (job.final) finalIn(job.key, '', 0); else partialBusy = false;
+}
+
+// The text model is gone: its worker crashed or was killed (voice.js says
+// 'lost'), a run failed (transformers.js then fails every later one, as its
+// run chain stays failed), or it is stuck on a request. The request it had
+// ends; a new model is started and the rest go to it, while running, or
+// after Stop while words are still owed (Stop keeps what was said).
+function modelGone(why) {
+  const job = inModel, gone = job ? job.w : stt;
+  inModel = null;
+  if (job) unanswered(job);
+  if (gone !== stt || restarting) { nextAsk(); return; } // one already let go
+  console.warn('stt gone:', why);
+  stt = null; goneStt = gone;
+  try { if (gone) gone.terminate(); } catch (_) {}
+  if (!restartStt || (!running && !finals.size)) { noneHeard(); return; }
+  restarting = true;
+  // (A Start meanwhile with other settings brings its own model: that one is used.)
+  const back = (w) => { restarting = false; if (w && !stt) stt = w; if (stt) nextAsk(); else noneHeard(); };
+  restartStt().then(back, (e) => { console.warn('stt not started again:', e && e.message); back(null); });
+}
+// No text model to hear with: every word still owed ends, in none.
+function noneHeard() {
+  waiting.length = 0; liveAsk = null; partialBusy = false;
+  for (const key of [...finals.keys()]) finalIn(key, '', 0);
+  noneOwed();
+}
+
+// A final's words are in ('' for none). Only the first answer counts; one
+// let go at Stop, or already in, takes nothing.
+function finalIn(key, text, ms) {
+  const f = finals.get(key);
+  if (!f) return;
+  finals.delete(key);
+  clearTimeout(f.giveUp);
+  f.text = (f.before ? f.before + ' ' : '') + text;
+  f.ms = ms; f.rows = [];
+  if (text && f.id === uttId) settled = { id: f.id, len: f.len, text: f.text };
+  f.waiting.splice(0).forEach((go) => go());
+  noneOwed();
+}
+
+// Once no words are owed: f, once (voice.js ends the text model a Stop kept).
+let whenNoneOwed = null;
+export function afterOwed(f) { whenNoneOwed = f; noneOwed(); }
+function noneOwed() {
+  if (finals.size || !whenNoneOwed) return;
+  const f = whenNoneOwed;
+  whenNoneOwed = null;
+  f();
+}
+
+// A row shown "(hearing)" (or its live text) until f's words are in: then
+// use(text) ends it, showing them or removing it. Let go at Stop, it goes.
+function whenHeard(f, row, use) {
+  if (f.text != null) { use(f.text); return; }
+  f.rows.push(row);
+  f.waiting.push(() => use(f.text));
+}
+
+// Close: every final still owed is let go, with every row waiting on one.
+// Words that come after find nothing: no row comes back, nothing is sent.
+function letGoOwed() {
+  for (const f of finals.values()) { clearTimeout(f.giveUp); f.waiting = []; f.rows.splice(0).forEach((r) => r.remove()); }
+  finals.clear();
+  waiting.length = 0; liveAsk = inModel = null;
+  latest = settled = null;
+  noneOwed();
+}
 
 // Only the audio after what is settled is transcribed again, so a long
 // thought with pauses costs no more at its end than its last part. It joins
@@ -226,40 +368,35 @@ function latestFinal() { return latest && latest.id === uttId && latest.voiced =
 
 function requestFinal() {
   const id = uttId, rest = unsettledJoin(id);
-  const f = { id, voiced: voicedMs, text: null, ms: 0, waiting: [], before: rest.before, len: rest.total };
-  latest = f;
-  finals.set(id + ':' + voicedMs, f);
-  stt.postMessage({ type: 'transcribe', id: 'f' + id + ':' + voicedMs, final: true, audio: rest.audio });
-  return f;
+  latest = askFinal(id + ':' + voicedMs, id, voicedMs, rest.audio, { before: rest.before, len: rest.total });
+  return latest;
 }
 
 function maybeTranscribeLive(t) {
   const every = ducked ? T.partialEveryMsOverlap : T.partialEveryMs;
-  if (you !== 'talking' || silenceMs !== 0 || partialBusy || t - lastPartialT < every || frames.length <= 8) return;
+  // Live text still waiting for the text model is brought up to date; one it
+  // has is answered first.
+  if (you !== 'talking' || silenceMs !== 0 || (partialBusy && !liveAsk) || t - lastPartialT < every || frames.length <= 8) return;
   partialBusy = true; lastPartialT = t;
   const rest = unsettledJoin(uttId);
   liveBefore = rest.before;
   const a = rest.audio.length > T.partialMaxSamples ? rest.audio.subarray(rest.audio.length - T.partialMaxSamples) : rest.audio;
-  stt.postMessage({ type: 'transcribe', id: 'p' + uttId, voiced: voicedMs, final: false, audio: a });
+  transcribe({ id: 'p' + uttId, final: false, voiced: voicedMs, audio: a });
 }
 
 export function onWords(m) {
+  if (m.type === 'lost') { modelGone(m.message || 'lost'); return; }
+  answered(m);
   if (m.type === 'error') {
     console.warn('stt', m.message);
     partialBusy = false;
     // A final that failed is a stretch with no words: the turn it ends still ends.
-    if (typeof m.id === 'string' && m.id[0] === 'f') onWords({ type: 'text', id: m.id, final: true, text: '', ms: 0 });
+    if (typeof m.id === 'string' && m.id[0] === 'f') finalIn(m.id.slice(1), '', 0);
+    modelGone(m.message);
     return;
-  }
-  if (!m.final) { live(m); return; }
-  const [id, voiced] = m.id.slice(1).split(':').map(Number);
-  const f = finals.get(id + ':' + voiced);
-  if (!f) return;
-  finals.delete(id + ':' + voiced);
-  f.text = (f.before ? f.before + ' ' : '') + m.text;
-  f.ms = m.ms;
-  if (m.text && id === uttId) settled = { id, len: f.len, text: f.text };
-  f.waiting.splice(0).forEach((go) => go());
+  } else if (!m.final) live(m);
+  else finalIn(m.id.slice(1), m.text, m.ms);
+  nextAsk();
 }
 
 function live(m) {
@@ -287,8 +424,7 @@ function endTurn(t, why) {
   const row = liveRow || panel.pendingRow();
   liveRow = null;
   const f = latestFinal() || requestFinal();
-  const take = () => turnTaken({ text: (f.text || '').trim(), voiced: f.voiced, ms: f.ms, why, parts, endT, decidedT, row });
-  if (f.text != null) take(); else f.waiting.push(take);
+  whenHeard(f, row, (text) => turnTaken({ text: text.trim(), voiced: f.voiced, ms: f.ms, why, parts, endT, decidedT, row }));
 }
 
 function turnTaken({ text, voiced, ms, why, parts, endT, decidedT, row }) {
@@ -300,13 +436,14 @@ function turnTaken({ text, voiced, ms, why, parts, endT, decidedT, row }) {
     row.remove();
     // Long talk sent in parts still needs its end, or the agent waits for more.
     if (parts) toAgent('said', '(that is all)');
+    if (!running) return; // stopped since: nothing is said or shown for it
     // Nothing new from you: what it said meanwhile is said now.
     releaseHeld(!parts);
     if (recentCut && now() - cutReply.at < T.resumeNothingMs) { goOn('it was nothing'); return; }
     show('listening');
     return;
   }
-  if (recentCut && (GO_ON.test(text) || (wordsOf(text).length <= 2 && wordsOf(text).every((w) => BACKCHANNEL.has(w))))) {
+  if (running && recentCut && (GO_ON.test(text) || (wordsOf(text).length <= 2 && wordsOf(text).every((w) => BACKCHANNEL.has(w))))) {
     panel.setRowText(row, text);
     releaseHeld(false);
     goOn('you said go on');
@@ -314,6 +451,8 @@ function turnTaken({ text, voiced, ms, why, parts, endT, decidedT, row }) {
   }
   panel.setRowText(row, text);
   panel.setRowNote(row, `turn ended by ${why}${parts ? `, after ${parts} ${parts === 1 ? 'part' : 'parts'} sent while you talked` : ''}; final text took ${ms} ms`);
+  // Said before Stop, its words in after: it goes, with no reply to wait for here.
+  if (!running) { toAgent('said', text); return; }
   releaseHeld(false); // it answers what you said; what it said meanwhile stays on screen
   replyTo({ endT, decidedT, textT: now(), why, text, row });
 }
@@ -339,8 +478,8 @@ function sendPart(why) {
   liveRow = null;
   const f = requestFinal();
   log('part', why, (f.len / 16000).toFixed(1) + ' s');
-  f.waiting.push(() => {
-    const text = (f.text || '').trim();
+  whenHeard(f, row, (words) => {
+    const text = words.trim();
     if (!hasWords(text)) { row.remove(); return; }
     panel.setRowText(row, text);
     panel.setRowNote(row, 'sent while you were still talking');
@@ -773,15 +912,9 @@ function stopForCutIn(c) {
     panel.setRowNote(row, 'said before it cut in; sent with your next turn. What you said after it was dropped.');
     beforeCut.push(text);
   };
+  // A final of its own, by the length of audio it covers.
   if (!before.length) keep('');
-  else {
-    // A final of its own, by the length of audio it covers.
-    const id = uttId, key = id + ':' + -upTo;
-    const f = { id, voiced: -upTo, text: null, ms: 0, waiting: [], before: '', len: 0 };
-    finals.set(key, f);
-    f.waiting.push(() => keep(f.text));
-    stt.postMessage({ type: 'transcribe', id: 'f' + key, final: true, audio: endInSilence(joinFrames(before)) });
-  }
+  else whenHeard(askFinal(uttId + ':' + -upTo, uttId, -upTo, endInSilence(joinFrames(before))), row, keep);
   you = 'quiet'; frames = []; preRoll = []; uttId++; voicedMs = 0; silenceMs = 0;
   settled = null; latest = null; liveBefore = ''; checked = rechecked = finalStarted = thinking = false;
 }

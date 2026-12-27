@@ -25,6 +25,10 @@ export const T = {
   partialEveryMs: 300, partialEveryMsPhone: 600,
   partialEveryMsOverlap: 100, // while the agent talks, the words decide quickly
   partialMaxSamples: 320000,  // live text covers the last 20 s at most
+  finalGiveUpMs: 20000,       // a turn's words not back by then, plus
+  finalGiveUpPerSec: 2000,    // this much per second of its speech: given up on, as no words
+  sttStuckMs: 12000,          // the text model with one request this long, plus
+  sttStuckPerSec: 1000,       // this much per second of its audio: stuck, and started again
 
   // Long talk, sent to the agent in parts as it goes on.
   partEverySec: 12,           // a part at a pause once this much talk is in
