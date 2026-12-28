@@ -106,12 +106,15 @@ function log() {
   return l;
 }
 
-// A turn's row: who, what was said, and a line about it.
-export function addRow(kind) {
+// A turn's row: who, what was said, and a line about it. who: a name other
+// than the agent's, for a row someone else said. tag: a word the caller
+// reads back from keptTurns, if any.
+export function addRow(kind, who, tag) {
   const d = document.createElement('div');
   d.className = 'turn ' + kind;
+  if (tag) d.dataset.tag = String(tag);
   d.innerHTML = '<div class="who"></div><div class="txt"></div><div class="t"></div>';
-  d.querySelector('.who').textContent = kind === 'you' ? 'You' : agentName; // a session's name is text, never markup
+  d.querySelector('.who').textContent = kind === 'you' ? 'You' : (who && String(who).trim().slice(0, 60)) || agentName; // a name is text, never markup
   log().appendChild(d);
   return d;
 }
@@ -120,6 +123,7 @@ export function addRow(kind) {
 export function pendingRow() { const r = addRow('you'); setRowText(r, '(hearing)', 'partial'); return r; }
 export function setRowText(row, text, style = '') { const x = row.querySelector('.txt'); x.textContent = text; x.className = 'txt' + (style ? ' ' + style : ''); }
 export function setRowNote(row, text) { row.querySelector('.t').textContent = text; }
+export function removeRow(row) { row.remove(); }
 // The agent's words, with what has been heard so far set apart.
 export function setRowHeard(row, heard, rest) {
   const x = row.querySelector('.txt');
@@ -134,11 +138,33 @@ export function setRowCut(row, heard) {
   x.innerHTML = '<span class="said"></span> <span class="cut">(you cut it off here)</span>';
   x.querySelector('.said').textContent = heard || '(nothing yet)';
 }
-export function addDivider(text) {
+// kind 'session': voice talks to someone else from here (keptTurns stops there).
+export function addDivider(text, kind) {
   const d = document.createElement('div');
   d.className = 'turn switch';
+  if (kind) d.dataset.kind = String(kind);
   d.textContent = text;
   log().appendChild(d);
+}
+
+// The rows kept of the conversation with whom voice talks to now: those
+// after the last 'session' divider, oldest first, each {kind: 'you' or
+// 'agent', text, tag}. A row still being heard or written (partial) is left
+// out; a reply cut off keeps what was said of it.
+export function keptTurns() {
+  const out = [];
+  const kids = [...$('log').children];
+  for (let i = kids.length - 1; i >= 0; i--) {
+    const d = kids[i];
+    if (/\bswitch\b/.test(d.className)) { if (d.dataset.kind === 'session') break; continue; }
+    const m = /\bturn (you|agent)\b/.exec(d.className);
+    const x = m && d.querySelector('.txt');
+    if (!x || /\bpartial\b/.test(x.className)) continue;
+    const cut = x.querySelector('.cut') ? x.querySelector('.said') : null;
+    const text = String((cut || x).textContent || '').trim();
+    if (text) out.unshift({ kind: m[1], text, tag: d.dataset.tag || '' });
+  }
+  return out;
 }
 
 // The conversation follows its newest words (a reply fills in after its row

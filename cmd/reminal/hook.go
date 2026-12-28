@@ -19,12 +19,14 @@ package main
 // that ever fires, so getting this split right is what keeps the signal useful.
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"reminal/internal/client"
 	"reminal/internal/session"
@@ -50,6 +52,7 @@ func runHook(args []string) error {
 	var state, failure string
 	var bg *session.Background // what it still has running in the background, if it said
 	var keepScheduled bool     // said nothing of the jobs set to run later
+	var turnVerb string        // done: the turn's final text, for voice (turnTextVerb)
 	switch arg {
 	case "working", "input", "done":
 		// The state is fixed; what the payload adds is which conversation the
@@ -73,6 +76,7 @@ func runHook(args []string) error {
 			// done, and still at work in the background.
 			bg = hookBackground(payload, "")
 			hookDebugBackground(id, arg, bg)
+			turnVerb = turnTextVerb(payload)
 		}
 		state = arg
 	case "failed":
@@ -160,9 +164,57 @@ func runHook(args []string) error {
 	// on a still screen shows as ended at once. An agent too old to know the
 	// verb, or gone, reads it the next time its screen moves.
 	if rec, err := session.ReadActiveByID(id); err == nil && rec.PID > 0 {
+		if turnVerb != "" {
+			// The turn's final text, before the turn shows as ended: to
+			// the viewers listening by voice, unspoken, when the turn
+			// answered a line said out loud (internal/client/speech.go).
+			// Never written down. An agent too old for the verb answers an error,
+			// which changes nothing.
+			_, _ = sendControl(rec.PID, turnVerb, hookNudgeWait)
+		}
 		_, _ = sendControl(rec.PID, "attn", hookNudgeWait)
 	}
 	return nil
+}
+
+// turnTextMax caps the turn's final text sent to the session, in bytes, so
+// the control line and the message to the viewers stay small.
+const turnTextMax = 8 << 10
+
+// turnText is the agent's final text for the turn, from its turn-end
+// payload: Claude Code's and Qwen Code's Stop carry last_assistant_message,
+// Gemini CLI's AfterAgent prompt_response. Empty when it names none. Capped
+// at turnTextMax bytes, on a character boundary.
+func turnText(payload []byte) string {
+	var p struct {
+		LastAssistantMessage any `json:"last_assistant_message"`
+		PromptResponse       any `json:"prompt_response"`
+	}
+	if json.Unmarshal(payload, &p) != nil {
+		return ""
+	}
+	t, _ := p.LastAssistantMessage.(string)
+	if strings.TrimSpace(t) == "" {
+		t, _ = p.PromptResponse.(string)
+	}
+	t = strings.TrimSpace(t)
+	if len(t) > turnTextMax {
+		t = t[:turnTextMax]
+		for len(t) > 0 && !utf8.ValidString(t) {
+			t = t[:len(t)-1]
+		}
+	}
+	return t
+}
+
+// turnTextVerb is the control line that hands the session the turn's final
+// text ("turntext <base64>"), or "" when the payload has none.
+func turnTextVerb(payload []byte) string {
+	t := turnText(payload)
+	if t == "" {
+		return ""
+	}
+	return "turntext " + base64.StdEncoding.EncodeToString([]byte(t))
 }
 
 // subagentTurn says a payload is one of the agent's own subagents taking a

@@ -187,8 +187,9 @@ var forwardableTypes = map[protocol.MessageType]bool{
 	// relay while working through the hosted one, which inspects nothing and
 	// so cannot leave a type behind.
 	protocol.TypeNotify: true, protocol.TypeDownload: true,
-	// Voice: what the agent says, and what a viewer said back (speech.go).
-	protocol.TypeSpeech: true, protocol.TypeSpeechIn: true,
+	// Voice: what the agent says, and what a viewer said back (speech.go);
+	// a voice turn's final text, unspoken.
+	protocol.TypeSpeech: true, protocol.TypeSpeechIn: true, protocol.TypeTurnText: true,
 	// Asking the person for a key (request_secret). They ride inside sealed
 	// frames in practice; listed so this relay matches the hosted one.
 	protocol.TypeSecretAsk: true, protocol.TypeSecretSeen: true,

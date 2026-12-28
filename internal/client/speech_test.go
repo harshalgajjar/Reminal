@@ -1,7 +1,10 @@
 package client
 
 import (
+	"bufio"
+	"encoding/base64"
 	"encoding/json"
+	"net"
 	"regexp"
 	"strings"
 	"sync"
@@ -9,6 +12,7 @@ import (
 	"time"
 
 	"reminal/internal/crypto"
+	"reminal/internal/protocol"
 )
 
 func speechAgent(t *testing.T) (*Agent, *[]string, *sync.Mutex) {
@@ -302,5 +306,198 @@ func TestHostInfoSaysVoiceIsHere(t *testing.T) {
 	}
 	if info.Voice == nil || !*info.Voice {
 		t.Fatalf("host_info voice: %v (%s)", info.Voice, raw)
+	}
+}
+
+// turnAgent is a speech agent whose clock stands still, and whose lines to
+// say and turn texts are kept, not sent.
+func turnAgent(t *testing.T) (a *Agent, turns func() []turnTextOut, said func() []string, voice func(kind, text string)) {
+	t.Helper()
+	a, typed, mu := speechAgent(t)
+	a.speech.now = func() time.Time { return time.Unix(1000, 0) }
+	var smu sync.Mutex
+	var sent []string
+	var tt []turnTextOut
+	a.speech.out = func(o speechOut) error {
+		smu.Lock()
+		defer smu.Unlock()
+		if o.Text != "" {
+			sent = append(sent, o.Text)
+		}
+		return nil
+	}
+	a.speech.turnOut = func(o turnTextOut) error {
+		smu.Lock()
+		defer smu.Unlock()
+		tt = append(tt, o)
+		return nil
+	}
+	turns = func() []turnTextOut {
+		smu.Lock()
+		defer smu.Unlock()
+		return append([]turnTextOut(nil), tt...)
+	}
+	said = func() []string {
+		smu.Lock()
+		defer smu.Unlock()
+		return append([]string(nil), sent...)
+	}
+	// voice types one line said out loud and waits for its Return.
+	voice = func(kind, text string) {
+		t.Helper()
+		mu.Lock()
+		want := len(*typed) + 2
+		mu.Unlock()
+		speechIn(t, a, map[string]any{"kind": kind, "text": text})
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			mu.Lock()
+			n := len(*typed)
+			mu.Unlock()
+			if n >= want {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s %q: not typed with its Return", kind, text)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	return a, turns, said, voice
+}
+
+// A turn that answered a line said out loud, with no speak call: its final
+// text goes to the viewers once, as written, spoke=false, and nothing of it
+// is spoken by this side.
+func TestTurnTextSentOnceAfterVoiceLine(t *testing.T) {
+	a, turns, said, voice := turnAgent(t)
+	speechIn(t, a, map[string]any{"kind": "listening", "on": true})
+	voice("said", "what time is it")
+	text := "It is **noon**.\n\n```\ndate\n```"
+	if got := a.handleTurnText(text); got != TurnTextSent {
+		t.Fatalf("handleTurnText: %q", got)
+	}
+	a.handleTurnText("A second turn end.") // a queued line's turn: not this line's
+	if got := turns(); len(got) != 1 || got[0].Text != text || got[0].Spoke {
+		t.Fatalf("turn texts %+v, want one, as written, spoke=false", got)
+	}
+	if s := said(); len(s) != 0 {
+		t.Fatalf("said %q: a turn's text is not spoken here", s)
+	}
+	// The next line said gets its own.
+	voice("said", "and the date")
+	a.handleTurnText("It is the first.")
+	if got := turns(); len(got) != 2 || got[1].Text != "It is the first." {
+		t.Fatalf("turn texts %+v", got)
+	}
+}
+
+// speak was called since the line said: still sent, with spoke=true (the
+// page decides); the next line starts without it.
+func TestTurnTextSpokeWhenSpeakCame(t *testing.T) {
+	a, turns, _, voice := turnAgent(t)
+	speechIn(t, a, map[string]any{"kind": "listening", "on": true})
+	voice("said", "what time is it")
+	if got, _ := a.speak("Noon."); got != SpeakSpoken {
+		t.Fatalf("speak: %q", got)
+	}
+	if got := a.handleTurnText("It is noon."); got != TurnTextSent {
+		t.Fatalf("handleTurnText: %q", got)
+	}
+	voice("said", "thanks")
+	a.handleTurnText("You are welcome.")
+	got := turns()
+	if len(got) != 2 || !got[0].Spoke || got[1].Spoke {
+		t.Fatalf("turn texts %+v, want spoke true then false", got)
+	}
+}
+
+// Nothing is sent for a turn no line said out loud began (typed by hand),
+// while no viewer listens, or after a part only (not meant to be answered).
+func TestTurnTextNotSentWithoutVoiceLineOrListener(t *testing.T) {
+	a, turns, _, voice := turnAgent(t)
+	speechIn(t, a, map[string]any{"kind": "listening", "on": true})
+	if got := a.handleTurnText("Typed by hand."); got != "" {
+		t.Fatalf("no voice line: %q", got)
+	}
+
+	voice("said", "what time is it")
+	speechIn(t, a, map[string]any{"kind": "listening", "on": false})
+	if got := a.handleTurnText("It is noon."); got != "" {
+		t.Fatalf("voice off: %q", got)
+	}
+	// Voice on again: that line's turn is over.
+	speechIn(t, a, map[string]any{"kind": "listening", "on": true})
+	a.handleTurnText("It is noon.")
+
+	voice("part", "so the first thing is")
+	if got := a.handleTurnText("Go on."); got != "" {
+		t.Fatalf("after a part: %q", got)
+	}
+	voice("said", "what time is it")
+	voice("part", "and also")
+	a.handleTurnText("Noted.")
+	if got := turns(); len(got) != 0 {
+		t.Fatalf("turn texts %+v, want none", got)
+	}
+}
+
+// The text sent is capped at turnTextMax bytes, on a whole character.
+func TestTurnTextCapped(t *testing.T) {
+	a, turns, _, voice := turnAgent(t)
+	speechIn(t, a, map[string]any{"kind": "listening", "on": true})
+	voice("said", "explain")
+	long := strings.Repeat("é", turnTextMax) // twice the cap, in bytes
+	a.handleTurnText(long)
+	got := turns()
+	if len(got) != 1 {
+		t.Fatalf("turn texts: %d", len(got))
+	}
+	if n := len(got[0].Text); n == 0 || n > turnTextMax || !strings.HasPrefix(long, got[0].Text) {
+		t.Fatalf("%d bytes sent, cap %d", n, turnTextMax)
+	}
+}
+
+// The control verb: "turntext <base64 of the text>", through the control
+// socket's own dispatch.
+func TestTurnTextControlDecodesBase64(t *testing.T) {
+	a, turns, _, voice := turnAgent(t)
+	if _, err := a.handleTurnTextControl("%%%"); err == nil {
+		t.Fatal("bad base64 accepted")
+	}
+	speechIn(t, a, map[string]any{"kind": "listening", "on": true})
+	voice("said", "what time is it")
+	c1, c2 := net.Pipe()
+	go a.handleControlConn(c2)
+	_, _ = c1.Write([]byte("turntext " + base64.StdEncoding.EncodeToString([]byte("It is noon.")) + "\n"))
+	reply, _ := bufio.NewReader(c1).ReadString('\n')
+	c1.Close()
+	if reply != "ok "+TurnTextSent+"\n" {
+		t.Fatalf("turntext replied %q", reply)
+	}
+	if got := turns(); len(got) != 1 || got[0].Text != "It is noon." {
+		t.Fatalf("turn texts %+v", got)
+	}
+}
+
+// What goes to the viewers is a "turn_text" message carrying
+// {"text","spoke"}, the names the page reads (app.js).
+func TestTurnTextGoesAsItsOwnMessage(t *testing.T) {
+	raw, err := json.Marshal(turnTextOut{Text: "It is noon.", Spoke: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != `{"text":"It is noon.","spoke":true}` {
+		t.Fatalf("payload %s", raw)
+	}
+	if protocol.TypeTurnText != "turn_text" {
+		t.Fatalf("type %q", protocol.TypeTurnText)
+	}
+	js, err := webIndex.ReadFile("web/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(js), "case 'turn_text':") || !strings.Contains(string(js), "payload.spoke") {
+		t.Fatal("app.js does not read turn_text {text, spoke}")
 	}
 }

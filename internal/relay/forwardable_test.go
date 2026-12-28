@@ -33,6 +33,8 @@ func TestForwardableTypesCoverAgentViewerFeatures(t *testing.T) {
 		protocol.TypeWebRTCAnswer, protocol.TypeWebRTCICE,
 		// voice: what the agent says, and what a viewer said back
 		protocol.TypeSpeech, protocol.TypeSpeechIn,
+		// a voice turn's final text, unspoken
+		protocol.TypeTurnText,
 		// asking the person for a key (request_secret)
 		protocol.TypeSecretAsk, protocol.TypeSecretSeen,
 		protocol.TypeSecretAnswer, protocol.TypeSecretDone,

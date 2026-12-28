@@ -303,6 +303,15 @@ func (a *Agent) handleControlConn(conn net.Conn) {
 			return
 		}
 		_, _ = fmt.Fprintln(conn, "ok", status)
+	case strings.HasPrefix(line, "turntext "):
+		// `reminal hook done`: the turn's final text, to the viewers
+		// (unspoken) when the turn answered a line said out loud.
+		status, err := a.handleTurnTextControl(strings.TrimPrefix(line, "turntext "))
+		if err != nil {
+			_, _ = fmt.Fprintln(conn, "error:", err)
+			return
+		}
+		_, _ = fmt.Fprintln(conn, strings.TrimSpace("ok "+status))
 	case strings.HasPrefix(line, "browser "):
 		// The MCP browser_* tools: this session asks the person's Chrome,
 		// through the daemon's browser hub (browserd.go), as itself.

@@ -4,7 +4,12 @@
 package main
 
 import (
+	"encoding/base64"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"reminal/internal/session"
 )
@@ -80,5 +85,57 @@ func TestQuoteExeFor(t *testing.T) {
 		if got := quoteExeFor(c.exe, c.goos); got != c.want {
 			t.Errorf("quoteExeFor(%q, %q) = %q, want %q", c.exe, c.goos, got, c.want)
 		}
+	}
+}
+
+// The turn's final text is read from the turn-end payload: Claude Code's
+// and Qwen Code's Stop (last_assistant_message), Gemini CLI's AfterAgent
+// (prompt_response). It goes to the session as "turntext <base64>"; a
+// payload with no text sends no verb.
+func TestTurnTextFromPayload(t *testing.T) {
+	for _, f := range []string{"claude-stop.json", "qwen-stop.json"} {
+		b, err := os.ReadFile(filepath.Join("testdata", "scheduled", f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := turnText(b); got != "Scheduled." {
+			t.Errorf("%s: turnText %q, want %q", f, got, "Scheduled.")
+		}
+		if got, want := turnTextVerb(b), "turntext "+base64.StdEncoding.EncodeToString([]byte("Scheduled.")); got != want {
+			t.Errorf("%s: verb %q, want %q", f, got, want)
+		}
+	}
+
+	// Gemini CLI's AfterAgent input (packages/core/src/hooks/types.ts,
+	// AfterAgentInput): the base fields, prompt, prompt_response.
+	gemini := `{"session_id":"s1","transcript_path":"/root/.gemini/tmp/x/chats/s1.json","cwd":"/w","hook_event_name":"AfterAgent","timestamp":"2026-12-28T10:00:00.000Z","prompt":"[voice] what time is it","prompt_response":"It is noon.","stop_hook_active":false}`
+	if got := turnText([]byte(gemini)); got != "It is noon." {
+		t.Errorf("gemini: turnText %q", got)
+	}
+	both := `{"last_assistant_message":"From Stop.","prompt_response":"From AfterAgent."}`
+	if got := turnText([]byte(both)); got != "From Stop." {
+		t.Errorf("both fields: %q", got)
+	}
+
+	for _, p := range []string{
+		`{"hook_event_name":"Stop","stop_hook_active":false}`,
+		`{"hook_event_name":"Stop","last_assistant_message":"  \n "}`,
+		`{"last_assistant_message":42}`,
+		`not json`,
+		``,
+	} {
+		if got := turnText([]byte(p)); got != "" {
+			t.Errorf("%q: turnText %q, want none", p, got)
+		}
+		if got := turnTextVerb([]byte(p)); got != "" {
+			t.Errorf("%q: verb %q, want none", p, got)
+		}
+	}
+
+	// Capped at turnTextMax bytes, whole characters only.
+	long := strings.Repeat("é", 6000)
+	got := turnText([]byte(`{"last_assistant_message":"` + long + `"}`))
+	if len(got) == 0 || len(got) > turnTextMax || !utf8.ValidString(got) || !strings.HasPrefix(long, got) {
+		t.Errorf("long text: %d bytes, valid %v", len(got), utf8.ValidString(got))
 	}
 }
