@@ -983,7 +983,7 @@ export function sessionSwitched(id, name) {
     [r.ackTimer, r.endTimer, r.pulseTimer].forEach(clearTimeout);
     speaker.cancel(r);
   }
-  panel.addDivider(`Now talking to ${(name || '').trim() || id || 'another session'}`);
+  panel.addDivider(`Now talking to ${(name || '').trim() || id || 'another session'}`, 'session');
   if (running && you === 'quiet' && !muted) show('listening');
 }
 

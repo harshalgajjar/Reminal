@@ -211,6 +211,12 @@ const (
 	// MCP speak tool, for a viewer that has voice on (internal/client/
 	// speech.go). Payload after decrypt is JSON: {"text": "..."}.
 	TypeSpeech MessageType = "speech"
+	// TypeTurnText is agent→viewer: the agent's final text for a turn that
+	// answered a line said out loud, sent while a viewer listens by voice,
+	// unspoken (internal/client/speech.go). Payload after decrypt is JSON:
+	// {"text": "...", "spoke": bool}, spoke = the agent spoke with the speak
+	// tool in that turn. The page decides what to do with it.
+	TypeTurnText MessageType = "turn_text"
 	// TypeSpeechIn is viewer→agent, from a viewer with voice on. Data =
 	// encrypted JSON {"kind":"listening","on":bool} (voice on, sent every
 	// few seconds), {"kind":"said","text":"..."} (typed into the session

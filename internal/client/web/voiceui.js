@@ -23,6 +23,9 @@
 //                                 the agent's state and the session's name
 //   reminalVoice.speech(text, notice)  a line the agent said with the speak
 //                                 tool, or why what was said was not typed in
+//   reminalVoice.turnText(text, spoke)  a voice turn's final text, unspoken:
+//                                 passed to window.reminalVoiceAddOn.turnText
+//                                 when there is one, else nothing
 //   reminalVoice.sessionChanged() the session shown is about to change
 //   reminalVoice.busy()           voice is in use (the tour waits for it)
 //   reminalVoice.hush(yes)        a sheet asking for a key is open: nothing
@@ -382,6 +385,15 @@
       if (!frame) return;
       if (typeof notice === 'string' && notice) toFrame({ t: 'notice', why: notice.slice(0, 20) });
       else if (typeof t === 'string' && t) toFrame({ t: 'speak', text: t });
+    },
+    // The agent's final text for a turn that answered something said out
+    // loud, and whether it spoke with speak in that turn. Voice on this
+    // device says nothing of it (what the agent says comes by speech); an
+    // add-on (window.reminalVoiceAddOn) with a turnText function gets it.
+    turnText(text, spoke) {
+      const addOn = window.reminalVoiceAddOn;
+      if (!addOn || typeof addOn.turnText !== 'function' || typeof text !== 'string' || !text) return;
+      try { addOn.turnText(text, !!spoke); } catch (_) {}
     },
     // Voice goes with the session shown: what you say next is typed into
     // that one, and the reply of the one left is not read out over it.

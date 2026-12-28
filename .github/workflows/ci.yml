@@ -250,6 +250,12 @@ jobs:
       - name: Test the key bar host-clipboard paste button
         run: node --test scripts/window-paste-keybar.test.mjs
 
+      # A voice turn's final text (turn_text) reaches an add-on's turnText,
+      # and voice on the device says nothing of it (app.js's turn_text case
+      # and voiceui.js against a stand-in page): plain Node.
+      - name: Test the voice turn text
+        run: node --test scripts/voice-turn-text.test.mjs
+
       # The viewer build stamps the preload names into build.json and
       # precompresses the page and scripts; this checks the build script's
       # hashing, compression, size caps and preload markers: plain Node.

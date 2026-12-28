@@ -12,6 +12,7 @@ package client
 //	viewer → agent  TypeSpeechIn {"kind":"unheard","text":"..."} a line its voice could not say
 //	agent → viewer  TypeSpeech   {"text":"..."}                  say this
 //	agent → viewer  TypeSpeech   {"notice":"asking"}             what they said was not typed in, and why
+//	agent → viewer  TypeTurnText {"text":"...","spoke":false}    a turn's final text, unspoken (below)
 //
 // Said words are typed only where they can do nothing but reach an agent as
 // a message (speech_gate.go): never at a permission prompt, into a shell, or
@@ -23,6 +24,13 @@ package client
 // over the agent until they have said what they wanted (their next words).
 // Recognising speech and the voice itself run in the viewer, on the person's
 // device; only text comes here.
+//
+// As an agent's turn ends, `reminal hook done` hands this process the turn's
+// final text ("turntext <base64>"). For a turn that followed a line said out
+// loud, while a viewer listens, it goes to the viewers unspoken as
+// TypeTurnText, with whether the agent spoke with speak in that turn
+// (handleTurnText); the page decides what, if anything, to do with it.
+// Nothing of it is kept.
 
 import (
 	"encoding/base64"
@@ -30,6 +38,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"reminal/internal/protocol"
 )
@@ -102,11 +111,18 @@ type speechState struct {
 	// spoken; told to the agent on its next speak.
 	voiceless bool
 	unheard   string
+	// voiceAt: when the last line said out loud was sent to the agent
+	// (zero: none waits for an answer). spoke: the agent said a line with
+	// speak since then. At the turn's end, its final text goes to the
+	// viewers only for a line said out loud (handleTurnText).
+	voiceAt time.Time
+	spoke   bool
 
-	now      func() time.Time      // tests: the clock (nil: time.Now)
-	typeKeys func([]byte) error    // tests: what would be typed (nil: into the PTY)
-	blocked  func() string         // tests: what is in front (nil: speechBlocked reads it)
-	out      func(speechOut) error // tests: what is sent to the viewers (nil: toListeners)
+	now      func() time.Time        // tests: the clock (nil: time.Now)
+	typeKeys func([]byte) error      // tests: what would be typed (nil: into the PTY)
+	blocked  func() string           // tests: what is in front (nil: speechBlocked reads it)
+	out      func(speechOut) error   // tests: what is sent to the viewers (nil: toListeners)
+	turnOut  func(turnTextOut) error // tests: a turn's text sent (nil: toViewersTurnText)
 }
 
 func (s *speechState) clock() time.Time {
@@ -169,6 +185,48 @@ func (s *speechState) spokeAgain() {
 	defer s.mu.Unlock()
 	s.cut, s.heard = false, ""
 	s.listenUntil = s.clock().Add(speechListenFor)
+}
+
+// voiceLine notes a line said out loud about to be sent to the agent: its
+// turn has not been answered with speak yet.
+func (s *speechState) voiceLine() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.voiceAt, s.spoke = s.clock(), false
+}
+
+// noVoiceLine notes that no line said out loud waits for an answer: a part
+// of long talk was sent (not to be answered), or the line was not sent.
+func (s *speechState) noVoiceLine() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.voiceAt = time.Time{}
+}
+
+// spokeLine notes the agent said a line.
+func (s *speechState) spokeLine() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.spoke = true
+}
+
+// takeTurn reports whether a turn's end answers a line said out loud, and
+// whether speak was called since that line. Each such line is taken once.
+func (s *speechState) takeTurn() (ok, spoke bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.voiceAt.IsZero() {
+		return false, false
+	}
+	s.voiceAt = time.Time{}
+	return true, s.spoke
+}
+
+// listening reports whether a viewer listens by voice now.
+func (s *speechState) listening() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.clock().Before(s.listenUntil)
 }
 
 // maySpeak is what speak would answer if it did not send: SpeakSpoken when
@@ -273,8 +331,9 @@ func (a *Agent) handleSpeechIn(data string) {
 		marker := speechMarkSaid
 		if in.Kind == speechPart {
 			marker = speechMarkPart
+			a.speech.noVoiceLine()
 		}
-		a.typeSpoken(marker + text)
+		a.typeSpoken(marker+text, in.Kind == speechSaid)
 	}
 }
 
@@ -284,7 +343,10 @@ func (a *Agent) handleSpeechIn(data string) {
 // but reach an agent (speechBlocked), asked twice: before the words, and
 // before the Return, which a prompt drawn in between would take as its
 // answer. The viewers are told when the words were not typed, or not sent.
-func (a *Agent) typeSpoken(line string) {
+// answer: a line said out loud, which the agent's turn answers (its final
+// text then goes to the viewers, handleTurnText); noted just before its
+// Return, so before the turn it starts can end.
+func (a *Agent) typeSpoken(line string, answer bool) {
 	body, tail, err := PrepareInjectKeysSplit(line, true)
 	if err != nil {
 		return
@@ -307,7 +369,12 @@ func (a *Agent) typeSpoken(line string) {
 			a.speechNotice(speechUnsent) // the words are in the box, not sent
 			return
 		}
-		_ = typ(tail)
+		if answer {
+			a.speech.voiceLine()
+		}
+		if typ(tail) != nil && answer {
+			a.speech.noVoiceLine()
+		}
 	}()
 }
 
@@ -331,6 +398,7 @@ func (a *Agent) speak(text string) (string, error) {
 	if err := send(speechOut{Text: text}); err != nil {
 		return "", err
 	}
+	a.speech.spokeLine()
 	if u := a.speech.takeUnheard(); u != "" {
 		return SpeakSpokenUnheard + " " + u, nil
 	}
@@ -367,4 +435,78 @@ func (a *Agent) handleSpeakControl(b64 string) (string, error) {
 		return "", err
 	}
 	return a.speak(string(raw))
+}
+
+// turnTextMax caps the turn's text sent to the viewers, in bytes.
+const turnTextMax = 8 << 10
+
+// TurnTextSent is what the control verb "turntext" answers when the turn's
+// text went to the viewers.
+const TurnTextSent = "sent"
+
+// turnTextOut is what TypeTurnText carries: the agent's final text for a
+// turn that answered a line said out loud, as written (the page decides
+// what of it to say), and whether the agent spoke with speak in that turn.
+type turnTextOut struct {
+	Text  string `json:"text"`
+	Spoke bool   `json:"spoke"`
+}
+
+// handleTurnText is told the agent's final text as its turn ends (`reminal
+// hook done`). For a turn that followed a line said out loud, while a viewer
+// listens by voice, the text goes to the viewers as a TypeTurnText message,
+// unspoken, with whether speak was called since that line. Once per line
+// said; nothing is kept. Answers TurnTextSent when it was sent, else "".
+func (a *Agent) handleTurnText(text string) string {
+	ok, spoke := a.speech.takeTurn()
+	if !ok || !a.speech.listening() {
+		return ""
+	}
+	text = capUTF8(strings.TrimSpace(text), turnTextMax)
+	if text == "" {
+		return ""
+	}
+	send := a.toViewersTurnText
+	if a.speech.turnOut != nil {
+		send = a.speech.turnOut
+	}
+	if send(turnTextOut{Text: text, Spoke: spoke}) != nil {
+		return ""
+	}
+	return TurnTextSent
+}
+
+// toViewersTurnText sends one TypeTurnText message to the viewers,
+// encrypted with the session key as speech is.
+func (a *Agent) toViewersTurnText(out turnTextOut) error {
+	payload, err := json.Marshal(out)
+	if err != nil {
+		return err
+	}
+	enc, err := a.box.Encrypt(payload)
+	if err != nil {
+		return err
+	}
+	return a.toViewers(protocol.Message{Type: protocol.TypeTurnText, Data: enc})
+}
+
+// capUTF8 keeps at most max bytes of s, ending on a whole character.
+func capUTF8(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	s = s[:max]
+	for len(s) > 0 && !utf8.ValidString(s) {
+		s = s[:len(s)-1]
+	}
+	return s
+}
+
+// handleTurnTextControl is the control verb: "turntext <base64 of the text>".
+func (a *Agent) handleTurnTextControl(b64 string) (string, error) {
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(b64))
+	if err != nil {
+		return "", err
+	}
+	return a.handleTurnText(string(raw)), nil
 }

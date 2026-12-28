@@ -22,7 +22,7 @@ export const FORWARDABLE_TYPES: ReadonlySet<string> = new Set([
   "app_list", "app_open",
   "host_info", "new_session",
   "notify", "download",
-  "speech", "speech_in",
+  "speech", "speech_in", "turn_text",
   "secret_ask", "secret_seen", "secret_answer", "secret_done",
   "window_notes", "window_note_act",
   "upload", "upload_ack",

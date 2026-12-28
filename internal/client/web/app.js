@@ -12418,6 +12418,18 @@
           } catch (_) {}
           break;
         }
+        case 'turn_text': {
+          // The agent's final text for a turn that answered something said
+          // out loud, unspoken, and whether it spoke with speak in that turn:
+          // to voice, which leaves it to an add-on, if one is there.
+          if (!cryptoKey) break;
+          try {
+            const bytes = await decrypt(cryptoKey, msg.data);
+            const payload = JSON.parse(new TextDecoder().decode(bytes));
+            if (window.reminalVoice && reminalVoice.turnText) reminalVoice.turnText(String(payload.text || ''), !!payload.spoke);
+          } catch (_) {}
+          break;
+        }
         case 'secret_ask':
         case 'secret_done': {
           // An agent asking for a key, and how that ended. Only as sealed
