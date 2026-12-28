@@ -44,6 +44,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-hearing-'));
 const copy = (name, to) => fs.writeFileSync(path.join(tmp, to), fs.readFileSync(path.join(frame, name), 'utf8').replace(/from '\.\/([\w-]+)\.js'/g, "from './$1.mjs'"));
 copy('tuning.js', 'tuning.mjs');
 copy('speakable.js', 'speakable.mjs');
+copy('barge.js', 'barge.mjs');
 copy('conversation.js', 'conversation.mjs');
 fs.writeFileSync(path.join(tmp, 'level.mjs'), 'export function micFrame() {}\n');
 fs.writeFileSync(path.join(tmp, 'bridge.mjs'), 'export const sent = [];\nexport function send(t, d = {}) { sent.push({ t, ...d }); }\n');

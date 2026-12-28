@@ -1,0 +1,38 @@
+// Talking over the agent's reply: what you said over it decides what it
+// does. Its own words back through the mic are an echo (it goes on, its voice
+// back up), a short backchannel ("yeah", "mm-hm") only dips its voice, and a
+// stop word or a sentence stops it. One rule for every voice the frame runs
+// (conversation.js on this device, and any other engine), so a reply is
+// talked over the same way whoever says it.
+import { T } from './tuning.js';
+
+export const BACKCHANNEL = new Set(['yeah', 'yes', 'yep', 'yup', 'mm', 'mhm', 'mmhmm', 'mmhm', 'hmm', 'uhhuh', 'uh', 'huh', 'okay', 'ok', 'right', 'sure', 'cool', 'nice', 'alright', 'true', 'exactly', 'got', 'it', 'i', 'see', 'go', 'on', 'oh', 'ah', 'great', 'wow']);
+export const STOP_WORDS = new Set(['stop', 'wait', 'no', 'hold', 'pause', 'hang', 'quiet', 'shush', 'enough', 'cancel', 'actually', 'hey', 'sorry', 'but']);
+export const COMMON = new Set(['the', 'a', 'an', 'of', 'to', 'in', 'on', 'and', 'or', 'is', 'it', 'its', 'i', 'you', 'this', 'that', 'for', 'with', 'be', 'are', 'was', 'so', 'but', 'my', 'your', 'me', 'we', 'at', 'as', 'all']);
+// What the panel says while its voice is dipped under yours.
+export const DUCKED_STATUS = ['Hearing you (lowered its voice)', 'duck'];
+export const wordsOf =(s) => s.toLowerCase().replace(/[^a-z' ]/g, ' ').replace(/'/g, '').split(/\s+/).filter(Boolean);
+
+// bargeOf: what words said over a reply mean. text: what was heard so far;
+// voicedMs: how long you have talked over it; recent: the reply's words
+// heard in the last few seconds (a Set), or null when not known.
+//   'none'  no words yet
+//   'echo'  its own words back through the mic: not you
+//   'back'  a backchannel: its voice only dips
+//   'stop'  a stop word, or a sentence (two words or more, with enough
+//           speech in them): it stops
+//   'wait'  words, but not yet enough to tell
+export function bargeOf(text, voicedMs, recent) {
+  let w = wordsOf(String(text || '').replace(/-/g, ''));
+  w = w.filter((x, i) => x !== w[i - 1]); // the text model loops on a fraction of a second ("list list list")
+  if (!w.length) return 'none';
+  if (recent) {
+    const meaningful = [...new Set(w.filter((x) => !COMMON.has(x)))];
+    if (meaningful.length >= 2 && meaningful.filter((x) => recent.has(x)).length / meaningful.length >= 0.6) return 'echo';
+  }
+  if (w.length <= 3 && w.every((x) => BACKCHANNEL.has(x))) return 'back';
+  // The first instant of a word reads as almost anything: a sentence counts
+  // once there is enough speech in it.
+  if (STOP_WORDS.has(w[0]) || (w.length >= 2 && voicedMs >= T.overlapWordsMs)) return 'stop';
+  return 'wait';
+}

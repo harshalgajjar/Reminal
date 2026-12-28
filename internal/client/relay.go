@@ -117,6 +117,7 @@ var copiedHeaders = map[string]map[string]string{
 	"voice/level.js":        voiceHeaders,
 	"voice/speaker.js":      voiceHeaders,
 	"voice/conversation.js": voiceHeaders,
+	"voice/barge.js":        voiceHeaders,
 	// The page's guard for its own scripts: at a fixed path, unhashed, so it
 	// loads even when the build the page names is gone.
 	"reload.js": {"Cache-Control": "no-cache"},
