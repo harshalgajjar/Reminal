@@ -24,7 +24,9 @@
 
   .head { display:flex; align-items:center; gap:8px; padding:8px 6px 4px 12px; }
   .head h1 { font-size:13px; font-weight:600; margin:0; }
-  #state { flex:1; min-width:0; font-size:12px; color:var(--dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; transition:color .15s ease; }
+  /* A long status (what to do when hearing stops) wraps onto a second line on
+     a phone rather than being cut off before its last words. */
+  #state { flex:1; min-width:0; font-size:12px; line-height:1.35; color:var(--dim); overflow-wrap:anywhere; transition:color .15s ease; }
   #state::before { content:"·"; margin-right:6px; color:var(--dim); }
   [data-s="listen"] #state { color:var(--fg); }
   [data-s="hear"] #state { color:var(--okfg); }

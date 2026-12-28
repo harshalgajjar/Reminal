@@ -4,7 +4,7 @@
 // predates voice (host_info without "voice"), a tap opens nothing and says
 // why. The page is served alone: the session is stood in for by calling
 // what app.js calls on host_info.
-import { chromium } from 'playwright';
+import { chromium, devices } from 'playwright';
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
 // The page as built (/t) and the voice frame's files (/v), in the container;
@@ -240,6 +240,50 @@ for (const [size, opts, mic] of SIZES) {
   await page.mouse.click(200, 400);
   await page.waitForTimeout(300);
   check((await note()) === '', `${size}: the next tap puts it away`);
+  await ctx.close();
+}
+// A long status on a phone (a Pixel 7) is read whole: it wraps onto a second
+// line, never cut off with "..." before what to do. The texts are the frame's
+// own: hearing gone for good (conversation.js) and the mic taken away
+// (voice.js), each set as the frame sets it (panel.status).
+{
+  const ctx = await b.newContext({ ...devices['Pixel 7'] });
+  await ctx.addInitScript(() => { try { localStorage.setItem('reminal-tour-v1', 'done'); } catch (_) {} });
+  const page = await ctx.newPage();
+  await page.goto('http://127.0.0.1:8099/');
+  await page.evaluate(() => {
+    sendWin = () => {};
+    sessionId = 'TESTSESS';
+    document.body.classList.add('connected');
+    reminalVoice.hostInfo({ attn: '', voice: true });
+  });
+  await page.click('#voice-btn');
+  const fh = await page.waitForSelector('#voice-panel iframe');
+  const fr = await fh.contentFrame();
+  await fr.waitForSelector('#log');
+  const deaf = /deaf: \['([^']+)'/.exec(readFileSync(V + '/conversation.js', 'utf8'))[1];
+  const taken = /panel\.status\('(The microphone[^']+)'\)/.exec(readFileSync(V + '/voice.js', 'utf8'))[1];
+  for (const [what, text] of [['hearing gone', deaf], ['mic taken', taken]]) {
+    await fr.evaluate(async (t) => { (await import('/voice/panel.js')).status(t); }, text);
+    await page.waitForTimeout(800); // the panel takes its new height
+    const got = await fr.evaluate(() => {
+      const el = document.getElementById('state'), n = el.firstChild, t = n.textContent;
+      const r = document.createRange();
+      r.setStart(n, t.lastIndexOf(' ') + 1); r.setEnd(n, t.length);
+      const w = r.getBoundingClientRect(), e = el.getBoundingClientRect();
+      return { text: el.textContent, sw: el.scrollWidth, cw: el.clientWidth, ellipsis: getComputedStyle(el).textOverflow === 'ellipsis' && getComputedStyle(el).whiteSpace === 'nowrap',
+        inEl: w.left >= e.left - 0.5 && w.right <= e.right + 0.5 && w.top >= e.top - 0.5 && w.bottom <= e.bottom + 0.5,
+        word: { left: w.left, right: w.right, top: w.top, bottom: w.bottom }, frameW: innerWidth, frameH: innerHeight };
+    });
+    const fb = await fh.boundingBox();
+    const vp = page.viewportSize();
+    const L = fb.x + got.word.left, R = fb.x + got.word.right, T = fb.y + got.word.top, B = fb.y + got.word.bottom;
+    const inView = L >= 0 && R <= vp.width && T >= 0 && B <= vp.height && R <= fb.x + fb.width + 0.5 && B <= fb.y + fb.height + 0.5 && got.word.right <= got.frameW + 0.5 && got.word.bottom <= got.frameH + 0.5;
+    check(got.text === text, `Pixel 7, ${what}: the status is "${text}" (${JSON.stringify(got.text)})`);
+    check(got.sw <= got.cw && !got.ellipsis, `Pixel 7, ${what}: none of it is cut off (scrollWidth ${got.sw}, clientWidth ${got.cw}, ellipsis ${got.ellipsis})`);
+    check(got.inEl && inView, `Pixel 7, ${what}: its last word is in sight (${JSON.stringify({ L, R, T, B, frame: fb, vp })})`);
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/status-pixel7-${what.replace(' ', '-')}.png` });
+  }
   await ctx.close();
 }
 await b.close(); srv.close();
