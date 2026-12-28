@@ -47,6 +47,7 @@ Other agents, and these with no box on screen, are typed into as before.
 | `voice.js` | Entry point: loads the models, starts and stops, wires the panel and the viewer's messages to the conversation. |
 | `conversation.js` | Turn-taking: when the person has finished, replies, talking over each other, held lines, cut-ins. |
 | `speaker.js` | The agent's voice behind one interface: Kokoro, or the device's own speech synthesis. |
+| `barge.js` | Talking over a reply: what you said over it decides whether it is an echo, a backchannel that only dips its voice, or a stop. One rule for every voice the frame runs. |
 | `speakable.js` | Turns written text into something a voice can say (numbers, abbreviations, symbols). |
 | `stt-worker.js` | Speech to text (Moonshine via transformers.js), in a worker. |
 | `tts-worker.js`, `kokoro.js`, `g2p.js`, `cmudict.txt` | The natural voice: Kokoro-82M in a worker, with our own phonemizer from CMUdict. |

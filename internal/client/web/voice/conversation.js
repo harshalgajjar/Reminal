@@ -19,23 +19,21 @@ import { newReply } from './speaker.js';
 import { micFrame } from './level.js';
 import * as panel from './panel.js';
 import { send } from './bridge.js';
+import { BACKCHANNEL, DUCKED_STATUS, wordsOf, bargeOf } from './barge.js';
 
 const now = () => performance.now();
 const log = (...a) => console.log('[voice]', ...a);
 
 // A thought that stops on one of these is not finished, however it sounded.
 const HANGING = /(\b(and|but|because|or|um+|uh+|er+|hmm+|the|a|an|to|of|with|if|which|my|your|in|for|at)\W*|\.\.\.|…)\s*$/i;
-// Talking over it: a backchannel only dips its voice; a stop word stops it.
-const BACKCHANNEL = new Set(['yeah', 'yes', 'yep', 'yup', 'mm', 'mhm', 'mmhmm', 'mmhm', 'hmm', 'uhhuh', 'uh', 'huh', 'okay', 'ok', 'right', 'sure', 'cool', 'nice', 'alright', 'true', 'exactly', 'got', 'it', 'i', 'see', 'go', 'on', 'oh', 'ah', 'great', 'wow']);
-const STOP_WORDS = new Set(['stop', 'wait', 'no', 'hold', 'pause', 'hang', 'quiet', 'shush', 'enough', 'cancel', 'actually', 'hey', 'sorry', 'but']);
-const COMMON = new Set(['the', 'a', 'an', 'of', 'to', 'in', 'on', 'and', 'or', 'is', 'it', 'its', 'i', 'you', 'this', 'that', 'for', 'with', 'be', 'are', 'was', 'so', 'but', 'my', 'your', 'me', 'we', 'at', 'as', 'all']);
+// Talking over it (a backchannel only dips its voice; a stop word stops it):
+// barge.js, the one rule for every voice the frame runs.
 const GO_ON = /^(ok(ay)?,? )?(go on|go ahead|continue|carry on|keep going|sorry,? go on|you were saying|what were you saying|never ?mind,? go on)[.!?]*$/i;
-const wordsOf = (s) => s.toLowerCase().replace(/[^a-z' ]/g, ' ').replace(/'/g, '').split(/\s+/).filter(Boolean);
 const joinFrames = (frames) => { let n = 0; for (const f of frames) n += f.length; const o = new Float32Array(n); let i = 0; for (const f of frames) { o.set(f, i); i += f.length; } return o; };
 const hasWords = (s) => /[a-z0-9]/i.test(s || '');
 
 const STATUS = {
-  listening: ['Listening', 'listen'], hearing: ['Hearing you', 'hear'], ducked: ['Hearing you (lowered its voice)', 'duck'],
+  listening: ['Listening', 'listen'], hearing: ['Hearing you', 'hear'], ducked: DUCKED_STATUS,
   thinking: ['Thinking', 'think'], speaking: ['Speaking (talk over it to stop)', 'speak'], working: ['Working', 'think'],
   muted: ['Muted: it cannot hear you', ''],
   deaf: ['It cannot hear you. Tap Stop, then Start.', ''],
@@ -759,19 +757,16 @@ function liftDuck() {
 // What you said over it decides: its own words back through the mic are an
 // echo, a "yeah" a backchannel, anything else stops it. True if handled.
 function overheard(text, voiced) {
-  let w = wordsOf(text.replace(/-/g, ''));
-  w = w.filter((x, i) => x !== w[i - 1]); // the text model loops on a fraction of a second ("list list list")
-  if (!w.length) return false;
+  let recent = null;
   if (reply && speaker.natural) {
     const t = speaker.ctx.currentTime;
-    const recent = new Set(wordsOf(reply.segs.filter((s) => !s.ack && s.start <= t && s.end >= t - 4).map((s) => s.text).join(' ')));
-    const meaningful = [...new Set(w.filter((x) => !COMMON.has(x)))];
-    if (meaningful.length >= 2 && meaningful.filter((x) => recent.has(x)).length / meaningful.length >= 0.6) { liftDuck(); return true; }
+    recent = new Set(wordsOf(reply.segs.filter((s) => !s.ack && s.start <= t && s.end >= t - 4).map((s) => s.text).join(' ')));
   }
-  if (w.length <= 3 && w.every((x) => BACKCHANNEL.has(x))) { bargeKind = 'back'; return true; }
-  // The first instant of a word reads as almost anything: a sentence counts
-  // once there is enough speech in it.
-  if (STOP_WORDS.has(w[0]) || (w.length >= 2 && voiced >= T.overlapWordsMs)) cutOff(now());
+  const k = bargeOf(text, voiced, recent);
+  if (k === 'none') return false;
+  if (k === 'echo') { liftDuck(); return true; }
+  if (k === 'back') { bargeKind = 'back'; return true; }
+  if (k === 'stop') cutOff(now());
   else bargeKind = 'talk';
   return false;
 }
