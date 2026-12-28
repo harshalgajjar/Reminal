@@ -13,8 +13,28 @@
 // capitals that are only shouting ("do NOT") read as words.
 const SAY = { JSON: 'jason', SQL: 'sequel', YAML: 'yammel', TOML: 'tommel', GUI: 'gooey', ASCII: 'askey', OK: 'okay', LGTM: 'looks good to me', WIP: 'work in progress', TODO: 'to do', FYI: 'for your information', IIRC: 'if I remember right', TBD: 'to be decided', NPM: 'N P M', GIF: 'gif', PIN: 'pin', RAM: 'ram', CORS: 'cors', REST: 'rest', CRUD: 'crud', NASA: 'nasa', MCP: 'M C P', PTY: 'P T Y', TTY: 'T T Y', WASM: 'wasm', LLM: 'L L M', README: 'read me' };
 const SPELL = new Set(['API', 'CLI', 'PR', 'UI', 'UX', 'URL', 'CSS', 'HTML', 'IDE', 'OS', 'IO', 'CI', 'CD', 'VM', 'PDF', 'SSH', 'TCP', 'UDP', 'DNS', 'HTTP', 'HTTPS', 'AI', 'ID', 'IP', 'SDK', 'GPU', 'CPU', 'TLS', 'SSL', 'JWT', 'AWS', 'GCP', 'USB', 'VPN', 'EOF', 'UTF', 'XML', 'TTS', 'STT', 'VAD', 'AEC', 'MIT', 'BSD', 'GPL', 'AGPL', 'PID', 'UID', 'ENV', 'SHA', 'MD', 'IOS', 'MAC', 'TS', 'JS']);
-const UNIT = /^(\d+(?:\.\d+)?)(ms|s|sec|min|h|MB|GB|KB|kB|TB|Mbps|x|fps|Hz|kHz)$/;
-const UNITS = { ms: 'milliseconds', s: 'seconds', sec: 'seconds', min: 'minutes', h: 'hours', MB: 'megabytes', GB: 'gigabytes', KB: 'kilobytes', kB: 'kilobytes', TB: 'terabytes', Mbps: 'megabits a second', x: 'times', fps: 'frames a second', Hz: 'hertz', kHz: 'kilohertz' };
+// A number with a unit, said as words: [one, more than one]. Only right
+// after a number ("5km", "5 km"), and only in exactly this case, so "1M
+// users", "MS Word" or a lone "ms" stay as they are. Fahrenheit is plain
+// degrees, as people say it; Celsius is named.
+const UNITS = {
+  '°F': ['degree', 'degrees'], '°C': ['degree Celsius', 'degrees Celsius'], '°': ['degree', 'degrees'], '%': ['percent', 'percent'],
+  'km/h': ['kilometer an hour', 'kilometers an hour'], mph: ['mile an hour', 'miles an hour'], 'm/s': ['meter a second', 'meters a second'],
+  km: ['kilometer', 'kilometers'], mi: ['mile', 'miles'], m: ['meter', 'meters'], cm: ['centimeter', 'centimeters'], mm: ['millimeter', 'millimeters'],
+  kg: ['kilogram', 'kilograms'], g: ['gram', 'grams'], lb: ['pound', 'pounds'], lbs: ['pound', 'pounds'], oz: ['ounce', 'ounces'],
+  mL: ['milliliter', 'milliliters'], ml: ['milliliter', 'milliliters'], L: ['liter', 'liters'],
+  KB: ['kilobyte', 'kilobytes'], kB: ['kilobyte', 'kilobytes'], MB: ['megabyte', 'megabytes'], GB: ['gigabyte', 'gigabytes'], TB: ['terabyte', 'terabytes'], Mbps: ['megabit a second', 'megabits a second'],
+  ms: ['millisecond', 'milliseconds'], s: ['second', 'seconds'], sec: ['second', 'seconds'], secs: ['second', 'seconds'], min: ['minute', 'minutes'], mins: ['minute', 'minutes'],
+  h: ['hour', 'hours'], hr: ['hour', 'hours'], hrs: ['hour', 'hours'],
+  W: ['watt', 'watts'], kW: ['kilowatt', 'kilowatts'], kWh: ['kilowatt hour', 'kilowatt hours'],
+  x: ['times', 'times'], fps: ['frame a second', 'frames a second'], Hz: ['hertz', 'hertz'], kHz: ['kilohertz', 'kilohertz'],
+};
+const NUM = String.raw`(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?`;
+const UNIT_RE = Object.keys(UNITS).sort((a, b) => b.length - a.length).map((u) => u.replace(/[/.]/g, '\\$&')).join('|');
+const UNIT = new RegExp(`^([-−]?)(${NUM})(${UNIT_RE})$`); // "-5°C", attached
+const UNIT_ALONE = new RegExp(`^(${UNIT_RE})$`); // "°C" in "-5 °C", after a number
+const IS_NUM = new RegExp(`^[-−]?${NUM}$`);
+const unitOf = (n, u) => UNITS[u][n.replace(/^[-−]/, '') === '1' ? 0 : 1];
 
 function sayCaps(w) {
   const plural = /[A-Z]s$/.test(w) || (/S$/.test(w) && SPELL.has(w.slice(0, -1))) ? 's' : '';
@@ -25,7 +45,7 @@ function sayCaps(w) {
 }
 
 export class Speakable {
-  constructor() { this.buf = ''; this.fence = false; this.toldCode = false; this.lineStart = true; this.space = false; }
+  constructor() { this.buf = ''; this.fence = false; this.toldCode = false; this.lineStart = true; this.space = false; this.num = null; }
 
   // Text as it is written, a few characters at a time: what to say so far,
   // only whole words, so a link or path is never half-transformed.
@@ -65,6 +85,7 @@ export class Speakable {
         // A line break is a pause: a list item or a heading ends there.
         if (out.trim()) out = /[.!?,:;]\s*$/.test(out) ? out.replace(/\s*$/, ' ') : out.replace(/\s*$/, '. ');
         this.lineStart = true;
+        this.num = null;
         continue;
       }
       // [text](link): the text, on the whole line, as the text can have spaces.
@@ -74,6 +95,7 @@ export class Speakable {
         if (/^\s+$/.test(tok)) { if (out && !/\s$/.test(out)) out += ' '; continue; }
         if (/^(```|~~~)/.test(tok)) {
           this.fence = !this.fence;
+          this.num = null;
           if (this.fence && !this.toldCode) {
             this.toldCode = true;
             const before = out.trim();
@@ -93,15 +115,20 @@ export class Speakable {
   }
 
   word(t, lineStart) {
+    // The number just said, when this word may be its unit ("5" then "km").
+    const num = this.num;
+    this.num = null;
     if (lineStart && /^(#{1,6}|[-*+>•]|\d+[.)])$/.test(t)) return ''; // list markers, headings, quotes
     t = t.replace(/\*\*|__|~~|`/g, '').replace(/^[*_#>]+|[*_]+$/g, '').replace(/\p{Extended_Pictographic}|️/gu, '');
     if (!t) return '';
     let [, pre, core, post] = t.match(/^([("'\[]*)(.*?)([)"'\].,!?;:]*)$/);
-    if (/^https?:\/\//i.test(core)) core = 'a link to ' + core.replace(/^https?:\/\/(www\.)?/i, '').split(/[\/?#]/)[0];
+    if (IS_NUM.test(core) && !post) this.num = core;
+    if (UNIT.test(core)) core = core.replace(UNIT, (_, minus, n, u) => `${minus ? 'minus ' : ''}${n} ${unitOf(n, u)}`);
+    else if (num && !pre && UNIT_ALONE.test(core)) core = unitOf(num, core);
+    else if (/^https?:\/\//i.test(core)) core = 'a link to ' + core.replace(/^https?:\/\/(www\.)?/i, '').split(/[\/?#]/)[0];
     else if (/^[~.]?[\w.@-]*\/[\w./@-]+$/.test(core) && (/[.~]/.test(core) || core.split('/').length > 2)) core = core.replace(/\/+$/, '').split('/').pop(); // a path: its name
     else if (/^[0-9a-f]{10,40}$/i.test(core) && /\d/.test(core) && /[a-f]/i.test(core)) core = 'that hash';
     else if (/^v?\d+\.\d+\.\d+/.test(core)) core = core.replace(/^v(?=\d)/, 'version ').replace(/(\d)\.(?=\d)/g, '$1 point ');
-    else if (UNIT.test(core)) core = core.replace(UNIT, (_, n, u) => `${n} ${UNITS[u] || u}`);
     else if (/^[A-Z][A-Z0-9]{1,5}s?$/.test(core) && !/^\d/.test(core)) core = sayCaps(core);
     else if (core === '->' || core === '=>' || core === '→') core = 'to';
     else if (core === '&&' || core === '&') core = 'and';
