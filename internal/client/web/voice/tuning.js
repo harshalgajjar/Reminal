@@ -29,6 +29,7 @@ export const T = {
   finalGiveUpPerSec: 2000,    // this much per second of its speech: given up on, as no words
   sttStuckMs: 12000,          // the text model with one request this long, plus
   sttStuckPerSec: 1000,       // this much per second of its audio: stuck, and started again
+  sttRestartsMax: 3,          // started again this many times with no words between: hearing stops, and says so
 
   // Long talk, sent to the agent in parts as it goes on.
   partEverySec: 12,           // a part at a pause once this much talk is in

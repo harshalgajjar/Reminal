@@ -38,8 +38,10 @@ const STATUS = {
   listening: ['Listening', 'listen'], hearing: ['Hearing you', 'hear'], ducked: ['Hearing you (lowered its voice)', 'duck'],
   thinking: ['Thinking', 'think'], speaking: ['Speaking (talk over it to stop)', 'speak'], working: ['Working', 'think'],
   muted: ['Muted: it cannot hear you', ''],
+  deaf: ['It cannot hear you: its text model stopped working. Tap Stop, then Start.', ''],
 };
-const show = (k) => panel.status(...STATUS[k]);
+// With no text model left (deaf), that is what the status says, whatever else goes on.
+const show = (k) => panel.status(...STATUS[deaf && k !== 'muted' ? 'deaf' : k]);
 
 // ---------- state ----------
 let stt, speaker, turnModel, nods, restartStt; // set by start()
@@ -68,7 +70,7 @@ let beforeCut = [];                       // what you said up to stopping for a 
 export function start(deps) {
   // restartStt: a new text model, for one gone wrong (modelGone).
   ({ stt, speaker, turnModel, nods, restartStt } = deps);
-  running = true;
+  running = true; deaf = false; restarts = 0;
   you = 'quiet'; hot = 0; preRoll = []; frames = []; partsSent = 0;
   show('listening');
   // Words a Stop kept go on: to this model, or (one let go) to a new one.
@@ -234,10 +236,19 @@ let settled = null;     // {id, len, text}: the start of the utterance already t
 // Asks for the words of audio, under key (utterance:speech covered). The
 // same stretch asked for again while its words are on the way is the same
 // final: a second one replaced the first, and what waited on it was lost.
+// A final of the same utterance not sent yet is dropped for this one, which
+// covers all of it, and what waited on it waits on this: each short pause
+// asks again, and a slow text model hearing every one, oldest first, heard
+// the newest after its give-up.
 function askFinal(key, id, voiced, audio, more = {}) {
   const had = finals.get(key);
   if (had) return had;
   const f = { id, voiced, text: null, ms: 0, waiting: [], rows: [], before: '', len: 0, ...more };
+  for (const job of waiting.filter((j) => finals.has(j.key) && finals.get(j.key).id === id)) {
+    const old = finals.get(job.key);
+    finals.delete(job.key); clearTimeout(old.giveUp);
+    f.waiting.push(...old.waiting); f.rows.push(...old.rows);
+  }
   finals.set(key, f);
   // A text model that never answers (stuck, or behind for good) still ends it.
   f.giveUp = setTimeout(() => finalIn(key, '', 0), T.finalGiveUpMs + T.finalGiveUpPerSec * audio.length / 16000);
@@ -255,13 +266,17 @@ const waiting = [];     // finals not yet sent
 let liveAsk = null;     // the live text not yet sent
 let inModel = null;     // the request the text model has now, and which model (w)
 let restarting = false, goneStt = null; // a new model on the way, for this one gone wrong
+let restarts = 0;       // models started again with no words from any since
+let deaf = false;       // no text model left until a Start (hearingOff)
 function transcribe(job) {
   if (job.final) waiting.push(job); else liveAsk = job;
   nextAsk();
 }
 function nextAsk() {
+  if (deaf) { noneHeard(); return; } // nothing can hear it: no row waits for words
   if (inModel || !stt) return;
-  // A final given up on, or let go at Close, is not asked for after all.
+  // A final given up on, dropped for a newer one, or let go at Close, is not
+  // asked for after all.
   while (waiting.length && !finals.has(waiting[0].key)) waiting.shift();
   if (liveAsk && (liveAsk.id !== 'p' + uttId || you === 'quiet')) { liveAsk = null; partialBusy = false; }
   const job = waiting.shift() || liveAsk;
@@ -275,17 +290,23 @@ function nextAsk() {
 function answered(m) {
   if (inModel && inModel.id === m.id) { clearTimeout(inModel.stuck); inModel = null; }
 }
-// A request that will get no answer: a final in no words.
+// A request that will get no answer. A final goes first to the next model,
+// once: its turn is lost otherwise. Gone wrong on it twice, it may be what
+// breaks them: it ends, in no words.
 function unanswered(job) {
   clearTimeout(job.stuck);
-  if (job.final) finalIn(job.key, '', 0); else partialBusy = false;
+  if (!job.final) { partialBusy = false; return; }
+  if (job.retried || !finals.has(job.key)) { finalIn(job.key, '', 0); return; }
+  job.retried = true;
+  waiting.unshift(job);
 }
 
 // The text model is gone: its worker crashed or was killed (voice.js says
 // 'lost'), a run failed (transformers.js then fails every later one, as its
 // run chain stays failed), or it is stuck on a request. The request it had
-// ends; a new model is started and the rest go to it, while running, or
-// after Stop while words are still owed (Stop keeps what was said).
+// is asked again (unanswered); a new model is started and the rest go to
+// it, while running, or after Stop while words are still owed (Stop keeps
+// what was said).
 function modelGone(why) {
   const job = inModel, gone = job ? job.w : stt;
   inModel = null;
@@ -295,9 +316,13 @@ function modelGone(why) {
   stt = null; goneStt = gone;
   try { if (gone) gone.terminate(); } catch (_) {}
   if (!restartStt || (!running && !finals.size)) { noneHeard(); return; }
+  // One that fails each time it is started (out of memory, say) is not
+  // started again for good.
+  if (restarts >= T.sttRestartsMax) { hearingOff(); return; }
+  restarts++;
   restarting = true;
   // (A Start meanwhile with other settings brings its own model: that one is used.)
-  const back = (w) => { restarting = false; if (w && !stt) stt = w; if (stt) nextAsk(); else noneHeard(); };
+  const back = (w) => { restarting = false; if (w && !stt) stt = w; if (stt) nextAsk(); else hearingOff(); };
   restartStt().then(back, (e) => { console.warn('stt not started again:', e && e.message); back(null); });
 }
 // No text model to hear with: every word still owed ends, in none.
@@ -305,6 +330,14 @@ function noneHeard() {
   waiting.length = 0; liveAsk = null; partialBusy = false;
   for (const key of [...finals.keys()]) finalIn(key, '', 0);
   noneOwed();
+}
+// No text model left, nor one coming: nothing is heard until a Start, and
+// the status says so (else it looks as if it is listening).
+function hearingOff() {
+  console.warn('stt: hearing stopped until Start');
+  deaf = true;
+  noneHeard();
+  if (running) show('listening');
 }
 
 // A final's words are in ('' for none). Only the first answer counts; one
@@ -394,7 +427,9 @@ export function onWords(m) {
     if (typeof m.id === 'string' && m.id[0] === 'f') finalIn(m.id.slice(1), '', 0);
     modelGone(m.message);
     return;
-  } else if (!m.final) live(m);
+  }
+  restarts = 0; // it hears: one going wrong later is started again as ever
+  if (!m.final) live(m);
   else finalIn(m.id.slice(1), m.text, m.ms);
   nextAsk();
 }
