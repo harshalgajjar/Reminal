@@ -188,7 +188,7 @@ async function start() {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
         // A phone call or another app can take the mic away: say so, never
         // sit there looking like it is listening.
-        stream.getAudioTracks().forEach((t) => { t.onended = () => { if (talk.running) panel.status('The microphone was taken away (a call?). Tap Stop, then Start.'); }; });
+        stream.getAudioTracks().forEach((t) => { t.onended = () => { if (talk.running) panel.status('The microphone stopped, maybe for a call. Tap Stop, then Start.'); }; });
         return stream;
       },
     });

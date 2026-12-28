@@ -263,6 +263,8 @@ for (const [size, opts, mic] of SIZES) {
   await fr.waitForSelector('#log');
   const deaf = /deaf: \['([^']+)'/.exec(readFileSync(V + '/conversation.js', 'utf8'))[1];
   const taken = /panel\.status\('(The microphone[^']+)'\)/.exec(readFileSync(V + '/voice.js', 'utf8'))[1];
+  // Says what happened without guessing it as a question: the mic stopped.
+  check(taken === 'The microphone stopped, maybe for a call. Tap Stop, then Start.', `the mic-taken status says the microphone stopped (${JSON.stringify(taken)})`);
   for (const [what, text] of [['hearing gone', deaf], ['mic taken', taken]]) {
     await fr.evaluate(async (t) => { (await import('/voice/panel.js')).status(t); }, text);
     await page.waitForTimeout(800); // the panel takes its new height
