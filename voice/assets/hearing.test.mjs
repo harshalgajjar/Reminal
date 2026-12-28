@@ -61,16 +61,16 @@ export const addRow = row, pendingRow = () => { const r = row('you'); setRowText
 export function setRowNote(r, n) { r.note = n; }
 export function setRowHeard(r, a, b) { r.text = a + b; r.style = ''; }
 export function setRowCut() {}
-let cls = '';
-export function status(t, c = '') { cls = c; }
-export const statusClass = () => cls;
+let cls = '', said = '';
+export function status(t, c = '') { said = t; cls = c; }
+export const statusClass = () => cls, statusText = () => said;
 export const msText = (ms) => ms + ' ms';
 export function addDivider() {} export function setAgentName() {} export function showHolding() {} export function showMuted() {}
 export function timeDuck() {} export function timeStop() {} export function timeLiveText() {} export function timeReply() {}
 `);
 const talk = await import(pathToFileURL(path.join(tmp, 'conversation.mjs')));
 const { sent } = await import(pathToFileURL(path.join(tmp, 'bridge.mjs')));
-const { rows } = await import(pathToFileURL(path.join(tmp, 'panel.mjs')));
+const { rows, statusText } = await import(pathToFileURL(path.join(tmp, 'panel.mjs')));
 const { FRAME_MS } = await import(pathToFileURL(path.join(tmp, 'tuning.mjs')));
 
 // The agent's voice: it never gets to speak here; only what it is asked.
@@ -89,8 +89,8 @@ const voice = {
 // chain failed (a .then with no catch): every later request fails too,
 // without running. A run that never ends holds every later one for good.
 // Here: requests are answered in the order sent, each when the test says
-// (next), or 40 ms after the one before when paced, as a quick model.
-let paced = true;
+// (next), or paceMs after the one before when paced (40: a quick model).
+let paced = true, paceMs = 40;
 const models = [];  // every text model started, the one in use last
 const sentAll = []; // every request sent, in order: {m, model}
 const utts = [];    // the utterance of each final, in the order first sent
@@ -114,7 +114,7 @@ class Model {
     this.kick();
   }
   kick() {
-    if (paced && !this.timer && this.chain.length && !this.stuck && !this.dead) this.timer = setTimeout(() => { this.timer = 0; this.next(); }, 40);
+    if (paced && !this.timer && this.chain.length && !this.stuck && !this.dead) this.timer = setTimeout(() => { this.timer = 0; this.next(); }, paceMs);
   }
   // The oldest request ends: its words (empty: none), or it fails (error),
   // or it never ends (stick).
@@ -164,10 +164,11 @@ const hearing = () => rows.filter((r) => r.who === 'you' && !r.removed && r.styl
 const shown = () => rows.filter((r) => r.who === 'you' && !r.removed).map((r) => r.text);
 const toAgent = () => sent.filter((s) => s.t === 'said' || s.t === 'part');
 
-function begin(isPaced) {
+// restartStt: how a new text model comes (by default, one that works).
+function begin(isPaced, restartStt = async () => new Model()) {
   sent.length = 0; rows.length = 0; models.length = 0; sentAll.length = 0; utts.length = 0; most = 0;
-  paced = isPaced;
-  talk.start({ stt: new Model(), restartStt: async () => new Model(), speaker: voice, turnModel: { slow: true, finished: async () => 0.9 }, nods: () => false });
+  paced = isPaced; paceMs = 40;
+  talk.start({ stt: new Model(), restartStt, speaker: voice, turnModel: { slow: true, finished: async () => 0.9 }, nods: () => false });
 }
 const end = (t) => t.after(() => { (talk.close || talk.stop)(); timers = []; });
 
@@ -294,11 +295,12 @@ test('Close in the middle of it lets everything go: no row left, nothing sent af
   assert.equal(toAgent().length, 0, 'nothing is sent');
 });
 
-// The text model gone wrong, with no Stop: the request it had ends at once
-// (a final in no words), it is started again, and every later turn is
-// heard by the new one. Left as it was, a failed one failed every later
-// turn (rows gone, words lost), and a stuck or crashed one held every row
-// at "(hearing)" until its give-up, or for good.
+// The text model gone wrong, with no Stop: it is started again, and every
+// later turn is heard by the new one. A run that failed ends in no words; a
+// final it had when it crashed or got stuck is asked of the new one, once.
+// Left as it was, a failed one failed every later turn (rows gone, words
+// lost), and a stuck or crashed one held every row at "(hearing)" until its
+// give-up, or for good; then, its final ended in none, that turn was lost.
 test('a text model that failed is started again: later turns are still heard', async (t) => {
   end(t);
   begin(false);
@@ -312,7 +314,7 @@ test('a text model that failed is started again: later turns are still heard', a
   assert.ok(models[0].dead, 'and the failed one ended');
 });
 
-test('a text model stuck on a request is started again: its row ends, and later turns are still heard', async (t) => {
+test('a text model stuck on a request is started again: that turn and later ones are heard by the new one', async (t) => {
   end(t);
   begin(false);
   for (let i = 0; i < 4; i++) sayOne();
@@ -321,27 +323,64 @@ test('a text model stuck on a request is started again: its row ends, and later 
   await next({ stick: true }); // turn 2's run never ends
   mic(14000, false); // under its give-up, a while over a phone's longest run
   await settle();
-  assert.equal(hearing().length, 2, `turn 2's row ended within 14 s; turns 3 and 4 wait for the new model (${hearing().length} "(hearing)")`);
+  assert.equal(models.length, 2, 'a new text model was started within 14 s');
   await drain();
   mic(3000, false);
-  assert.deepEqual(toAgent().map((s) => s.text), ['words of turn 1', 'words of turn 3', 'words of turn 4'], 'turns 3 and 4 heard by the new model');
+  assert.deepEqual(toAgent().map((s) => s.text), ['words of turn 1', 'words of turn 2', 'words of turn 3', 'words of turn 4'], 'turn 2 asked again, and 3 and 4, of the new model');
   assert.deepEqual(hearing().map((r) => r.text), [], 'no row is left "(hearing)"');
   assert.ok(models[0].dead, 'the stuck one ended');
 });
 
-test('a text model that crashed is started again: its row ends at once, and later turns are still heard', async (t) => {
+test('a text model that crashed is started again: the turn it had and later ones are heard by the new one', async (t) => {
   end(t);
   begin(false);
   for (let i = 0; i < 3; i++) sayOne();
   await next(); // turn 1's live text; it has turn 1's final now
   model().lose();
   await settle();
-  assert.equal(hearing().length, 2, `the turn it had ends at once; turns 2 and 3 wait for the new model (${hearing().length} "(hearing)")`);
+  assert.equal(hearing().length, 3, `the turn it had waits for the new model too (${hearing().length} "(hearing)")`);
   await drain();
   mic(3000, false);
-  assert.deepEqual(toAgent().map((s) => s.text), ['words of turn 2', 'words of turn 3']);
-  assert.deepEqual(hearing().map((r) => r.text), [], 'no row is left "(hearing)"');
+  assert.deepEqual(toAgent().map((s) => s.text), ['words of turn 1', 'words of turn 2', 'words of turn 3']);
+  assert.deepEqual(shown(), ['words of turn 1', 'words of turn 2', 'words of turn 3'], 'each turn shows its words');
   assert.equal(models.length, 2, 'a new text model was started');
+});
+
+// A request that crashes every model it is given is asked once more, not
+// for good: the second time it ends in no words, and the rest go on.
+test('a final that crashes the new model too ends in no words: later turns are still heard', async (t) => {
+  end(t);
+  begin(false);
+  for (let i = 0; i < 3; i++) sayOne();
+  await next(); // turn 1's live text; it has turn 1's final now
+  model().lose();
+  await settle();
+  assert.equal(model().chain[0].id, sentAll.find((x) => x.m.final).m.id, 'the new model is asked for turn 1 first');
+  model().lose(); // and it crashes on it too
+  await settle();
+  await drain();
+  mic(3000, false);
+  assert.deepEqual(toAgent().map((s) => s.text), ['words of turn 2', 'words of turn 3'], 'turn 1 ends in no words; 2 and 3 are heard');
+  assert.deepEqual(hearing().map((r) => r.text), [], 'no row is left "(hearing)"');
+  assert.equal(models.length, 3, 'one more model for the rest');
+});
+
+// Each short pause in one long thought asks for its final (at 100 ms of
+// quiet), each for the whole of it. Asked of a slow text model oldest
+// first, it heard every one, the newest last: the turn's words came after
+// their give-up, and the turn was lost.
+test('many short pauses in one thought, to a slow text model: only the newest final is heard, and the turn goes', async (t) => {
+  end(t);
+  begin(true);
+  paceMs = 2500; // a slow phone
+  for (let i = 0; i < 20; i++) { mic(300, true); mic(150, false); }
+  mic(1400, false);
+  mic(60000, false);
+  await drain();
+  const posts = sentAll.filter((x) => x.m.final).length;
+  // (Its words may come in two stretches: one heard is settled, the rest after it.)
+  assert.deepEqual([toAgent().map((s) => [s.t, s.text.startsWith('words of turn 1')]), posts <= 6], [[['said', true]], true],`the turn went, and a final superseded before it was sent is not sent (${posts} sent)`);
+  assert.deepEqual(hearing().map((r) => r.text), [], 'no row is left "(hearing)"');
 });
 
 // Stop keeps what was said: words still owed are heard by a new model.
@@ -371,6 +410,40 @@ test('a text model lost after Stop with nothing owed: no new one is started', as
   await settle();
   assert.deepEqual(toAgent().map((s) => s.text), ['words of turn 1']);
   assert.equal(models.length, 1, 'stopped, nothing owed: none started again');
+});
+
+// A text model that fails every time it is started (out of memory, say) was
+// started again on every request, for good, with only a console warning;
+// and one that could not be started again left hearing off with nothing on
+// screen to say so. Either way, it now stops and says to Stop and Start.
+const failing = async () => { const m = new Model(); m.failed = true; return m; };
+test('a text model that keeps failing is not started again for good: hearing stops, and says so', async (t) => {
+  end(t);
+  begin(true, failing);
+  model().failed = true;
+  for (let i = 0; i < 8; i++) { sayOne(); await settle(); mic(500, false); await settle(); }
+  mic(3000, false);
+  assert.ok(models.length <= 4, `started again a few times, not on every request (${models.length} models)`);
+  assert.match(statusText(), /Stop, then Start/, 'the status says what to do');
+  assert.deepEqual(hearing().map((r) => r.text), [], 'no row is left "(hearing)"');
+  assert.equal(toAgent().length, 0, 'nothing sent');
+});
+
+test('a text model that could not be started again: hearing stops, says so, and a Stop and Start hears again', async (t) => {
+  end(t);
+  begin(false, async () => { throw new Error('could not load'); });
+  sayOne();
+  model().lose();
+  await settle();
+  sayOne(); // said with no text model
+  assert.match(statusText(), /Stop, then Start/, 'the status says what to do');
+  assert.deepEqual(hearing().map((r) => r.text), [], 'no row is left "(hearing)"');
+  talk.stop();
+  begin(true);
+  sayOne();
+  mic(1500, false);
+  assert.deepEqual(toAgent().map((s) => s.text), ['words of turn 1'], 'after Stop and Start it hears again');
+  assert.doesNotMatch(statusText(), /Stop, then Start/);
 });
 
 test('control: talking at a normal pace, each turn\'s words go once and no row is left "(hearing)"', (t) => {
