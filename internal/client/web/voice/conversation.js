@@ -38,7 +38,7 @@ const STATUS = {
   listening: ['Listening', 'listen'], hearing: ['Hearing you', 'hear'], ducked: ['Hearing you (lowered its voice)', 'duck'],
   thinking: ['Thinking', 'think'], speaking: ['Speaking (talk over it to stop)', 'speak'], working: ['Working', 'think'],
   muted: ['Muted: it cannot hear you', ''],
-  deaf: ['It cannot hear you: its text model stopped working. Tap Stop, then Start.', ''],
+  deaf: ['It cannot hear you. Tap Stop, then Start.', ''],
 };
 // With no text model left (deaf), that is what the status says, whatever else goes on.
 const show = (k) => panel.status(...STATUS[deaf && k !== 'muted' ? 'deaf' : k]);
