@@ -99,9 +99,12 @@ const voice = {
 // so a final of part of the talk has only that part's words.
 const phrases = [''];
 const requests = []; // every final asked for: {id, audio}
+// What it says instead, where a test sets it: live text (none by default),
+// and a final's words (null: the words in its audio).
+const says = { live: '', final: null };
 const stt = {
   postMessage(m) {
-    let text = '';
+    let text = says.live;
     if (m.final) requests.push(m);
     if (m.final) {
       const seen = [];
@@ -109,7 +112,7 @@ const stt = {
         const k = Math.round((m.audio[i] - 0.2) * 1000);
         if (k > 0 && seen[seen.length - 1] !== k) seen.push(k);
       }
-      text = seen.map((k) => phrases[k]).join(' ');
+      text = says.final != null ? says.final : seen.map((k) => phrases[k]).join(' ');
     }
     setTimeout(() => talk.onWords({ type: 'text', id: m.id, final: m.final, text, ms: 1, voiced: m.voiced }), 40);
   },
@@ -339,6 +342,84 @@ test('control: a line held while they said something stays on screen, unsaid, an
   assert.ok(row && !row.removed && row.text === HELD, 'left on screen, marked not read out');
   assert.equal(said().length, 1, 'their turn goes to the agent');
   assert.equal(said()[0].text, 'what about the tests');
+});
+
+// ---------- Stop while talking over its reply ----------
+// Stop keeps what was said, talked over the agent's reply too: that turn
+// ends and goes like any other.
+test('Stop while talking over its reply sends what they were saying, once', (t) => {
+  t.after(() => { talk.stop(); timers = []; });
+  sent.length = 0; rows.length = 0; voice.said.length = 0; voice.cancelled.length = 0;
+  talk.start({ stt, speaker: voice, turnModel: { slow: true, finished: async () => 0.9 }, nods: () => false });
+  talk.agentSaid('The first speaker says a fairly long sentence so that it is still being heard.');
+  mic(1600, false);                         // made, and being heard
+  assert.ok(talk.agentSpeaking(), 'its voice is heard');
+  mic(300, true, 'one more thing about it');         // they talk over it: its voice dips
+  assert.equal(statusClass(), 'duck', 'talking over it, not yet stopping it');
+  talk.stop();
+  mic(3000, false);                         // its words come in after Stop
+  assert.deepEqual(said().map((s) => s.text), ['one more thing about it'], 'what they were saying went to the agent');
+  assert.ok(rows.some((r) => r.who === 'you' && !r.removed && r.text === 'one more thing about it'), 'and stays on screen');
+  mic(60000, false);
+  assert.equal(said().length, 1, 'once');
+});
+
+// A backchannel ("yeah", "mm-hm") said over its reply is never typed in, at
+// Stop or Close too: the one rule (barge.js).
+function talkOver(w) {
+  sent.length = 0; rows.length = 0; voice.said.length = 0; voice.cancelled.length = 0;
+  talk.start({ stt, speaker: voice, turnModel: { slow: true, finished: async () => 0.9 }, nods: () => false });
+  talk.agentSaid('The first speaker says a fairly long sentence so that it is still being heard.');
+  mic(1600, false);
+  assert.ok(talk.agentSpeaking(), 'its voice is heard');
+  mic(300, true, w);
+  assert.equal(statusClass(), 'duck', 'talking over it, not yet stopping it');
+}
+const shownYou = () => rows.filter((r) => r.who === 'you' && !r.removed && r.text);
+const backAfter = (t) => t.after(() => { says.live = ''; says.final = null; talk.stop(); timers = []; });
+
+test('Stop while talking over its reply with "yeah" heard: nothing is sent', (t) => {
+  backAfter(t);
+  says.live = 'yeah';
+  talkOver('yeah');
+  talk.stop();
+  mic(3000, false);
+  mic(60000, false);
+  assert.deepEqual(said(), [], 'a backchannel is never typed in');
+  assert.deepEqual(shownYou().map((r) => r.text), [], 'nor left on screen');
+});
+
+test('Stop while talking over its reply before any words, its words then "Mm-hm.": nothing is sent', (t) => {
+  backAfter(t);
+  says.final = 'Mm-hm.';
+  talkOver('mm hm');
+  talk.stop();
+  mic(3000, false);                         // its words come in after Stop
+  mic(60000, false);
+  assert.ok(requests.some((m) => m.final), 'its words were asked for');
+  assert.deepEqual(said(), [], 'a backchannel is never typed in');
+  assert.deepEqual(shownYou().map((r) => r.text), [], 'its row is gone');
+});
+
+test('control: Stop while talking over its reply, its words then "No wait, the other one": sent once', (t) => {
+  backAfter(t);
+  says.final = 'No wait, the other one';
+  talkOver('no wait the other one');
+  talk.stop();
+  mic(3000, false);
+  mic(60000, false);
+  assert.deepEqual(said().map((s) => s.text), ['No wait, the other one'], 'sent, once');
+});
+
+test('Close while talking over its reply with "okay" the best words known: nothing is sent', (t) => {
+  backAfter(t);
+  says.live = 'okay'; says.final = 'okay';
+  talkOver('okay');
+  talk.close();
+  mic(3000, false);                         // any words that come after Close
+  mic(60000, false);
+  assert.deepEqual(said(), [], 'a backchannel is never typed in');
+  assert.deepEqual(shownYou().map((r) => r.text), [], 'nor left on screen');
 });
 
 // ---------- a line in a voice of its own ----------

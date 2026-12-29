@@ -92,23 +92,28 @@ export function lineUnheard(r, text) {
 }
 
 // Stop: nothing more is heard, but what was said before it is kept. The
-// turn being said ends here, and every turn's words still owed come in as
-// ever (shown, and sent), or go at their give-up; the text model is kept
-// until then (afterOwed).
+// turn being said ends here (talked over its reply too: it goes like any
+// other, and the reply is cut off quietly after; one already judged a
+// backchannel is never typed in, and is dropped), and every turn's words
+// still owed come in as ever (shown, and sent), or go at their give-up; the
+// text model is kept until then (afterOwed).
 export function stop() {
   held = []; heldRow = null; cutIn = null; cutNote = ''; cutLate = null; beforeCut = [];
   running = false;
-  if (you !== 'quiet' && !ducked) endTurn(now(), 'Stop');
-  if (liveRow) { liveRow.remove(); liveRow = null; } // talk over its voice: dropped, as ever
+  if (you !== 'quiet' && !(ducked && bargeKind === 'back')) endTurn(now(), 'Stop');
+  if (liveRow) { liveRow.remove(); liveRow = null; } // live text of no turn
   you = 'quiet'; partialBusy = false; liveAsk = null;
   if (reply) cutOff(now(), { quietly: true });
   muted = holding = false;
 }
 
-// Close (the frame torn down): stopped, and every word still owed is let
-// go with its row; nothing is sent after.
+// Close (the frame torn down): stopped, and as nothing can wait for words
+// now, each turn whose words are still owed is sent at once in the best
+// words known for it (heardSoFar); the rest is let go with its row, and
+// nothing is sent after.
 export function close() {
   stop();
+  heardSoFar();
   letGoOwed();
 }
 
@@ -224,12 +229,14 @@ function learnYourLevel() {
 // much speech they cover, so each turn gets its own words, however late they
 // come. This is their one owner. A final ends exactly once (finalIn): in its
 // words, or in none when the text model failed or never answered. After
-// Stop they still come, as Stop keeps what was said; at Close every one
-// still owed is let go (letGoOwed). A row shown "(hearing)" for a turn or a
-// part waits on its final through whenHeard, and ends with it.
+// Stop they still come, as Stop keeps what was said; at Close each one still
+// owed ends at once in the best words known for it (heardSoFar), and any
+// with none known is let go (letGoOwed). A row shown "(hearing)" for a turn
+// or a part waits on its final through whenHeard, and ends with it.
 const finals = new Map();
 let latest = null;      // the newest final of the current utterance
 let settled = null;     // {id, len, text}: the start of the utterance already transcribed
+let heardLive = null;   // {id, voiced, text}: the newest live text shown, by utterance and speech covered
 
 // Asks for the words of audio, under key (utterance:speech covered). The
 // same stretch asked for again while its words are on the way is the same
@@ -370,14 +377,30 @@ function whenHeard(f, row, use) {
   f.waiting.push(() => use(f.text));
 }
 
-// Close: every final still owed is let go, with every row waiting on one.
-// Words that come after find nothing: no row comes back, nothing is sent.
+// Close, after heardSoFar: every final still owed is let go, with every row
+// waiting on one. Words that come after find nothing: no row comes back,
+// nothing is sent.
 function letGoOwed() {
   for (const f of finals.values()) { clearTimeout(f.giveUp); f.waiting = []; f.rows.splice(0).forEach((r) => r.remove()); }
   finals.clear();
   waiting.length = 0; liveAsk = inModel = null;
-  latest = settled = null;
+  latest = settled = heardLive = null;
   noneOwed();
+}
+
+// Close: each final still owed ends now, in the words known for it so far,
+// as its words would (finalIn): the newest live text of its utterance that
+// covers no more speech than it does, or what of it was already transcribed
+// (its start), whichever says more. One with no words known is left to
+// letGoOwed and sends nothing.
+function heardSoFar() {
+  for (const [key, f] of [...finals]) {
+    const live = heardLive && heardLive.id === f.id && heardLive.voiced <= f.voiced ? heardLive.text : '';
+    const best = (live.length > f.before.length ? live : f.before).trim();
+    if (!hasWords(best)) continue;
+    f.before = ''; // best has its start in it already
+    finalIn(key, best, 0);
+  }
 }
 
 // Only the audio after what is settled is transcribed again, so a long
@@ -438,8 +461,10 @@ function live(m) {
   if (m.id !== 'p' + uttId || you === 'quiet') return;
   if (ducked && overheard(m.text || '', m.voiced)) return;
   if (!m.text) return;
+  const text = (liveBefore ? liveBefore + ' ' : '') + m.text;
+  heardLive = { id: uttId, voiced: m.voiced, text };
   if (!liveRow) liveRow = panel.addRow('you');
-  panel.setRowText(liveRow, (liveBefore ? liveBefore + ' ' : '') + m.text, 'partial');
+  panel.setRowText(liveRow, text, 'partial');
 }
 
 // ---------- your turn ----------
@@ -450,6 +475,9 @@ function endTurn(t, why) {
   if (cutIn) { cutInDecided(true); return; }
   if (cutLate && now() - cutLate.at <= T.cutInLateMs) { cutInTakenLate(); return; }
   const endT = lastVoiceT, decidedT = now(), parts = partsSent;
+  // Ended while talking over its reply (Stop), its words not yet judged:
+  // they are, once in.
+  const over = ducked;
   you = 'quiet'; preRoll = []; partsSent = 0;
   show('thinking');
   // This turn's own row and words: talk that starts before they are in gets
@@ -457,13 +485,16 @@ function endTurn(t, why) {
   const row = liveRow || panel.pendingRow();
   liveRow = null;
   const f = latestFinal() || requestFinal();
-  whenHeard(f, row, (text) => turnTaken({ text: text.trim(), voiced: f.voiced, ms: f.ms, why, parts, endT, decidedT, row }));
+  whenHeard(f, row, (text) => turnTaken({ text: text.trim(), voiced: f.voiced, ms: f.ms, why, parts, endT, decidedT, row, over }));
 }
 
-function turnTaken({ text, voiced, ms, why, parts, endT, decidedT, row }) {
+function turnTaken({ text, voiced, ms, why, parts, endT, decidedT, row, over }) {
   // After parts of long talk, a tail with hardly any speech in it is a breath
   // the text model made a word of.
   if (parts && voiced < T.tailMinVoicedMs) text = '';
+  // Said over its reply, a backchannel ("yeah", "mm-hm") is never typed in:
+  // the one rule (barge.js), whenever its words come (Close too, heardSoFar).
+  if (over && bargeOf(text, Infinity, null) === 'back') text = '';
   const recentCut = cutReply && now() - cutReply.at < T.resumeWithinMs;
   if (!hasWords(text)) {
     row.remove();
