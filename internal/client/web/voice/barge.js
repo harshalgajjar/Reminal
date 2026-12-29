@@ -36,3 +36,21 @@ export function bargeOf(text, voicedMs, recent) {
   if (STOP_WORDS.has(w[0]) || (w.length >= 2 && voicedMs >= T.overlapWordsMs)) return 'stop';
   return 'wait';
 }
+
+// "Go on": after a reply was cut off, asking for the rest of it.
+export const GO_ON = /^(ok(ay)?,? )?(go on|go ahead|continue|carry on|keep going|sorry,? go on|you were saying|what were you saying|never ?mind,? go on)[.!?]*$/i;
+
+// resumeOf: what your turn after a cut-off reply means for the rest of it.
+// text: your turn's words; sinceCutMs: how long ago the reply was cut.
+//   'nothing'  no words, soon after the cut: the talk-over was nothing, so
+//              the rest is said by itself
+//   'resume'   "go on", or a short backchannel ("yeah", "mm-hm"), while the
+//              cut is recent: the rest is said
+//   null       anything else: a turn of its own
+export function resumeOf(text, sinceCutMs) {
+  const s = String(text || '').trim();
+  if (!/[a-z0-9]/i.test(s)) return sinceCutMs < T.resumeNothingMs ? 'nothing' : null;
+  if (!(sinceCutMs < T.resumeWithinMs)) return null;
+  const w = wordsOf(s.replace(/-/g, ''));
+  return GO_ON.test(s) || (w.length <= 2 && w.every((x) => BACKCHANNEL.has(x))) ? 'resume' : null;
+}

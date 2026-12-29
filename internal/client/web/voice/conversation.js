@@ -19,16 +19,15 @@ import { newReply } from './speaker.js';
 import { micFrame } from './level.js';
 import * as panel from './panel.js';
 import { send } from './bridge.js';
-import { BACKCHANNEL, DUCKED_STATUS, wordsOf, bargeOf } from './barge.js';
+import { DUCKED_STATUS, wordsOf, bargeOf, resumeOf } from './barge.js';
 
 const now = () => performance.now();
 const log = (...a) => console.log('[voice]', ...a);
 
 // A thought that stops on one of these is not finished, however it sounded.
 const HANGING = /(\b(and|but|because|or|um+|uh+|er+|hmm+|the|a|an|to|of|with|if|which|my|your|in|for|at)\W*|\.\.\.|…)\s*$/i;
-// Talking over it (a backchannel only dips its voice; a stop word stops it):
-// barge.js, the one rule for every voice the frame runs.
-const GO_ON = /^(ok(ay)?,? )?(go on|go ahead|continue|carry on|keep going|sorry,? go on|you were saying|what were you saying|never ?mind,? go on)[.!?]*$/i;
+// Talking over it (a backchannel only dips its voice; a stop word stops it),
+// and "go on" after a cut: barge.js, the one rule for every voice the frame runs.
 const joinFrames = (frames) => { let n = 0; for (const f of frames) n += f.length; const o = new Float32Array(n); let i = 0; for (const f of frames) { o.set(f, i); i += f.length; } return o; };
 const hasWords = (s) => /[a-z0-9]/i.test(s || '');
 
@@ -496,6 +495,7 @@ function turnTaken({ text, voiced, ms, why, parts, endT, decidedT, row, over }) 
   // the one rule (barge.js), whenever its words come (Close too, heardSoFar).
   if (over && bargeOf(text, Infinity, null) === 'back') text = '';
   const recentCut = cutReply && now() - cutReply.at < T.resumeWithinMs;
+  const resume = cutReply ? resumeOf(text, now() - cutReply.at) : null;
   if (!hasWords(text)) {
     row.remove();
     // Long talk sent in parts still needs its end, or the agent waits for more.
@@ -503,11 +503,11 @@ function turnTaken({ text, voiced, ms, why, parts, endT, decidedT, row, over }) 
     if (!running) return; // stopped since: nothing is said or shown for it
     // Nothing new from you: what it said meanwhile is said now.
     releaseHeld(!parts);
-    if (recentCut && now() - cutReply.at < T.resumeNothingMs) { goOn('it was nothing'); return; }
+    if (recentCut && resume === 'nothing') { goOn('it was nothing'); return; }
     show('listening');
     return;
   }
-  if (running && recentCut && (GO_ON.test(text) || (wordsOf(text).length <= 2 && wordsOf(text).every((w) => BACKCHANNEL.has(w))))) {
+  if (running && recentCut && resume === 'resume') {
     panel.setRowText(row, text);
     releaseHeld(false);
     goOn('you said go on');
