@@ -2,8 +2,10 @@
 // conversation.js): each thing said shows a "You (hearing)" row until its
 // words are in, and every such row must end: in its words, or gone (no words,
 // the text model failed, or it never answered). Stop stops listening but
-// keeps what was already said: its words still come, show and go; only
-// Close (the frame torn down) lets them all go.
+// keeps what was already said: its words still come, show and go. Close
+// (the frame torn down) cannot wait for them: each turn still owed is sent at
+// once in the best words known for it (its live text so far), and the rest
+// go with their rows.
 // Talking faster than the text model keeps up, on a phone, left rows saying
 // "(hearing)" for good, even after Stop.
 // Driven on a made-up clock, with a text model that answers when the test says.
@@ -100,8 +102,9 @@ const uttOf = (m) => m.id.slice(1).split(':')[0];
 const turnOf = (m) => utts.indexOf(uttOf(m)) + 1;
 const wordsOf = (u) => `words of turn ${utts.indexOf(u) + 1}`;
 const label = (x) => x.m.id[0] + turnOf(x.m);
+// Live text has no words unless the test gives some (how.live).
 function reply(m, how = {}) {
-  const text = !m.final ? '' : how.empty ? '' : wordsOf(uttOf(m));
+  const text = !m.final ? how.live || '' : how.empty ? '' : wordsOf(uttOf(m));
   talk.onWords({ type: 'text', id: m.id, final: m.final, text, ms: 1, voiced: m.voiced, secs: m.audio.length / 16000 });
 }
 class Model {
@@ -282,18 +285,57 @@ test('nothing is heard after Stop', (t) => {
   assert.equal(toAgent().length, said, 'nothing more sent');
 });
 
-test('Close in the middle of it lets everything go: no row left, nothing sent after', async (t) => {
+test('Close in the middle of it sends each turn still owed in the words known so far, once; one with none known goes with its row; nothing is sent after', async (t) => {
   end(t);
   begin(false);
-  for (let i = 0; i < 4; i++) sayOne();
+  mic(600, true);
+  await next({ live: 'heard so far of turn 1' }); // turn 1's live text, while it is said
+  mic(300, true);
+  mic(1400, false);
+  for (let i = 0; i < 3; i++) sayOne(); // no words known for these
   mic(900, true);
+  assert.equal(toAgent().length, 0, 'nothing sent before Close');
   talk.close();
   assert.deepEqual(hearing().map((r) => r.text), [], 'no row is left "(hearing)"');
+  assert.deepEqual(toAgent().map((s) => [s.t, s.text]), [['said', 'heard so far of turn 1']], 'turn 1 went in the words known so far; turns with none known send nothing');
+  assert.deepEqual(shown(), ['heard so far of turn 1'], 'its row shows them; the rest are gone');
   for (const x of sentAll.slice()) reply(x.m); // their answers come anyway
   await drain();
   mic(120000, false);
-  assert.deepEqual(shown(), [], 'no row comes back');
-  assert.equal(toAgent().length, 0, 'nothing is sent');
+  assert.deepEqual(shown(), ['heard so far of turn 1'], 'no row comes back');
+  assert.equal(toAgent().length, 1, 'nothing more is sent');
+});
+
+test('Close with a turn\'s words still owed sends what was heard of it so far, once, and not again when its words come', async (t) => {
+  end(t);
+  begin(false);
+  mic(600, true);
+  await next({ live: 'what I was saying' }); // its live text
+  mic(300, true);
+  mic(1400, false);                           // the turn ends: its words are owed
+  while (!model().chain[0].final) await next(); // newer live text, empty: then its final is with the text model
+  assert.ok(sentAll.some((x) => x.m.final), 'its final was asked for');
+  assert.equal(hearing().length, 1, 'still waiting for its words');
+  assert.equal(toAgent().length, 0, 'nothing sent yet');
+  talk.close();
+  assert.deepEqual(toAgent().map((s) => [s.t, s.text]), [['said', 'what I was saying']], 'sent at once, in the words known so far');
+  assert.deepEqual(hearing().map((r) => r.text), [], 'no row is left "(hearing)"');
+  await drain();                              // its final comes after all
+  mic(120000, false);
+  assert.deepEqual(toAgent().map((s) => s.text), ['what I was saying'], 'not sent again, nor its later words');
+});
+
+test('Close with no words owed sends nothing more', async (t) => {
+  end(t);
+  begin(true);
+  sayOne();
+  mic(3000, false);
+  assert.deepEqual(toAgent().map((s) => s.text), ['words of turn 1'], 'the turn went as ever');
+  talk.close();
+  mic(120000, false);
+  await settle();
+  assert.deepEqual(toAgent().map((s) => s.text), ['words of turn 1'], 'nothing more at Close');
+  assert.deepEqual(shown(), ['words of turn 1']);
 });
 
 // The text model gone wrong, with no Stop: it is started again, and every
