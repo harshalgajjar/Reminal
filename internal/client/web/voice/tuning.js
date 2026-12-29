@@ -42,6 +42,7 @@ export const T = {
   backchannelMaxMs: 1500,     // a "yeah" that runs on this long is talking after all
   backchannelQuietMs: 300,    // quiet this long after a backchannel: its voice comes back up
   overlapWordsMs: 300,        // words count as talking over it once this much speech is in them
+  echoRecentMs: 4000,         // its words said within this long, heard back through the mic, are its own echo
   duckGain: 0.12,             // its voice while you talk over it
 
   // The agent cutting in on long talk: a cue, then you have a moment to stop for it.

@@ -13,41 +13,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
+import { scratchDir, copyFrame, useFakeClock, clock, advanceTo, dropTimers, settle } from './testkit.mjs';
 
-const frame = process.env.VOICE_FRAME || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'internal', 'client', 'web', 'voice');
-
-// ---------- a made-up clock ----------
-let clock = 0, timers = [], nextId = 1;
-globalThis.setTimeout = (f, ms = 0) => { const id = nextId++; timers.push({ id, at: clock + Math.max(0, ms), f }); return id; };
-globalThis.clearTimeout = (id) => { timers = timers.filter((x) => x.id !== id); };
-globalThis.setInterval = (f, ms) => { const id = nextId++; const tick = () => { f(); timers.push({ id, at: clock + ms, f: tick }); }; timers.push({ id, at: clock + ms, f: tick }); return id; };
-globalThis.clearInterval = globalThis.clearTimeout;
-Object.defineProperty(globalThis, 'performance', { value: { now: () => clock }, configurable: true });
-function advanceTo(t) {
-  let n = 0;
-  for (;;) {
-    timers.sort((a, b) => a.at - b.at || a.id - b.id);
-    if (!timers.length || timers[0].at > t) break;
-    if (++n > 200000) throw new Error('timers never settle at ' + clock + ' ms');
-    const x = timers.shift();
-    clock = Math.max(clock, x.at);
-    x.f();
-  }
-  clock = t;
-}
-// Promises (a text model started again) settle between the test's steps.
-const settle = async () => { for (let i = 0; i < 10; i++) await null; };
+useFakeClock({ steps: 200000 });
 
 // ---------- the frame, with stand-ins for what it draws, sends and hears ----------
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-hearing-'));
-const copy = (name, to) => fs.writeFileSync(path.join(tmp, to), fs.readFileSync(path.join(frame, name), 'utf8').replace(/from '\.\/([\w-]+)\.js'/g, "from './$1.mjs'"));
-copy('tuning.js', 'tuning.mjs');
-copy('speakable.js', 'speakable.mjs');
-copy('barge.js', 'barge.mjs');
-copy('conversation.js', 'conversation.mjs');
+const tmp = scratchDir('voice-hearing-');
+copyFrame(tmp, 'tuning.js');
+copyFrame(tmp, 'speakable.js');
+copyFrame(tmp, 'barge.js');
+copyFrame(tmp, 'conversation.js');
 fs.writeFileSync(path.join(tmp, 'level.mjs'), 'export function micFrame() {}\n');
 fs.writeFileSync(path.join(tmp, 'bridge.mjs'), 'export const sent = [];\nexport function send(t, d = {}) { sent.push({ t, ...d }); }\n');
 fs.writeFileSync(path.join(tmp, 'speaker.mjs'), `
@@ -174,7 +151,7 @@ function begin(isPaced, restartStt = async () => new Model()) {
   paced = isPaced; paceMs = 40;
   talk.start({ stt: new Model(), restartStt, speaker: voice, turnModel: { slow: true, finished: async () => 0.9 }, nods: () => false });
 }
-const end = (t) => t.after(() => { (talk.close || talk.stop)(); timers = []; });
+const end = (t) => t.after(() => { (talk.close || talk.stop)(); dropTimers(); });
 
 test('talking faster than it hears: every "(hearing)" row ends once the answers come, late, with words or none', async (t) => {
   end(t);

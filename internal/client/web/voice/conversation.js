@@ -494,7 +494,7 @@ function turnTaken({ text, voiced, ms, why, parts, endT, decidedT, row, over }) 
   // Said over its reply, a backchannel ("yeah", "mm-hm") is never typed in:
   // the one rule (barge.js), whenever its words come (Close too, heardSoFar).
   if (over && bargeOf(text, Infinity, null) === 'back') text = '';
-  const recentCut = cutReply && now() - cutReply.at < T.resumeWithinMs;
+  // resumeOf holds the windows: null once the cut is too long ago.
   const resume = cutReply ? resumeOf(text, now() - cutReply.at) : null;
   if (!hasWords(text)) {
     row.remove();
@@ -503,11 +503,11 @@ function turnTaken({ text, voiced, ms, why, parts, endT, decidedT, row, over }) 
     if (!running) return; // stopped since: nothing is said or shown for it
     // Nothing new from you: what it said meanwhile is said now.
     releaseHeld(!parts);
-    if (recentCut && resume === 'nothing') { goOn('it was nothing'); return; }
+    if (resume === 'nothing') { goOn('it was nothing'); return; }
     show('listening');
     return;
   }
-  if (running && recentCut && resume === 'resume') {
+  if (running && resume === 'resume') {
     panel.setRowText(row, text);
     releaseHeld(false);
     goOn('you said go on');
@@ -791,7 +791,7 @@ function overheard(text, voiced) {
   let recent = null;
   if (reply && speaker.natural) {
     const t = speaker.ctx.currentTime;
-    recent = new Set(wordsOf(reply.segs.filter((s) => !s.ack && s.start <= t && s.end >= t - 4).map((s) => s.text).join(' ')));
+    recent = new Set(wordsOf(reply.segs.filter((s) => !s.ack && s.start <= t && s.end >= t - T.echoRecentMs / 1000).map((s) => s.text).join(' ')));
   }
   const k = bargeOf(text, voiced, recent);
   if (k === 'none') return false;

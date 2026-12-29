@@ -7,34 +7,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
+import { FRAME as frame, scratchDir, copyFrame, useFakeClock, advance } from './testkit.mjs';
 
-const frame = process.env.VOICE_FRAME || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'internal', 'client', 'web', 'voice');
+useFakeClock({ performance: false });
 
-// ---------- a made-up clock ----------
-let clock = 0, timers = [], nextId = 1;
-globalThis.setTimeout = (f, ms = 0) => { const id = nextId++; timers.push({ id, at: clock + Math.max(0, ms), f }); return id; };
-globalThis.clearTimeout = (id) => { timers = timers.filter((x) => x.id !== id); };
-globalThis.setInterval = (f, ms) => { const id = nextId++; const tick = () => { f(); timers.push({ id, at: clock + ms, f: tick }); }; timers.push({ id, at: clock + ms, f: tick }); return id; };
-globalThis.clearInterval = globalThis.clearTimeout;
-function advance(ms) {
-  const until = clock + ms;
-  for (;;) {
-    timers.sort((a, b) => a.at - b.at || a.id - b.id);
-    if (!timers.length || timers[0].at > until) break;
-    const x = timers.shift();
-    clock = Math.max(clock, x.at);
-    x.f();
-  }
-  clock = until;
-}
-
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-speaker-'));
-for (const name of ['tuning', 'speakable', 'speaker']) {
-  fs.writeFileSync(path.join(tmp, name + '.mjs'), fs.readFileSync(path.join(frame, name + '.js'), 'utf8').replace(/from '\.\/([\w-]+)\.js'/g, "from './$1.mjs'"));
-}
+const tmp = scratchDir('voice-speaker-');
+for (const name of ['tuning', 'speakable', 'speaker']) copyFrame(tmp, name + '.js');
 // The loudness helpers, without the frame's messaging behind them.
 fs.writeFileSync(path.join(tmp, 'level.mjs'), 'export const levelOf = () => 0;\nexport const rmsOf = (x) => { let s = 0; for (const v of x) s += v * v; return Math.sqrt(s / Math.max(1, x.length)); };\n');
 const { Speaker, CLIPS } = await import(pathToFileURL(path.join(tmp, 'speaker.mjs')));

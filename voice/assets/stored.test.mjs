@@ -3,23 +3,16 @@
 // Run: node --test voice/assets/stored.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
+import { scratchDir, copyFrame } from './testkit.mjs';
 
-const frame = process.env.VOICE_FRAME || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'internal', 'client', 'web', 'voice');
-// The frame's files are ES modules named .js, which an older node reads as
-// CommonJS: copied as .mjs to load them here.
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-stored-'));
-for (const f of ['hashes', 'integrity', 'stored']) {
-  fs.writeFileSync(path.join(tmp, f + '.mjs'), fs.readFileSync(path.join(frame, f + '.js'), 'utf8').replace(/from '\.\/(hashes|integrity)\.js'/g, "from './$1.mjs'"));
-}
+const tmp = scratchDir('voice-stored-');
+for (const f of ['hashes', 'integrity', 'stored']) copyFrame(tmp, f + '.js');
 globalThis.self = globalThis;
 self.location = new URL('http://127.0.0.1/voice/voice.html'); // integrity.js reads it as it loads
 globalThis.caches = { has: async () => true };
 const stored = await import(pathToFileURL(path.join(tmp, 'stored.mjs')).href);
-test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 const shelf = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)) }; };
 

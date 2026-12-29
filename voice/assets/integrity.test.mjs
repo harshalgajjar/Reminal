@@ -10,16 +10,12 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import zlib from 'node:zlib';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
+import { scratchDir, copyFrame } from './testkit.mjs';
 
-const frame = process.env.VOICE_FRAME || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'internal', 'client', 'web', 'voice');
-// The frame's files are ES modules named .js, which an older node reads as
-// CommonJS: copied as .mjs to load them here.
-import fs from 'node:fs';
-import os from 'node:os';
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-integrity-'));
-fs.writeFileSync(path.join(tmp, 'hashes.mjs'), fs.readFileSync(path.join(frame, 'hashes.js')));
-fs.writeFileSync(path.join(tmp, 'integrity.mjs'), fs.readFileSync(path.join(frame, 'integrity.js'), 'utf8').replace("from './hashes.js'", "from './hashes.mjs'"));
+const tmp = scratchDir('voice-integrity-');
+copyFrame(tmp, 'hashes.js');
+copyFrame(tmp, 'integrity.js');
 const FILE = 'npm/@ricky0123/vad-web@0.0.31/dist/silero_vad_v5.onnx';
 const good = crypto.randomBytes(300000);
 const bad = Buffer.from(good); bad[1000] ^= 1;
@@ -309,4 +305,4 @@ test('copies under a hash no longer expected, and of files no longer used, are r
 
 // Connections first: one may still be busy (the last test refused a body
 // the server is still sending), and close() alone waits for it to end.
-test.after(() => { server.closeAllConnections(); server.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
+test.after(() => { server.closeAllConnections(); server.close(); });
