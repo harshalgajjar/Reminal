@@ -4,16 +4,13 @@
 // Run: node --test voice/assets/barge.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
+import { scratchDir, copyFrame } from './testkit.mjs';
 
-const frame = process.env.VOICE_FRAME || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'internal', 'client', 'web', 'voice');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-barge-'));
-const copy = (name, to) => fs.writeFileSync(path.join(tmp, to), fs.readFileSync(path.join(frame, name), 'utf8').replace(/from '\.\/([\w-]+)\.js'/g, "from './$1.mjs'"));
-copy('tuning.js', 'tuning.mjs');
-copy('barge.js', 'barge.mjs');
+const tmp = scratchDir('voice-barge-');
+copyFrame(tmp, 'tuning.js');
+copyFrame(tmp, 'barge.js');
 const { bargeOf, resumeOf } = await import(pathToFileURL(path.join(tmp, 'barge.mjs')));
 const { T } = await import(pathToFileURL(path.join(tmp, 'tuning.mjs')));
 
@@ -58,4 +55,6 @@ test('no words soon after the cut: it was nothing', () => {
   assert.equal(resumeOf(' ... ', T.resumeNothingMs - 1), 'nothing');
   assert.equal(resumeOf('', T.resumeNothingMs), null, 'too long ago for a wordless turn');
   assert.equal(resumeOf(null, 1000), 'nothing');
+  // conversation.js takes 'nothing' as a cut still recent: its window sits inside go on's.
+  assert.ok(T.resumeNothingMs <= T.resumeWithinMs, 'resumeNothingMs within resumeWithinMs');
 });

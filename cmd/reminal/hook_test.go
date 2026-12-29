@@ -11,6 +11,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"reminal/internal/client"
 	"reminal/internal/session"
 )
 
@@ -132,10 +133,10 @@ func TestTurnTextFromPayload(t *testing.T) {
 		}
 	}
 
-	// Capped at turnTextMax bytes, whole characters only.
+	// Capped at client.TurnTextMax bytes, whole characters only.
 	long := strings.Repeat("é", 6000)
 	got := turnText([]byte(`{"last_assistant_message":"` + long + `"}`))
-	if len(got) == 0 || len(got) > turnTextMax || !utf8.ValidString(got) || !strings.HasPrefix(long, got) {
+	if len(got) == 0 || len(got) > client.TurnTextMax || !utf8.ValidString(got) || !strings.HasPrefix(long, got) {
 		t.Errorf("long text: %d bytes, valid %v", len(got), utf8.ValidString(got))
 	}
 }

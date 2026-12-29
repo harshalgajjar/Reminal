@@ -6,12 +6,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
+import { FRAME as frame, scratchDir } from './testkit.mjs';
 
-const frame = process.env.VOICE_FRAME || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'internal', 'client', 'web', 'voice');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-worker-'));
+const tmp = scratchDir('voice-worker-');
 fs.writeFileSync(path.join(tmp, 'g2p.mjs'), 'export async function loadG2P() {}\nexport const phonemize = (t) => t;\n');
 fs.writeFileSync(path.join(tmp, 'integrity.mjs'), 'export const describe = (e) => String((e && e.message) || e);\nexport const progressMessage = () => null;\nexport const storedMessage = async () => ({ type: "stored", ok: true });\n');
 const source = fs.readFileSync(path.join(frame, 'tts-worker.js'), 'utf8');

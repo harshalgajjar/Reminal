@@ -39,6 +39,29 @@ placeholder; those are told from typed text by their styles and words. The
 check before the Return skips this, as the box then holds the said words.
 Other agents, and these with no box on screen, are typed into as before.
 
+### A turn's final text
+
+The agent's spoken answers come only through `speak`. Its written answer
+for a turn can also reach the page, for an add-on to use:
+
+1. As the agent's turn ends, its Stop hook runs `reminal hook done`
+   (`cmd/reminal/hook.go`). It reads the agent's last message from the
+   hook's payload (`last_assistant_message` from Claude Code and Qwen Code,
+   `prompt_response` from Gemini CLI), trims it, and caps it at 8 KB on a
+   whole character (`client.TurnTextMax`).
+2. It hands that to the session over its control socket as the verb
+   `turntext <base64 of the text>`. Nothing is written to disk.
+3. The session (`internal/client/speech.go`) sends it on only when the
+   turn followed a `[voice]` line said out loud (not a `[voice, continues]`
+   part), only once for that line, and only while a viewer is listening by
+   voice. It goes to the viewers as a `turn_text` message, `{text, spoke}`,
+   sealed with the session key like `speech`. `spoke` says whether the
+   agent also used `speak` in that turn.
+4. The viewer (`app.js`) opens it and hands it to `voiceui.js`, whose
+   `reminalVoice.turnText` passes it to an add-on's `turnText(text, spoke)`
+   function, if the page has one (`window.reminalVoiceAddOn`). Voice on the
+   device says nothing of it.
+
 ## The frame's files (`internal/client/web/voice/`)
 
 | File | What it does |

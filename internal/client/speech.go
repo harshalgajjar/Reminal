@@ -111,12 +111,12 @@ type speechState struct {
 	// spoken; told to the agent on its next speak.
 	voiceless bool
 	unheard   string
-	// voiceAt: when the last line said out loud was sent to the agent
-	// (zero: none waits for an answer). spoke: the agent said a line with
-	// speak since then. At the turn's end, its final text goes to the
-	// viewers only for a line said out loud (handleTurnText).
-	voiceAt time.Time
-	spoke   bool
+	// voiceWaits: a line said out loud was sent to the agent and waits for
+	// its turn's end. spoke: the agent said a line with speak since then.
+	// At the turn's end, its final text goes to the viewers only for a
+	// line said out loud (handleTurnText).
+	voiceWaits bool
+	spoke      bool
 
 	now      func() time.Time        // tests: the clock (nil: time.Now)
 	typeKeys func([]byte) error      // tests: what would be typed (nil: into the PTY)
@@ -192,7 +192,7 @@ func (s *speechState) spokeAgain() {
 func (s *speechState) voiceLine() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.voiceAt, s.spoke = s.clock(), false
+	s.voiceWaits, s.spoke = true, false
 }
 
 // noVoiceLine notes that no line said out loud waits for an answer: a part
@@ -200,7 +200,7 @@ func (s *speechState) voiceLine() {
 func (s *speechState) noVoiceLine() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.voiceAt = time.Time{}
+	s.voiceWaits = false
 }
 
 // spokeLine notes the agent said a line.
@@ -215,10 +215,10 @@ func (s *speechState) spokeLine() {
 func (s *speechState) takeTurn() (ok, spoke bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.voiceAt.IsZero() {
+	if !s.voiceWaits {
 		return false, false
 	}
-	s.voiceAt = time.Time{}
+	s.voiceWaits = false
 	return true, s.spoke
 }
 
@@ -414,15 +414,7 @@ type speechOut struct {
 
 // toListeners sends one TypeSpeech message to the viewers.
 func (a *Agent) toListeners(out speechOut) error {
-	payload, err := json.Marshal(out)
-	if err != nil {
-		return err
-	}
-	enc, err := a.box.Encrypt(payload)
-	if err != nil {
-		return err
-	}
-	return a.toViewers(protocol.Message{Type: protocol.TypeSpeech, Data: enc})
+	return a.sealToViewers(protocol.TypeSpeech, out)
 }
 
 // speechNotice tells the viewers words they said were not typed in.
@@ -437,8 +429,10 @@ func (a *Agent) handleSpeakControl(b64 string) (string, error) {
 	return a.speak(string(raw))
 }
 
-// turnTextMax caps the turn's text sent to the viewers, in bytes.
-const turnTextMax = 8 << 10
+// TurnTextMax caps a turn's final text, in bytes: as `reminal hook done`
+// reads it from the agent and as it is sent to the viewers, so the control
+// line and the message stay small.
+const TurnTextMax = 8 << 10
 
 // TurnTextSent is what the control verb "turntext" answers when the turn's
 // text went to the viewers.
@@ -462,7 +456,7 @@ func (a *Agent) handleTurnText(text string) string {
 	if !ok || !a.speech.listening() {
 		return ""
 	}
-	text = capUTF8(strings.TrimSpace(text), turnTextMax)
+	text = CapUTF8(strings.TrimSpace(text), TurnTextMax)
 	if text == "" {
 		return ""
 	}
@@ -479,7 +473,13 @@ func (a *Agent) handleTurnText(text string) string {
 // toViewersTurnText sends one TypeTurnText message to the viewers,
 // encrypted with the session key as speech is.
 func (a *Agent) toViewersTurnText(out turnTextOut) error {
-	payload, err := json.Marshal(out)
+	return a.sealToViewers(protocol.TypeTurnText, out)
+}
+
+// sealToViewers sends the viewers one message of type typ carrying v as
+// JSON, encrypted with the session key.
+func (a *Agent) sealToViewers(typ protocol.MessageType, v any) error {
+	payload, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
@@ -487,11 +487,11 @@ func (a *Agent) toViewersTurnText(out turnTextOut) error {
 	if err != nil {
 		return err
 	}
-	return a.toViewers(protocol.Message{Type: protocol.TypeTurnText, Data: enc})
+	return a.toViewers(protocol.Message{Type: typ, Data: enc})
 }
 
-// capUTF8 keeps at most max bytes of s, ending on a whole character.
-func capUTF8(s string, max int) string {
+// CapUTF8 keeps at most max bytes of s, ending on a whole character.
+func CapUTF8(s string, max int) string {
 	if len(s) <= max {
 		return s
 	}

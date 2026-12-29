@@ -6,11 +6,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-
-const frame = process.env.VOICE_FRAME || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'internal', 'client', 'web', 'voice');
+import { pathToFileURL } from 'node:url';
+import { FRAME as frame, scratchDir, copyFrame } from './testkit.mjs';
 
 // Just enough of a DOM: elements with a class name, dataset, children, a
 // text, and querySelector by one class.
@@ -46,8 +44,8 @@ globalThis.document = { getElementById: (id) => (els[id] ||= new El('div')), cre
 globalThis.MutationObserver = class { observe() {} };
 Object.defineProperty(globalThis, 'navigator', { value: {}, configurable: true, writable: true });
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-panel-'));
-fs.writeFileSync(path.join(tmp, 'panel.mjs'), fs.readFileSync(path.join(frame, 'panel.js'), 'utf8').replace(/from '\.\/([\w-]+)\.js'/g, "from './$1.mjs'"));
+const tmp = scratchDir('voice-panel-');
+copyFrame(tmp, 'panel.js');
 fs.writeFileSync(path.join(tmp, 'engine.mjs'), 'export const isPhone = () => false;\nexport const naturalChosen = () => false;\n');
 fs.writeFileSync(path.join(tmp, 'stored.mjs'), 'export const keptKey = () => "";\nexport const isKept = async () => false;\n');
 const panel = await import(pathToFileURL(path.join(tmp, 'panel.mjs')));

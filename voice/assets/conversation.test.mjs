@@ -11,39 +11,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
+import { scratchDir, copyFrame, useFakeClock, clock, advanceTo, dropTimers } from './testkit.mjs';
 
-const frame = process.env.VOICE_FRAME || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'internal', 'client', 'web', 'voice');
-
-// ---------- a made-up clock ----------
-let clock = 0, timers = [], nextId = 1;
-globalThis.setTimeout = (f, ms = 0) => { const id = nextId++; timers.push({ id, at: clock + Math.max(0, ms), f }); return id; };
-globalThis.clearTimeout = (id) => { timers = timers.filter((x) => x.id !== id); };
-globalThis.setInterval = (f, ms) => { const id = nextId++; const tick = () => { f(); timers.push({ id, at: clock + ms, f: tick }); }; timers.push({ id, at: clock + ms, f: tick }); return id; };
-globalThis.clearInterval = globalThis.clearTimeout;
-Object.defineProperty(globalThis, 'performance', { value: { now: () => clock }, configurable: true });
-function advanceTo(t) {
-  let n = 0;
-  for (;;) {
-    timers.sort((a, b) => a.at - b.at || a.id - b.id);
-    if (!timers.length || timers[0].at > t) break;
-    if (++n > 100000) throw new Error('timers never settle at ' + clock + ' ms');
-    const x = timers.shift();
-    clock = Math.max(clock, x.at);
-    x.f();
-  }
-  clock = t;
-}
+useFakeClock({ steps: 100000 });
 
 // ---------- the frame, with stand-ins for what it draws, sends and hears ----------
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-conversation-'));
-const copy = (name, to) => fs.writeFileSync(path.join(tmp, to), fs.readFileSync(path.join(frame, name), 'utf8').replace(/from '\.\/([\w-]+)\.js'/g, "from './$1.mjs'"));
-copy('tuning.js', 'tuning.mjs');
-copy('speakable.js', 'speakable.mjs');
-copy('barge.js', 'barge.mjs');
-copy('conversation.js', 'conversation.mjs');
+const tmp = scratchDir('voice-conversation-');
+copyFrame(tmp, 'tuning.js');
+copyFrame(tmp, 'speakable.js');
+copyFrame(tmp, 'barge.js');
+copyFrame(tmp, 'conversation.js');
 fs.writeFileSync(path.join(tmp, 'level.mjs'), 'export function micFrame() {}\n');
 fs.writeFileSync(path.join(tmp, 'bridge.mjs'), 'export const sent = [];\nexport function send(t, d = {}) { sent.push({ t, ...d }); }\n');
 fs.writeFileSync(path.join(tmp, 'speaker.mjs'), `
@@ -149,7 +128,7 @@ const CUT_IN = 'Hold on, that file was deleted yesterday.';
 const said = () => sent.filter((s) => s.t === 'said');
 
 test('stopping a moment after hearing "Sorry," takes the cut-in, even when the voice made it late', (t) => {
-  t.after(() => { talk.stop(); timers = []; });
+  t.after(() => { talk.stop(); dropTimers(); });
   voice.clipsMade = false; // the cue must be made first: heard 1.2 s after the line arrived
   longTalk();
   talk.agentSaid(CUT_IN);
@@ -178,7 +157,7 @@ test('stopping a moment after hearing "Sorry," takes the cut-in, even when the v
 });
 
 test('a made "Sorry," plays at once, and stopping after it is taking it', (t) => {
-  t.after(() => { talk.stop(); timers = []; });
+  t.after(() => { talk.stop(); dropTimers(); });
   voice.clipsMade = true;
   longTalk();
   talk.agentSaid(CUT_IN);
@@ -190,7 +169,7 @@ test('a made "Sorry," plays at once, and stopping after it is taking it', (t) =>
 });
 
 test('talking on over "Sorry," drops the cut-in; stopping soon after still takes it', (t) => {
-  t.after(() => { talk.stop(); timers = []; });
+  t.after(() => { talk.stop(); dropTimers(); });
   voice.clipsMade = true;
   longTalk();
   talk.agentSaid(CUT_IN);
@@ -205,7 +184,7 @@ test('talking on over "Sorry," drops the cut-in; stopping soon after still takes
 });
 
 test('control: talking right through it, the cut-in stays dropped and the agent is told', (t) => {
-  t.after(() => { talk.stop(); timers = []; });
+  t.after(() => { talk.stop(); dropTimers(); });
   voice.clipsMade = true;
   longTalk();
   talk.agentSaid(CUT_IN);
@@ -217,7 +196,7 @@ test('control: talking right through it, the cut-in stays dropped and the agent 
 });
 
 test('a cut-in right after a part: stopping for it sends nothing of what came after', (t) => {
-  t.after(() => { talk.stop(); timers = []; });
+  t.after(() => { talk.stop(); dropTimers(); });
   voice.clipsMade = true;
   sent.length = 0; rows.length = 0; voice.said.length = 0;
   talk.start({ stt, speaker: voice, turnModel: { slow: true, finished: async () => 0.9 }, nods: () => false });
@@ -235,7 +214,7 @@ test('a cut-in right after a part: stopping for it sends nothing of what came af
 });
 
 test('control: not taken, everything they said is sent', (t) => {
-  t.after(() => { talk.stop(); timers = []; });
+  t.after(() => { talk.stop(); dropTimers(); });
   voice.clipsMade = true;
   longTalk();
   talk.agentSaid(CUT_IN);
@@ -245,7 +224,7 @@ test('control: not taken, everything they said is sent', (t) => {
 });
 
 test('lines the agent says after a cut-in was talked over are never lost', (t) => {
-  t.after(() => { talk.stop(); timers = []; });
+  t.after(() => { talk.stop(); dropTimers(); });
   voice.clipsMade = true;
   longTalk();
   talk.agentSaid(CUT_IN);
@@ -283,7 +262,7 @@ async function micA(ms, speaking, w) {
 }
 
 test('a fast turn model saying "not finished" as they stop for it sends nothing said after it came in', async (t) => {
-  t.after(() => { talk.stop(); timers = []; });
+  t.after(() => { talk.stop(); dropTimers(); });
   voice.clipsMade = true;
   sent.length = 0; rows.length = 0; voice.said.length = 0;
   talk.start({ stt, speaker: voice, turnModel: { slow: false, finished: async () => 0.2 }, nods: () => false });
@@ -312,7 +291,7 @@ function sound(ms) {
 const HELD = 'The build passed.';
 
 test('a line held while they made a sound with no words is said once the sound ends', (t) => {
-  t.after(() => { talk.stop(); timers = []; });
+  t.after(() => { talk.stop(); dropTimers(); });
   sent.length = 0; rows.length = 0; voice.said.length = 0; voice.cancelled.length = 0;
   talk.start({ stt, speaker: voice, turnModel: { slow: true, finished: async () => 0.9 }, nods: () => false });
   sound(300);
@@ -330,7 +309,7 @@ test('a line held while they made a sound with no words is said once the sound e
 });
 
 test('control: a line held while they said something stays on screen, unsaid, and their turn goes', (t) => {
-  t.after(() => { talk.stop(); timers = []; });
+  t.after(() => { talk.stop(); dropTimers(); });
   sent.length = 0; rows.length = 0; voice.said.length = 0; voice.cancelled.length = 0;
   talk.start({ stt, speaker: voice, turnModel: { slow: true, finished: async () => 0.9 }, nods: () => false });
   mic(600, true, 'what about the tests');
@@ -348,7 +327,7 @@ test('control: a line held while they said something stays on screen, unsaid, an
 // Stop keeps what was said, talked over the agent's reply too: that turn
 // ends and goes like any other.
 test('Stop while talking over its reply sends what they were saying, once', (t) => {
-  t.after(() => { talk.stop(); timers = []; });
+  t.after(() => { talk.stop(); dropTimers(); });
   sent.length = 0; rows.length = 0; voice.said.length = 0; voice.cancelled.length = 0;
   talk.start({ stt, speaker: voice, turnModel: { slow: true, finished: async () => 0.9 }, nods: () => false });
   talk.agentSaid('The first speaker says a fairly long sentence so that it is still being heard.');
@@ -376,7 +355,7 @@ function talkOver(w) {
   assert.equal(statusClass(), 'duck', 'talking over it, not yet stopping it');
 }
 const shownYou = () => rows.filter((r) => r.who === 'you' && !r.removed && r.text);
-const backAfter = (t) => t.after(() => { says.live = ''; says.final = null; talk.stop(); timers = []; });
+const backAfter = (t) => t.after(() => { says.live = ''; says.final = null; talk.stop(); dropTimers(); });
 
 test('Stop while talking over its reply with "yeah" heard: nothing is sent', (t) => {
   backAfter(t);
@@ -449,7 +428,7 @@ const FIRST = 'The first speaker says a fairly long sentence so that it is still
 const SECOND = 'And the second one answers.';
 
 test('a line with a voice of its own, nobody talking: said at once, in that voice', (t) => {
-  t.after(() => { talk.stop(); timers = []; });
+  t.after(() => { talk.stop(); dropTimers(); });
   fresh();
   talk.agentSaid(talk.line(FIRST, { voice: 'af_bella', pace: 1.2 }));
   assert.deepEqual(voice.said, [FIRST], 'said as any line is');
@@ -460,7 +439,7 @@ test('a line with a voice of its own, nobody talking: said at once, in that voic
 });
 
 test('control: a plain line has no voice of its own, and nothing is made ahead for it', (t) => {
-  t.after(() => { talk.stop(); timers = []; });
+  t.after(() => { talk.stop(); dropTimers(); });
   fresh();
   talk.agentSaid(FIRST);
   mic(1600, false);                 // its turn ends (a reply of its own), still being heard
@@ -473,7 +452,7 @@ test('control: a plain line has no voice of its own, and nothing is made ahead f
 });
 
 test('a line in another voice while a reply is being heard: made meanwhile, said after it, once', (t) => {
-  t.after(() => { talk.stop(); timers = []; });
+  t.after(() => { talk.stop(); dropTimers(); });
   fresh();
   talk.agentSaid(talk.line(FIRST, { voice: 'af_bella' }));
   mic(1600, false);                 // made (1.2 s) and its turn over; it plays for some seconds yet
@@ -491,7 +470,7 @@ test('a line in another voice while a reply is being heard: made meanwhile, said
 });
 
 test('a line in another voice while a reply of its own is still being said ends that one first', (t) => {
-  t.after(() => { talk.stop(); timers = []; });
+  t.after(() => { talk.stop(); dropTimers(); });
   fresh();
   talk.agentSaid(talk.line(FIRST, { voice: 'af_bella' }));
   talk.agentSaid(talk.line(SECOND, { voice: 'am_adam' })); // at once, before the first's turn is over
@@ -502,7 +481,7 @@ test('a line in another voice while a reply of its own is still being said ends 
 });
 
 test('two waiting lines in the same voice are one reply made ahead; another voice is another', (t) => {
-  t.after(() => { talk.stop(); timers = []; });
+  t.after(() => { talk.stop(); dropTimers(); });
   fresh();
   talk.agentSaid(talk.line(FIRST, { voice: 'af_bella' }));
   mic(1600, false);
@@ -517,7 +496,7 @@ test('two waiting lines in the same voice are one reply made ahead; another voic
 });
 
 test('a line with a voice held while they made a sound keeps its voice when it is said', (t) => {
-  t.after(() => { talk.stop(); timers = []; });
+  t.after(() => { talk.stop(); dropTimers(); });
   fresh();
   sound(300);
   talk.agentSaid(talk.line(HELD, { voice: 'af_bella' }));
@@ -529,7 +508,7 @@ test('a line with a voice held while they made a sound keeps its voice when it i
 });
 
 test('lines waiting with sound made ahead are given up when they talk over the reply', (t) => {
-  t.after(() => { talk.stop(); timers = []; });
+  t.after(() => { talk.stop(); dropTimers(); });
   fresh();
   talk.agentSaid(talk.line(FIRST, { voice: 'af_bella' }));
   mic(1600, false);
@@ -550,7 +529,7 @@ test('a line with a voice but no words is the plain empty line it was', () => {
 });
 
 test('two lines in two voices held while they made a sound come out as two replies, each in its own', (t) => {
-  t.after(() => { talk.stop(); timers = []; });
+  t.after(() => { talk.stop(); dropTimers(); });
   fresh();
   sound(300);
   talk.agentSaid(talk.line('First speaker, held.', { voice: 'af_bella' }));
@@ -566,7 +545,7 @@ test('two lines in two voices held while they made a sound come out as two repli
 });
 
 test('three lines in three voices waiting: each made once, each said once, none left holding the voice', (t) => {
-  t.after(() => { talk.stop(); timers = []; });
+  t.after(() => { talk.stop(); dropTimers(); });
   fresh();
   talk.agentSaid(talk.line(FIRST, { voice: 'af_bella' }));
   mic(1600, false);
@@ -582,7 +561,7 @@ test('three lines in three voices waiting: each made once, each said once, none 
 });
 
 test('a line made ahead and then held while they talk, and given up, lets its sound go', (t) => {
-  t.after(() => { talk.stop(); timers = []; });
+  t.after(() => { talk.stop(); dropTimers(); });
   fresh();
   talk.agentSaid(talk.line(FIRST, { voice: 'af_bella' }));
   mic(1600, false);

@@ -26,7 +26,6 @@ import (
 	"os"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"reminal/internal/client"
 	"reminal/internal/session"
@@ -177,14 +176,10 @@ func runHook(args []string) error {
 	return nil
 }
 
-// turnTextMax caps the turn's final text sent to the session, in bytes, so
-// the control line and the message to the viewers stay small.
-const turnTextMax = 8 << 10
-
 // turnText is the agent's final text for the turn, from its turn-end
 // payload: Claude Code's and Qwen Code's Stop carry last_assistant_message,
 // Gemini CLI's AfterAgent prompt_response. Empty when it names none. Capped
-// at turnTextMax bytes, on a character boundary.
+// at client.TurnTextMax bytes, on a character boundary.
 func turnText(payload []byte) string {
 	var p struct {
 		LastAssistantMessage any `json:"last_assistant_message"`
@@ -197,14 +192,7 @@ func turnText(payload []byte) string {
 	if strings.TrimSpace(t) == "" {
 		t, _ = p.PromptResponse.(string)
 	}
-	t = strings.TrimSpace(t)
-	if len(t) > turnTextMax {
-		t = t[:turnTextMax]
-		for len(t) > 0 && !utf8.ValidString(t) {
-			t = t[:len(t)-1]
-		}
-	}
-	return t
+	return client.CapUTF8(strings.TrimSpace(t), client.TurnTextMax)
 }
 
 // turnTextVerb is the control line that hands the session the turn's final

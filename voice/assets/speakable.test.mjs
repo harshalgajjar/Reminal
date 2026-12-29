@@ -4,14 +4,12 @@
 // Run: node --test voice/assets/speakable.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
+import { scratchDir, copyFrame } from './testkit.mjs';
 
-const frame = process.env.VOICE_FRAME || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'internal', 'client', 'web', 'voice');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-speakable-'));
-fs.writeFileSync(path.join(tmp, 'speakable.mjs'), fs.readFileSync(path.join(frame, 'speakable.js'), 'utf8'));
+const tmp = scratchDir('voice-speakable-');
+copyFrame(tmp, 'speakable.js');
 const { Speakable } = await import(pathToFileURL(path.join(tmp, 'speakable.mjs')));
 const say = (text) => new Speakable().take(text);
 

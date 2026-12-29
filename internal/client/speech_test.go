@@ -442,19 +442,19 @@ func TestTurnTextNotSentWithoutVoiceLineOrListener(t *testing.T) {
 	}
 }
 
-// The text sent is capped at turnTextMax bytes, on a whole character.
+// The text sent is capped at TurnTextMax bytes, on a whole character.
 func TestTurnTextCapped(t *testing.T) {
 	a, turns, _, voice := turnAgent(t)
 	speechIn(t, a, map[string]any{"kind": "listening", "on": true})
 	voice("said", "explain")
-	long := strings.Repeat("é", turnTextMax) // twice the cap, in bytes
+	long := strings.Repeat("é", TurnTextMax) // twice the cap, in bytes
 	a.handleTurnText(long)
 	got := turns()
 	if len(got) != 1 {
 		t.Fatalf("turn texts: %d", len(got))
 	}
-	if n := len(got[0].Text); n == 0 || n > turnTextMax || !strings.HasPrefix(long, got[0].Text) {
-		t.Fatalf("%d bytes sent, cap %d", n, turnTextMax)
+	if n := len(got[0].Text); n == 0 || n > TurnTextMax || !strings.HasPrefix(long, got[0].Text) {
+		t.Fatalf("%d bytes sent, cap %d", n, TurnTextMax)
 	}
 }
 
