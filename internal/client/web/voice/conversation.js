@@ -56,7 +56,7 @@ export let partsSent = 0;                 // parts of the current long talk alre
 
 // The agent's current reply, and what came of earlier ones.
 let reply = null;
-let lastHadAck = false, cutReply = null, bargeT0 = 0, bargeKind = '';
+let lastHadAck = false, cutReply = null, bargeKind = '';
 let agentState = '';
 const afterReply = [];                    // lines it said while a finished reply was still being heard
 let held = [], heldRow = null;            // lines it said while you were talking
@@ -100,7 +100,7 @@ export function stop() {
   held = []; heldRow = null; cutIn = null; cutNote = ''; cutLate = null; beforeCut = [];
   running = false;
   if (you !== 'quiet' && !(ducked && bargeKind === 'back')) endTurn(now(), 'Stop');
-  if (liveRow) { liveRow.remove(); liveRow = null; } // live text of no turn
+  if (liveRow) { panel.removeRow(liveRow); liveRow = null; } // live text of no turn
   you = 'quiet'; partialBusy = false; liveAsk = null;
   if (reply) cutOff(now(), { quietly: true });
   muted = holding = false;
@@ -152,7 +152,7 @@ function maybeStart(t, p, rms, frame) {
   you = 'talking'; uttId++; frames = preRoll.slice(); preRoll = [];
   voicedMs = hot * FRAME_MS; silenceMs = 0; checked = thinking = false;
   uttStartT = t - hot * FRAME_MS; lastVoiceT = t; lastPartialT = 0; hot = 0; liveRow = null;
-  if (over) { bargeT0 = uttStartT; bargeKind = ''; duck(true); panel.timeDuck(t - bargeT0); return; }
+  if (over) { bargeKind = ''; duck(true); return; }
   // A reply not yet heard waits for your whole thought; one that has spoken
   // and is working in silence ends here, what it said kept.
   if (reply) { if (reply.playing) finishReply(); else dropReply(reply); }
@@ -380,7 +380,7 @@ function whenHeard(f, row, use) {
 // waiting on one. Words that come after find nothing: no row comes back,
 // nothing is sent.
 function letGoOwed() {
-  for (const f of finals.values()) { clearTimeout(f.giveUp); f.waiting = []; f.rows.splice(0).forEach((r) => r.remove()); }
+  for (const f of finals.values()) { clearTimeout(f.giveUp); f.waiting = []; f.rows.splice(0).forEach((r) => panel.removeRow(r)); }
   finals.clear();
   waiting.length = 0; liveAsk = inModel = null;
   latest = settled = heardLive = null;
@@ -456,7 +456,6 @@ export function onWords(m) {
 
 function live(m) {
   partialBusy = false;
-  panel.timeLiveText(m.ms, m.secs);
   if (m.id !== 'p' + uttId || you === 'quiet') return;
   if (ducked && overheard(m.text || '', m.voiced)) return;
   if (!m.text) return;
@@ -473,7 +472,7 @@ function endTurn(t, why) {
   // You stopped: the cut-in is said (also one judged talked over a moment ago).
   if (cutIn) { cutInDecided(true); return; }
   if (cutLate && now() - cutLate.at <= T.cutInLateMs) { cutInTakenLate(); return; }
-  const endT = lastVoiceT, decidedT = now(), parts = partsSent;
+  const endT = lastVoiceT, parts = partsSent;
   // Ended while talking over its reply (Stop), its words not yet judged:
   // they are, once in.
   const over = ducked;
@@ -484,33 +483,33 @@ function endTurn(t, why) {
   const row = liveRow || panel.pendingRow();
   liveRow = null;
   const f = latestFinal() || requestFinal();
-  whenHeard(f, row, (text) => turnTaken({ text: text.trim(), voiced: f.voiced, ms: f.ms, why, parts, endT, decidedT, row, over }));
+  whenHeard(f, row, (text) => turnTaken({ text: text.trim(), voiced: f.voiced, ms: f.ms, why, parts, endT, row, over }));
 }
 
-function turnTaken({ text, voiced, ms, why, parts, endT, decidedT, row, over }) {
+function turnTaken({ text, voiced, ms, why, parts, endT, row, over }) {
   // After parts of long talk, a tail with hardly any speech in it is a breath
   // the text model made a word of.
   if (parts && voiced < T.tailMinVoicedMs) text = '';
   // Said over its reply, a backchannel ("yeah", "mm-hm") is never typed in:
   // the one rule (barge.js), whenever its words come (Close too, heardSoFar).
   if (over && bargeOf(text, Infinity, null) === 'back') text = '';
-  // resumeOf holds the windows: null once the cut is too long ago.
+  const recentCut = cutReply && now() - cutReply.at < T.resumeWithinMs;
   const resume = cutReply ? resumeOf(text, now() - cutReply.at) : null;
   if (!hasWords(text)) {
-    row.remove();
+    panel.removeRow(row);
     // Long talk sent in parts still needs its end, or the agent waits for more.
     if (parts) toAgent('said', '(that is all)');
     if (!running) return; // stopped since: nothing is said or shown for it
     // Nothing new from you: what it said meanwhile is said now.
     releaseHeld(!parts);
-    if (resume === 'nothing') { goOn('it was nothing'); return; }
+    if (recentCut && resume === 'nothing') { goOn(); return; }
     show('listening');
     return;
   }
-  if (running && resume === 'resume') {
+  if (running && recentCut && resume === 'resume') {
     panel.setRowText(row, text);
     releaseHeld(false);
-    goOn('you said go on');
+    goOn();
     return;
   }
   panel.setRowText(row, text);
@@ -518,7 +517,7 @@ function turnTaken({ text, voiced, ms, why, parts, endT, decidedT, row, over }) 
   // Said before Stop, its words in after: it goes, with no reply to wait for here.
   if (!running) { toAgent('said', text); return; }
   releaseHeld(false); // it answers what you said; what it said meanwhile stays on screen
-  replyTo({ endT, decidedT, textT: now(), why, text, row });
+  replyTo({ endT, text, row });
 }
 
 // Long talk: at a pause between sentences once there is enough of it, or
@@ -544,7 +543,7 @@ function sendPart(why) {
   log('part', why, (f.len / 16000).toFixed(1) + ' s');
   whenHeard(f, row, (words) => {
     const text = words.trim();
-    if (!hasWords(text)) { row.remove(); return; }
+    if (!hasWords(text)) { panel.removeRow(row); return; }
     panel.setRowText(row, text);
     panel.setRowNote(row, 'sent while you were still talking');
     toAgent('part', text);
@@ -594,7 +593,7 @@ function replyTo(turn) {
 function ownReply(made) {
   leaveReply();
   const at = now();
-  const fields = { turn: { endT: at, decidedT: at, textT: at, why: 'it spoke up', text: '' }, row: panel.addRow('agent'), text: '', writing: true, own: true };
+  const fields = { turn: { endT: at, text: '' }, row: panel.addRow('agent'), text: '', writing: true, own: true };
   reply = made ? Object.assign(made, fields) : newReply(fields);
   speaker.current = reply;
   return reply;
@@ -723,7 +722,7 @@ function leaveReply() {
 function dropReply(r) {
   [r.ackTimer, r.endTimer, r.pulseTimer].forEach(clearTimeout);
   speaker.cancel(r);
-  r.row.remove();
+  panel.removeRow(r.row);
   if (reply === r) reply = null;
 }
 
@@ -732,14 +731,12 @@ function paint(r) {
   panel.setRowHeard(r.row, heard, r.text.slice(heard.length));
 }
 
-// Its first sound: when it started, for the row and the timings.
-export function replyStarted(r, what) {
+// Its first sound: when it started, for the row.
+export function replyStarted(r) {
   cueHeard(r);
   if (r.startedAt) return;
   r.startedAt = now();
-  const turn = r.turn;
-  const took = r.startedAt - turn.endT, decide = turn.textT - turn.endT, firstWords = r.startedAt - turn.textT;
-  panel.timeReply({ reply: took, decide, firstWords, why: `${turn.why}; heard ${what}`, counted: !r.own && !r.resumed });
+  const took = r.startedAt - r.turn.endT;
   panel.setRowNote(r.row, r.fromReminal ? 'from reminal, not the agent' : r.own ? 'it spoke up' : r.resumed ? 'picking up where it stopped' : `started speaking ${panel.msText(took)} after you stopped`);
 }
 export function replyHeard(r) { paint(r); }
@@ -781,7 +778,7 @@ function duck(on) {
 // Its voice comes back up: what you said over it was a backchannel or its own echo.
 function liftDuck() {
   duck(false); you = 'quiet'; frames = []; bargeKind = '';
-  if (liveRow) { liveRow.remove(); liveRow = null; }
+  if (liveRow) { panel.removeRow(liveRow); liveRow = null; }
   show('speaking');
 }
 
@@ -820,18 +817,16 @@ function cutOff(t, { quietly = false } = {}) {
   cutReply = remaining.trim() ? { remaining, at: now() } : null;
   speaker.fadeOut(r);
   panel.setRowCut(r.row, heard);
-  if (!quietly) panel.timeStop(t - bargeT0);
   show('hearing');
 }
 
 // After a talk-over that was nothing, or "go on": the rest of what it was
 // saying, from where it stopped.
-function goOn(why) {
+function goOn() {
   const c = cutReply;
   cutReply = null;
   leaveReply();
-  const at = now();
-  reply = newReply({ turn: { endT: lastVoiceT, decidedT: at, textT: at, why: 'resumed: ' + why, text: '' }, row: panel.addRow('agent'), text: c.remaining, writing: false, agentDone: true, resumed: true });
+  reply = newReply({ turn: { endT: lastVoiceT, text: '' }, row: panel.addRow('agent'), text: c.remaining, writing: false, agentDone: true, resumed: true });
   speaker.say(reply, c.remaining);
   speaker.end(reply);
   paint(reply);
@@ -852,7 +847,7 @@ function releaseHeld(sayIt) {
   const lines = held.splice(0), row = heldRow;
   heldRow = null;
   if (!lines.length || !sayIt) { orphansGo(); return; }
-  row.remove();
+  panel.removeRow(row);
   lines.forEach((t) => agentSaid(t));
 }
 
@@ -925,7 +920,7 @@ function cutInTakenLate() {
   const c = cutLate;
   cutLate = null; cutNote = '';
   log('cut-in taken late');
-  c.row.remove();
+  panel.removeRow(c.row);
   takeCutIn(c);
 }
 function takeCutIn(c) {
@@ -1042,7 +1037,7 @@ export function notTyped(why) {
 export function holdDown() {
   if (!running || holding) return;
   holding = true; panel.showHolding(true);
-  if (reply && agentSpeaking()) { bargeT0 = now(); panel.timeDuck(0); cutOff(now()); }
+  if (reply && agentSpeaking()) cutOff(now());
 }
 export function holdUp() {
   if (!holding) return;
@@ -1054,10 +1049,10 @@ export function holdUp() {
 export function toggleMute() {
   if (!running) return;
   muted = !muted; hot = 0;
-  panel.showMuted(muted);
+  // (The panel's Mute shows it from the voice run's muted: voice.js sync.)
   if (muted) {
     if (ducked) liftDuck();
-    if (you !== 'quiet') { you = 'quiet'; frames = []; if (liveRow) { liveRow.remove(); liveRow = null; } }
+    if (you !== 'quiet') { you = 'quiet'; frames = []; if (liveRow) { panel.removeRow(liveRow); liveRow = null; } }
     show('muted');
   } else show(agentSpeaking() ? 'speaking' : 'listening');
 }

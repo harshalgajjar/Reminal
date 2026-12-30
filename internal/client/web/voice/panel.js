@@ -25,7 +25,9 @@ export const statusClass = () => $('hero').dataset.s || '';
 export function loadingNote(text) { $('load').textContent = text; }
 
 // ---------- controls ----------
-const RUN_LOCKED = ['stt', 'voice', 'gpu', 'guard']; // settings that apply from the next Start
+// Mode, the one setting shown, applies from the next Start: locked while a
+// run runs.
+const RUN_LOCKED = ['mode'];
 
 export function startButton({ label, stop = false, disabled = false }) {
   $('go').textContent = label;
@@ -33,12 +35,10 @@ export function startButton({ label, stop = false, disabled = false }) {
   $('go').disabled = disabled;
 }
 
+// This device's voice running: its Mute and Hold, and the line under Start
+// on how to use them (voice.html words it; Mode's line says the rest).
 export function showRunning(on) {
-  $('mute').hidden = $('hold').hidden = !on;
-  $('sethint').hidden = !on;
-  $('hint').textContent = on
-    ? 'Talk over it to stop it. Hold (Space) while you think; Mute (M) to talk to someone else.'
-    : 'Hearing and the voice run on this device; only text is sent.';
+  $('mute').hidden = $('hold').hidden = $('hint').hidden = !on;
   RUN_LOCKED.forEach((id) => { $(id).disabled = on; });
   if (!on) { showMuted(false); showHolding(false); }
 }
@@ -77,22 +77,14 @@ async function sizeNote() {
   const s = settings(), w = MB.hearing[s.stt.includes('base') ? 'base' : 'tiny'][s.gpu ? 1 : 0];
   const mb = Math.round((MB.shared + w + (naturalVoiceChosen() ? MB.natural : 0)) / 10) * 10;
   const kept = await isKept(localStorage, keptKey(s, naturalVoiceChosen()));
-  const now = settings();
-  if (now.stt !== s.stt || now.gpu !== s.gpu || now.voice !== s.voice) return; // changed meanwhile
   loadingNote(kept ? 'Voice is stored on this device: nothing to download.' : `First start downloads about ${mb} MB (once; after that it is stored on this device).`);
 }
 
 // The GPU by default on a computer that has one (hearing is several times
 // faster); not on a phone, where it is a far larger first download.
-export async function initSettings(isRunning) {
+export async function initSettings() {
   try { if (!MOBILE && 'gpu' in navigator && await navigator.gpu.requestAdapter()) $('gpu').checked = true; } catch (_) {}
-  ['gpu', 'voice', 'stt'].forEach((id) => $(id).addEventListener('change', () => { if (!isRunning()) sizeNote(); }));
   sizeNote();
-  const KEY = 'reminal.voice.showTimings';
-  const showTimings = (on) => { $('timings').hidden = !on; try { localStorage.setItem(KEY, on ? '1' : ''); } catch (_) {} };
-  try { $('showtimes').checked = localStorage.getItem(KEY) === '1'; } catch (_) {}
-  showTimings($('showtimes').checked);
-  $('showtimes').addEventListener('change', () => showTimings($('showtimes').checked));
 }
 
 // ---------- the conversation ----------
@@ -109,21 +101,81 @@ function log() {
 // A turn's row: who, what was said, and a line about it. who: a name other
 // than the agent's, for a row someone else said. tag: a word the caller
 // reads back from keptTurns, if any.
+// Rows in a row from the same speaker share one box: the box on screen
+// takes the new row's words after a space, as a line already growing does,
+// so it grows in place and nothing above it moves. A row is its own part of
+// the box (its words, note and tag), so it is filled, cut or dropped alone.
+// A row's note shows right after its own line, inside the box, and only
+// while it says something. A row cut off ends its box: the speaker's next
+// row starts a new one, so nothing follows the cut marker.
+const noteOf = new WeakMap(); // a row: its note line, placed right after it while it has words
+const segsOf = (lines) => [...lines.children].filter((c) => c.className === 'seg');
+const ends = (row) => !!row.querySelector('.cut');
+function newBox(kind, name) {
+  const box = document.createElement('div');
+  box.className = 'turn ' + kind;
+  const w = document.createElement('div'), lines = document.createElement('div');
+  w.className = 'who';
+  w.textContent = name; // a name is text, never markup
+  lines.className = 'lines';
+  box.appendChild(w);
+  box.appendChild(lines);
+  return box;
+}
 export function addRow(kind, who, tag) {
-  const d = document.createElement('div');
-  d.className = 'turn ' + kind;
-  if (tag) d.dataset.tag = String(tag);
-  d.innerHTML = '<div class="who"></div><div class="txt"></div><div class="t"></div>';
-  d.querySelector('.who').textContent = kind === 'you' ? 'You' : (who && String(who).trim().slice(0, 60)) || agentName; // a name is text, never markup
-  log().appendChild(d);
-  return d;
+  const name = kind === 'you' ? 'You' : (who && String(who).trim().slice(0, 60)) || agentName;
+  const l = log(), last = l.children[l.children.length - 1];
+  const rows = last && last.className === 'turn ' + kind && last.querySelector('.who').textContent === name ? segsOf(last.querySelector('.lines')) : null;
+  let box = rows && rows.length && !ends(rows[rows.length - 1]) ? last : null;
+  const row = document.createElement('span');
+  row.className = 'seg';
+  if (tag) row.dataset.tag = String(tag);
+  if (box) row.appendChild(document.createTextNode(' '));
+  const x = document.createElement('span');
+  x.className = 'txt';
+  row.appendChild(x);
+  if (!box) l.appendChild(box = newBox(kind, name));
+  box.querySelector('.lines').appendChild(row);
+  const t = document.createElement('div');
+  t.className = 't';
+  noteOf.set(row, t);
+  return row;
 }
 // A row for your words before they are in, so rows keep the order things
 // were said even when a later turn's words come back first.
 export function pendingRow() { const r = addRow('you'); setRowText(r, '(hearing)', 'partial'); return r; }
 export function setRowText(row, text, style = '') { const x = row.querySelector('.txt'); x.textContent = text; x.className = 'txt' + (style ? ' ' + style : ''); }
-export function setRowNote(row, text) { row.querySelector('.t').textContent = text; }
-export function removeRow(row) { row.remove(); }
+export function setRowNote(row, text) {
+  const t = noteOf.get(row);
+  if (!t) return; // a row taken off has none
+  t.textContent = text;
+  if (!text) t.remove();
+  else if (t.parentNode !== row.parentNode && row.parentNode) row.after(t);
+}
+// A row cut off after later rows joined it: those rows, the same nodes with
+// their notes, move to a box of their own right after it. The box on screen
+// and every row in it up to this one stay as they are.
+function endBoxAt(row) {
+  const lines = row.parentNode, box = lines && lines.parentNode;
+  if (!box) return;
+  const all = segsOf(lines), after = all.slice(all.indexOf(row) + 1);
+  if (!after.length) return;
+  const next = newBox(box.className.replace(/^turn /, ''), box.querySelector('.who').textContent);
+  box.after(next);
+  const to = next.querySelector('.lines');
+  after.forEach((r) => { const t = noteOf.get(r), shown = t && t.parentNode === lines; to.appendChild(r); if (shown) to.appendChild(t); });
+}
+// A row's box goes with its last row. Rows leave only through here, so no
+// note or empty box is left behind; a row gone already, or never drawn
+// here, is nothing to do.
+export function removeRow(row) {
+  if (!row) return;
+  const lines = row.parentNode, box = lines && lines.parentNode, note = noteOf.get(row);
+  if (note) note.remove();
+  noteOf.delete(row);
+  row.remove();
+  if (box && !segsOf(lines).length) box.remove();
+}
 // The agent's words, with what has been heard so far set apart.
 export function setRowHeard(row, heard, rest) {
   const x = row.querySelector('.txt');
@@ -137,6 +189,7 @@ export function setRowCut(row, heard) {
   x.className = 'txt';
   x.innerHTML = '<span class="said"></span> <span class="cut">(you cut it off here)</span>';
   x.querySelector('.said').textContent = heard || '(nothing yet)';
+  endBoxAt(row);
 }
 // kind 'session': voice talks to someone else from here (keptTurns stops there).
 export function addDivider(text, kind) {
@@ -158,11 +211,14 @@ export function keptTurns() {
     const d = kids[i];
     if (/\bswitch\b/.test(d.className)) { if (d.dataset.kind === 'session') break; continue; }
     const m = /\bturn (you|agent)\b/.exec(d.className);
-    const x = m && d.querySelector('.txt');
-    if (!x || /\bpartial\b/.test(x.className)) continue;
-    const cut = x.querySelector('.cut') ? x.querySelector('.said') : null;
-    const text = String((cut || x).textContent || '').trim();
-    if (text) out.unshift({ kind: m[1], text, tag: d.dataset.tag || '' });
+    const rows = m ? segsOf(d.querySelector('.lines')) : [];
+    for (let j = rows.length - 1; j >= 0; j--) {
+      const x = rows[j].querySelector('.txt');
+      if (!x || /\bpartial\b/.test(x.className)) continue;
+      const cut = x.querySelector('.cut') ? x.querySelector('.said') : null;
+      const text = String((cut || x).textContent || '').trim();
+      if (text) out.unshift({ kind: m[1], text, tag: rows[j].dataset.tag || '' });
+    }
   }
   return out;
 }
@@ -176,32 +232,5 @@ export function keptTurns() {
   new MutationObserver(() => { if (follow) l.scrollTop = l.scrollHeight; }).observe(l, { childList: true, subtree: true, characterData: true });
 }
 
-// ---------- timings (Settings > Show timings) ----------
-export const stats = { reply: [], decide: [], firstWords: [], live: [], duck: [], stop: [] };
-const ms = (v) => (v == null ? '-' : Math.round(v) + ' ms');
-const avg = (a) => (a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : null);
-
-function averages() {
-  const parts = [];
-  if (stats.reply.length) parts.push(`reply ${avg(stats.reply)} ms over ${stats.reply.length} ${stats.reply.length === 1 ? 'turn' : 'turns'}`);
-  if (stats.duck.length) parts.push(`goes quiet ${avg(stats.duck)} ms`);
-  if (stats.stop.length) parts.push(`stops ${avg(stats.stop)} ms`);
-  if (stats.live.length) parts.push(`live text ${avg(stats.live)} ms`);
-  $('avg').textContent = parts.length ? 'Averages: ' + parts.join(', ') : '';
-}
-export function timeReply({ reply, decide, firstWords, why, counted }) {
-  if (counted) { stats.reply.push(reply); stats.decide.push(decide); stats.firstWords.push(firstWords); }
-  $('m-reply').textContent = ms(reply);
-  $('m-turn').textContent = `${ms(decide)} (${why})`;
-  $('m-tts').textContent = ms(firstWords);
-  averages();
-}
-export function timeLiveText(took, secs) { stats.live.push(took); $('m-live').textContent = `${ms(took)} for ${secs.toFixed(1)} s of speech`; }
-export function timeDuck(took) { stats.duck.push(took); $('m-barge').textContent = `${ms(took)} / -`; }
-export function timeStop(took) {
-  stats.stop.push(took);
-  $('m-barge').textContent = `${ms(stats.duck[stats.duck.length - 1])} / ${ms(took)}`;
-  averages();
-}
-export function timeModels(text) { $('m-dev').textContent = text; }
-export const msText = ms;
+// A time in a row's note ("started speaking 420 ms after you stopped").
+export const msText = (v) => (v == null ? '-' : Math.round(v) + ' ms');

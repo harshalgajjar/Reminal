@@ -7,13 +7,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { FRAME as frame, scratchDir } from './testkit.mjs';
+import { frame, asMjs, frameDir } from './testkit.mjs';
 
-const tmp = scratchDir('voice-worker-');
-fs.writeFileSync(path.join(tmp, 'g2p.mjs'), 'export async function loadG2P() {}\nexport const phonemize = (t) => t;\n');
-fs.writeFileSync(path.join(tmp, 'integrity.mjs'), 'export const describe = (e) => String((e && e.message) || e);\nexport const progressMessage = () => null;\nexport const storedMessage = async () => ({ type: "stored", ok: true });\n');
-const source = fs.readFileSync(path.join(frame, 'tts-worker.js'), 'utf8');
+const { put, load } = frameDir('worker');
+put('g2p.mjs', 'export async function loadG2P() {}\nexport const phonemize = (t) => t;\n');
+put('integrity.mjs', 'export const describe = (e) => String((e && e.message) || e);\nexport const progressMessage = () => null;\nexport const storedMessage = async () => ({ type: "stored", ok: true });\n');
+const source = asMjs(fs.readFileSync(path.join(frame, 'tts-worker.js'), 'utf8'));
 
 // A worker of its own: its model knows two voices and fails for any other, as
 // the real one does (and for a piece with BOOM in it, whatever the voice);
@@ -22,7 +21,7 @@ let n = 0;
 const hooks = (globalThis.__voiceWorkers = {});
 async function worker() {
   const id = ++n;
-  fs.writeFileSync(path.join(tmp, `kokoro-${id}.mjs`), `
+  put(`kokoro-${id}.mjs`, `
 export const made = [];
 export async function load() {}
 export async function generate(phonemes, { voice = 'af_heart', speed = 1 } = {}) {
@@ -36,11 +35,11 @@ export async function generate(phonemes, { voice = 'af_heart', speed = 1 } = {})
   const w = (hooks[id] = { out: [], onmessage: null });
   // Its messages in and out are this worker's own, not the page's.
   const own = `const __w = globalThis.__voiceWorkers[${id}]; const postMessage = (m) => __w.out.push(m);\n` +
-    source.replace(/from '\.\/kokoro\.js'/, `from './kokoro-${id}.mjs'`).replace(/from '\.\/([\w-]+)\.js'/g, "from './$1.mjs'").replace(/\nonmessage = /, '\n__w.onmessage = ');
+    source.replace(/from '\.\/kokoro\.mjs'/, `from './kokoro-${id}.mjs'`).replace(/\nonmessage = /, '\n__w.onmessage = ');
   assert.ok(own.includes('__w.onmessage = '), 'the worker sets onmessage where this test expects');
-  fs.writeFileSync(path.join(tmp, `tts-worker-${id}.mjs`), own);
-  await import(pathToFileURL(path.join(tmp, `tts-worker-${id}.mjs`)));
-  const { made } = await import(pathToFileURL(path.join(tmp, `kokoro-${id}.mjs`)));
+  put(`tts-worker-${id}.mjs`, own);
+  await load(`tts-worker-${id}.mjs`);
+  const { made } = await load(`kokoro-${id}.mjs`);
   const out = w.out;
   return {
     made, out,

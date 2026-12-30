@@ -9,13 +9,11 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import zlib from 'node:zlib';
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { scratchDir, copyFrame } from './testkit.mjs';
+import { frameDir } from './testkit.mjs';
 
-const tmp = scratchDir('voice-integrity-');
-copyFrame(tmp, 'hashes.js');
-copyFrame(tmp, 'integrity.js');
+const { copy, load } = frameDir('integrity');
+copy('hashes.js');
+copy('integrity.js');
 const FILE = 'npm/@ricky0123/vad-web@0.0.31/dist/silero_vad_v5.onnx';
 const good = crypto.randomBytes(300000);
 const bad = Buffer.from(good); bad[1000] ^= 1;
@@ -85,9 +83,9 @@ const settle = () => new Promise((r) => setTimeout(r, 50)); // a store finishes 
 // file's lock is held until its copy is stored.
 const quiet = async () => { await settle(); if (globalThis.navigator && navigator.locks) await navigator.locks.request('reminal-voice:' + FILE, () => {}); };
 self.location = new URL(base + '/voice/voice.html');
-const { PINNED } = await import(pathToFileURL(path.join(tmp, 'hashes.mjs')));
+const { PINNED } = await load('hashes.mjs');
 PINNED[FILE] = [crypto.createHash('sha256').update(good).digest('hex'), good.length];
-const integrity = await import(pathToFileURL(path.join(tmp, 'integrity.mjs')));
+const integrity = await load('integrity.mjs');
 integrity.guardFetch();
 
 // What a reader like transformers.js ends up holding: it stops at Content-Length.

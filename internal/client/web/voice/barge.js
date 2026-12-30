@@ -12,6 +12,23 @@ export const COMMON = new Set(['the', 'a', 'an', 'of', 'to', 'in', 'on', 'and', 
 // What the panel says while its voice is dipped under yours.
 export const DUCKED_STATUS = ['Hearing you (lowered its voice)', 'duck'];
 export const wordsOf =(s) => s.toLowerCase().replace(/[^a-z' ]/g, ' ').replace(/'/g, '').split(/\s+/).filter(Boolean);
+// A hum as speech to text spells it: "Mm", "Mhmm", "Mm-hmm", "Hmmm", "Uh-huh",
+// "Um", "Ah", or the letters it heard ("M a m."), joined.
+export const HUM = /^(?:[mh]*m[mh]*|m+a+m+|u+h+(?:h*u+h+)?|u+m+|a+h+)$/;
+// spokenOf: the words of what was heard, a run of single letters that spells
+// a hum ("M a m.") as one word.
+function spokenOf(s) {
+  const w = wordsOf(String(s || '').replace(/-/g, ''));
+  const out = [];
+  for (let i = 0; i < w.length;) {
+    let j = i;
+    while (j < w.length && w[j].length === 1) j++;
+    if (j - i >= 2 && HUM.test(w.slice(i, j).join(''))) { out.push(w.slice(i, j).join('')); i = j; } else out.push(w[i++]);
+  }
+  return out;
+}
+// A word of a backchannel: one of BACKCHANNEL, or a hum.
+const backWord = (x) => BACKCHANNEL.has(x) || HUM.test(x);
 
 // bargeOf: what words said over a reply mean. text: what was heard so far;
 // voicedMs: how long you have talked over it; recent: the reply's words
@@ -23,14 +40,14 @@ export const wordsOf =(s) => s.toLowerCase().replace(/[^a-z' ]/g, ' ').replace(/
 //           speech in them): it stops
 //   'wait'  words, but not yet enough to tell
 export function bargeOf(text, voicedMs, recent) {
-  let w = wordsOf(String(text || '').replace(/-/g, ''));
+  let w = spokenOf(text);
   w = w.filter((x, i) => x !== w[i - 1]); // the text model loops on a fraction of a second ("list list list")
   if (!w.length) return 'none';
   if (recent) {
     const meaningful = [...new Set(w.filter((x) => !COMMON.has(x)))];
     if (meaningful.length >= 2 && meaningful.filter((x) => recent.has(x)).length / meaningful.length >= 0.6) return 'echo';
   }
-  if (w.length <= 3 && w.every((x) => BACKCHANNEL.has(x))) return 'back';
+  if (w.length <= 3 && w.every(backWord)) return 'back';
   // The first instant of a word reads as almost anything: a sentence counts
   // once there is enough speech in it.
   if (STOP_WORDS.has(w[0]) || (w.length >= 2 && voicedMs >= T.overlapWordsMs)) return 'stop';
@@ -51,6 +68,6 @@ export function resumeOf(text, sinceCutMs) {
   const s = String(text || '').trim();
   if (!/[a-z0-9]/i.test(s)) return sinceCutMs < T.resumeNothingMs ? 'nothing' : null;
   if (!(sinceCutMs < T.resumeWithinMs)) return null;
-  const w = wordsOf(s.replace(/-/g, ''));
-  return GO_ON.test(s) || (w.length <= 2 && w.every((x) => BACKCHANNEL.has(x))) ? 'resume' : null;
+  const w = spokenOf(s);
+  return GO_ON.test(s) || (w.length <= 2 && w.every(backWord)) ? 'resume' : null;
 }

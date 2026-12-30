@@ -23,7 +23,7 @@ import { T } from './tuning.js';
 import { Speakable } from './speakable.js';
 import { Speaker } from './speaker.js';
 import { loadTurnModel } from './turn-model.js';
-import { startLevels, stopLevels, recentLevels } from './level.js';
+import { startLevels, stopLevels, recentLevels, micLevel, levelOf } from './level.js';
 import { send, onMessage } from './bridge.js';
 import { afterMiss, naturalKept, keepsUp } from './engine.js';
 import * as panel from './panel.js';
@@ -88,9 +88,6 @@ function plainError(e) {
   return why;
 }
 
-// The viewer's mic button shows the same state as the panel.
-panel.onStatusChange((text, cls) => send('state', { text, cls, running: talk.running, muted: talk.muted }));
-
 // ---------- loading ----------
 const downloads = {};
 function progress(who, p) {
@@ -139,35 +136,286 @@ async function loadModels(s) {
   // From each worker, whether every file it fetched has its copy stored: ran,
   // the workers this start runs with; all, those and a natural voice dropped as too slow.
   const stored = { ran: [], all: [] };
-  const notes = [];
   const hearing = (keptHearing(s) || loadWorker('stt-worker.js', { model: s.stt, gpu: s.gpu }, (m) => talk.onWords(m))).then(({ w, m, stored: kept }) => {
-    stt = w; sttRun = { w, m, stored: kept, model: s.stt, gpu: s.gpu }; stored.ran.push(kept); stored.all.push(kept); notes.push(`hearing ${m.device} (${(m.ms / 1000).toFixed(1)} s)`);
+    stt = w; sttRun = { w, m, stored: kept, model: s.stt, gpu: s.gpu }; stored.ran.push(kept); stored.all.push(kept);
   });
-  const voice = !natural ? Promise.resolve(notes.push('voice built-in')) : loadWorker('tts-worker.js', { v: s.who }, (m) => speaker.onWorker(m)).then(({ w, m, stored: kept }) => {
-    let note = `Kokoro ${m.device}${m.device === 'wasm' ? (m.isolated ? ' multi-thread' : ' one thread') : ''}, ${m.speed.toFixed(1)}x real time (${(m.ms / 1000).toFixed(1)} s)`;
+  const voice = !natural ? Promise.resolve() : loadWorker('tts-worker.js', { v: s.who }, (m) => speaker.onWorker(m)).then(({ w, m, stored: kept }) => {
     // Dropped as too slow, but it fetched its files: it is ended once it has said whether they were stored.
-    if (!naturalKept(s.voice, m.speed)) { note += ': too slow here, so the built-in voice is used'; natural = false; stored.all.push(kept); kept.then(() => w.terminate()); }
-    else { tts = w; stored.ran.push(kept); stored.all.push(kept); if (!keepsUp(m.speed)) note += ' (slow here: the built-in voice will feel quicker)'; }
-    notes.push(note);
+    if (!naturalKept(s.voice, m.speed)) { natural = false; stored.all.push(kept); kept.then(() => w.terminate()); }
+    else { tts = w; stored.ran.push(kept); stored.all.push(kept); }
     return m.speed;
   });
   const [, speed, turnModel] = await Promise.all([hearing, voice, loadTurnModel()]);
   turnModel.slow = turnModel.ms > T.slowTurnModelMs;
-  notes.push(`turn model ${Math.round(turnModel.ms)} ms${turnModel.slow ? ' (slow here: pauses end turns)' : ''}`);
-  panel.timeModels(notes.join(', '));
   panel.loadingNote('');
   return { natural, speed: natural ? speed : 0, turnModel, stored: { ran: allSaidStored(stored.ran), all: allSaidStored(stored.all) } };
 }
+
+// ---------- the mic ----------
+// One stream for the page, whatever hears it: on-device voice (through the
+// voice-activity model) or a mode an add-on adds.
+let micShared = null;
+async function micStream() {
+  if (micShared && micShared.getAudioTracks().some((t) => t.readyState === 'live')) return micShared;
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  // A phone call or another app can take the mic away: say so, never
+  // sit there looking like it is listening.
+  stream.getAudioTracks().forEach((t) => { t.onended = () => { if (current) panel.status('The microphone stopped, maybe for a call. Tap Stop, then Start.'); }; });
+  micShared = stream;
+  return stream;
+}
+function releaseMic() {
+  if (micShared) micShared.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} });
+  micShared = null;
+}
+
+// ---------- a voice run: the one shape every mode's run has ----------
+// Every mode (on-device voice, one an add-on adds, any
+// added later) starts runs of one shape, and this file drives the one run
+// there is (current) through it alone: the mic button's state and bars,
+// Start and Stop (the panel's, the mic dock's, the viewer's), Mute and Hold,
+// the agent's lines to say, and the session told someone listens. A new
+// mode needs nothing of the mic button, the popup or the panel's Start.
+//
+// A run (VoiceRun):
+//   name        its mode's name
+//   running     live and not stopped: it hears you and speaks
+//   muted       it hears nothing for now (its Mute)
+//   speaks      false while it cannot say the agent's lines (left out: it can)
+//   why         (only while speaks is false; left out: none) why, one short
+//               word, which the session is told with it
+//   level()     {you, it}: your level and the agent's now, raw: each an
+//               RMS (0 to 1). No mode curves its own: the bars' one curve
+//               (level.js levelOf) is put on here, the same for every mode
+//   stop()      the person's Stop. A run with resume() is kept, stopped,
+//               for it; one with none ends (hooks.ended)
+//   resume()    (only where it has one) Start again, the same run
+//   close()     ended for good: the page goes, or its mode is taken away
+//   mute()      Mute, or Unmute: it hears nothing, as on-device voice's
+//               (nothing heard goes anywhere, the agent's voice is not
+//               dipped under yours, a turn under way is dropped)
+//   hold(on)    Hold, held (true) or let go (false), as on-device voice's:
+//               "I am not finished". Held while it talks it stops; held,
+//               nothing ends your turn; let go, it answers at once
+//   say(text, how)    (only where it has one) a line of the agent's, from
+//               the viewer, to say (how: {voice, pace}, or null)
+// A mode: { name, chosen() (whether Start starts it now), start(hooks),
+// picked() (optional: told when the person changes Mode) }.
+// Modes are asked newest first (addMode); on-device voice, the first added,
+// is chosen always, so it is the last asked. start is given hooks:
+//   began(run)         it runs, or is getting ready: the current run
+//   changed()          its running, muted or speaks changed by itself
+//   ended(run)         it is over
+//   status(text, cls)  the panel's line, and the mic button's border
+//   send(t, data)      a message to the viewer (what was said: said, part, cut)
+//   fallback(msg)      it could not start, or cannot go on: on-device voice
+//                      starts, msg shown above it
+// Words heard are held back while the viewer has a key sheet open, in one
+// place for every mode: where the viewer takes this frame's messages
+// (voiceui.js heardWords), before anyone could type or hold them.
+const modes = [];
+let current = null;
+function addMode(m) { modes.unshift(m); }
+const chosenMode = () => modes.find((m) => m.chosen());
+const isRunning = () => !!current && current.running;
+const hooks = {
+  began(r) { current = r; sync(); },
+  changed() { sync(); },
+  ended(r) { if (current === r) current = null; sync(true); },
+  status: (text, cls) => panel.status(text, cls),
+  send: (t, data) => send(t, data),
+  fallback(msg) { if (msg) panel.addDivider(msg); deviceMode.start(hooks); },
+};
+
+// The mic button shows the panel's line and the current run: whether it
+// runs and is muted (state), and while it runs its levels, from one loop.
+// Sent with every line, and whenever the run begins, stops, starts again,
+// changes or ends. The session is told at once when voice comes to run
+// (someone listens) and when it stops (no one does), here alone: once when
+// a run stops, and once when one ends with none running, even one that
+// never ran (a start that failed).
+let shown = { text: '', cls: '' }, levelsOn = false, speaksWas = true;
+// The current run's raw levels, as the bars show them.
+const bars = (l) => l && { you: levelOf(l.you), it: levelOf(l.it) };
+function sync(ended = false) {
+  const on = isRunning(), muted = !!current && !!current.muted;
+  send('state', { text: shown.text, cls: shown.cls, running: on, muted });
+  panel.showMuted(muted); // the panel's Mute, for every mode alike
+  const speaks = !current || current.speaks !== false;
+  if (on && !levelsOn) { levelsOn = true; startLevels(() => (current ? bars(current.level()) : null)); listening(); }
+  // Running, and whether it can say lines changed (speaks): told at once,
+  // not at the next beat.
+  else if (on && speaks !== speaksWas) listening();
+  else if (!on && (levelsOn || ended)) {
+    if (levelsOn) { levelsOn = false; stopLevels(); }
+    notListening();
+  }
+  speaksWas = speaks;
+}
+panel.onStatusChange((text, cls) => { shown = { text, cls }; sync(); });
+
+// Start, whichever button: a stopped run starts again while its mode is
+// still the one chosen; otherwise it ends, and the chosen mode starts. A
+// run getting ready (not running, no resume) is left to it.
+function startPressed() {
+  if (lacking) return;
+  if (current && !current.running && current.resume) {
+    if (chosenMode() === modeOf(current)) { current.resume(); sync(); return; }
+    current.close();
+  }
+  if (current) return;
+  chosenMode().start(hooks);
+}
+const modeOf = (r) => modes.find((m) => m.name === r.name);
+function stopPressed() { if (isRunning()) { current.stop(); sync(); } }
+
+// ---------- Mode: the one setting shown ----------
+// Settings show one choice, always: Mode, whose values the other rows keep
+// (voice.html: the .full rows stay hidden, their values in use). This
+// device is its own option, in these words; a mode an add-on adds follows
+// it with its own (modeOption), each with the line Mode shows when chosen.
+const DEVICE_MODE = { label: 'Mode', name: 'On this device', sub: 'Hearing and the voice stay on this device, and only text is sent.' };
+// Its value in Mode, and its mode's and run's name (voice.html's option).
+const DEVICE_MODE_NAME = 'device';
+$('modename').textContent = DEVICE_MODE.label;
+$('modedevice').textContent = DEVICE_MODE.name;
+$('modesub').textContent = DEVICE_MODE.sub;
+const modeOptions = new Map();
+// modeLine: Mode's line, for the option chosen.
+function modeLine() {
+  const o = modeOptions.get($('mode').value);
+  $('modesub').textContent = o ? o.sub : DEVICE_MODE.sub;
+}
+// modeOption: mode name's option in Mode, in its words {name, sub}, chosen
+// or not; with no words, none (and this device chosen if it was).
+function modeOption(name, words, chosen) {
+  let o = modeOptions.get(name);
+  if (words) {
+    if (!o) {
+      o = { el: document.createElement('option') };
+      o.el.value = name;
+      $('mode').append(o.el);
+      modeOptions.set(name, o);
+    }
+    o.el.textContent = words.name;
+    o.sub = words.sub;
+    $('mode').value = chosen ? name : DEVICE_MODE_NAME;
+  } else if (o) {
+    o.el.remove();
+    modeOptions.delete(name);
+    if ($('mode').value === name || !modeOptions.has($('mode').value)) $('mode').value = DEVICE_MODE_NAME;
+  }
+  modeLine();
+}
+// The person's choice: Mode's line, each mode told (picked), and the
+// download note for it.
+$('mode').addEventListener('change', () => {
+  modeLine();
+  for (const m of modes) if (m.picked) m.picked();
+  downloadNote();
+});
+// The download note above Start is this device's voice's: hidden while
+// another mode is chosen or running, and back once this device's voice
+// starts or runs.
+function downloadNote() {
+  // Not this device's: the run there is (getting ready, running or
+  // stopped), or with none the mode Start would start.
+  const notDevice = current ? current.name !== deviceRun.name : chosenMode() !== deviceMode;
+  $('load').hidden = notDevice;
+}
+// An AudioContext a mode made in a tap, lent to on-device voice as it takes
+// over (lendAudio), so its sound is unlocked there too.
+let lentCtx = null;
+function takeLentAudio() {
+  const c = lentCtx;
+  lentCtx = null;
+  return c && c.state !== 'closed' ? c : null;
+}
+
+// ---------- add-ons: a mode the viewer adds ----------
+// The viewer may add a mode of its own: a message of a type this file does
+// not take, naming a module of this folder (addon: 'name.js'), has it
+// loaded and added (its addTo, given the frame below). Every message of a
+// type this file does not take then goes to it, in order, those that come
+// while it loads held until it has. This file knows no add-on by name, nor
+// any of their messages or words.
+// The name comes in a message, so: messages come only from the page that
+// framed this one, on its own origin (bridge.js onMessage); a name is only
+// a plain file of this folder (ADDON); one add-on a frame, named once (a
+// second, different name is refused); and a module that fails to load,
+// has no addTo, or gives back no onMessage is let go, logged, the frame
+// going on as without it.
+const ADDON = /^[a-z][a-z0-9]*\.js$/;
+const frame = {
+  addMode,
+  modeOption,
+  hooks,
+  micStream,
+  releaseMic,
+  micLevel,
+  downloadNote,
+  lendAudio: (c) => { lentCtx = c; },
+};
+// addonName: the one add-on this frame was named (none yet: ''); addon:
+// what its addTo gave back, once loaded; loading: while it loads, with
+// the messages held meanwhile (held).
+let addonName = '', addon = null, loading = false, held = [];
+const loadAddon = (src) => import(`./${src}`);
+function startAddon(name) {
+  addonName = name;
+  loading = true;
+  loadAddon(name)
+    .then((mod) => {
+      const a = mod && typeof mod.addTo === 'function' ? mod.addTo(frame) : null;
+      if (a && typeof a.onMessage === 'function') addon = a;
+      else log('not an add-on', name);
+    })
+    .catch((e) => log('could not load', name, describe(e)))
+    .finally(() => {
+      loading = false;
+      const h = held;
+      held = [];
+      h.forEach(toAddons);
+    });
+}
+function toAddons(m) {
+  if (typeof m.addon === 'string' && m.addon !== addonName) {
+    if (addonName) log('refused a second add-on', m.addon);
+    else if (ADDON.test(m.addon)) startAddon(m.addon);
+  }
+  if (loading) { held.push(m); return; }
+  if (!addon) return;
+  try { addon.onMessage(m); } catch (e) { log('add-on failed', describe(e)); }
+}
+
+// ---------- on-device voice, as a voice run ----------
+// The run there is from Start (getting ready, not yet running) until Stop
+// or a start that failed (shutDown ends it). Stop ends it: no resume.
+const deviceRun = {
+  name: DEVICE_MODE_NAME,
+  get running() { return talk.running; },
+  get muted() { return talk.muted; },
+  get speaks() { return !voiceless; },
+  level() { const you = micLevel(); return { you: talk.muted ? 0 : you, it: talk.agentLevel() }; },
+  stop: () => stop(),
+  close() { talk.close(); shutDown(true); },
+  mute: () => talk.toggleMute(),
+  hold: (on) => (on ? talk.holdDown : talk.holdUp)(),
+  say: (text, how) => talk.agentSaid(how ? talk.line(text, how) : text),
+};
+const deviceMode = { name: deviceRun.name, chosen: () => true, start: () => { start(); } };
 
 // ---------- start / stop ----------
 async function start() {
   if (talk.running || starting || lacking) return;
   starting = true;
+  hooks.began(deviceRun);
+  downloadNote();
   const s = panel.settings();
   panel.startButton({ label: 'Start', disabled: true });
   panel.lockSettings(true);
   try {
-    ctx = new AudioContext();
+    ctx = takeLentAudio() || new AudioContext();
     // Unlocks the device's voice while this is still a tap (Auto may fall back to it).
     if (s.voice !== 'kokoro') speechSynthesis.speak(new SpeechSynthesisUtterance(' '));
     panel.status('Loading');
@@ -184,13 +432,7 @@ async function start() {
       model: 'v5', baseAssetPath: VAD, startOnLoad: false,
       ortConfig: (o) => { o.env.wasm.wasmPaths = runtime; }, // its runtime, checked (it sets its own first)
       onFrameProcessed: talk.onFrame,
-      getStream: async () => {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-        // A phone call or another app can take the mic away: say so, never
-        // sit there looking like it is listening.
-        stream.getAudioTracks().forEach((t) => { t.onended = () => { if (talk.running) panel.status('The microphone stopped, maybe for a call. Tap Stop, then Start.'); }; });
-        return stream;
-      },
+      getStream: micStream,
     });
     // A library may carry on without a file it was refused: any refusal, now or
     // later (whenRefused), stops voice, plainly.
@@ -200,7 +442,7 @@ async function start() {
     talk.start({ stt, restartStt: restartHearing, speaker, turnModel, nods: () => panel.settings().nods });
     panel.startButton({ label: 'Stop', stop: true });
     panel.showRunning(true);
-    startLevels({ agentLevel: talk.agentLevel, muted: () => talk.muted });
+    hooks.changed(); // it runs: the mic button shows it, and its levels
     if (refusal()) refusedWhileOn(); // refused while it was starting
     remember(s, wanted, natural, stored).catch(() => {});
     log('started', Math.round(performance.now() - t0) + ' ms', natural ? 'kokoro' : 'built-in', kept ? 'from storage' : 'downloaded');
@@ -287,13 +529,14 @@ function shutDown(closing = false) {
   if (k && closing) k.w.terminate();
   else if (k) { keptStt = k; talk.afterOwed(() => { if (keptStt === k) { keptStt = null; k.w.terminate(); } }); }
   try { ctx && ctx.close(); } catch (_) {}
+  hooks.ended(deviceRun);
+  if (!current) releaseMic(); // another run may hear with it
   mic = stt = tts = speaker = wakeLock = null;
   spoke = false; misses = 0;
   switching = voiceless = false; run++;
-  stopLevels();
   panel.startButton({ label: 'Start' });
   panel.showRunning(false);
-  send('listening', { on: false });
+  downloadNote();
 }
 
 // Back from another app or a locked screen: the screen-awake lock was let go
@@ -304,12 +547,22 @@ document.addEventListener('visibilitychange', async () => {
   try { wakeLock = await navigator.wakeLock.request('screen'); } catch (_) {}
 });
 
-// Voice is on while this runs: the session is told every few seconds, so the
-// agent's speak works only while someone listens.
-// voice: false while nothing here can say its lines, so speak tells the agent
-// they were not heard rather than "Spoken.".
-const listening = () => send('listening', { on: true, voice: !voiceless });
-setInterval(() => { if (talk.running) listening(); }, 3000);
+// Voice is on while a run runs, whichever mode (not stopped): the session
+// is told every few seconds, so the agent's speak works only while someone
+// listens, however long its turn takes.
+// voice: false while the run cannot say its lines (speaks false), so speak
+// tells the agent they were not heard rather than "Spoken."; with its why,
+// when the run says one.
+// LISTEN_BEAT_MS: how often; well under how long the receiving side holds
+// one, so a lost beat does not end the listening.
+const LISTEN_BEAT_MS = 3000;
+function listening() {
+  const speaks = !current || current.speaks !== false;
+  const why = !speaks && typeof current.why === 'string' ? current.why : '';
+  send('listening', { on: true, voice: speaks, ...(why ? { why } : {}) });
+}
+const notListening = () => send('listening', { on: false });
+setInterval(() => { if (isRunning()) listening(); }, LISTEN_BEAT_MS);
 
 // ---------- the device's voice failing ----------
 const heard = (r) => { spoke = true; misses = 0; talk.replyHeard(r); };
@@ -366,31 +619,36 @@ async function switchToNatural() {
 
 // ---------- the panel's controls ----------
 const typing = (e) => e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT';
-$('go').addEventListener('click', () => (talk.running ? stop() : start()));
-$('close').addEventListener('click', () => send('close')); // voice stays on until Stop
+$('go').addEventListener('click', () => (isRunning() ? stopPressed() : startPressed()));
+// Close only hides the panel: voice, whichever mode, runs on in the
+// background until Stop (here, or the mic's dock) stops it.
+$('close').addEventListener('click', () => send('close'));
 // The frame torn down (its page left or reloaded): everything goes now,
-// words still owed with it, and nothing is sent after.
+// words still owed with it (on-device voice's, after a Stop), and nothing
+// is sent after.
 window.addEventListener('pagehide', () => {
+  if (current) current.close();
   talk.close();
   if (keptStt) { keptStt.w.terminate(); keptStt = null; }
   if (sttRun || tts || mic || speaker) shutDown(true);
 });
-$('hold').addEventListener('pointerdown', (e) => { e.preventDefault(); talk.holdDown(); });
-['pointerup', 'pointercancel', 'pointerleave'].forEach((ev) => $('hold').addEventListener(ev, talk.holdUp));
-$('mute').addEventListener('click', talk.toggleMute);
+// Mute and Hold: the current run's (every run has them).
+const mute = () => { if (current) { current.mute(); sync(); } };
+const hold = (on) => { if (current) current.hold(on); };
+$('hold').addEventListener('pointerdown', (e) => { e.preventDefault(); hold(true); });
+['pointerup', 'pointercancel', 'pointerleave'].forEach((ev) => $('hold').addEventListener(ev, () => hold(false)));
+$('mute').addEventListener('click', mute);
 document.addEventListener('keydown', (e) => {
-  if (e.repeat || !talk.running || typing(e)) return;
-  if (e.code === 'Space') { e.preventDefault(); talk.holdDown(); }
-  else if (e.code === 'KeyM') talk.toggleMute();
+  if (e.repeat || !isRunning() || typing(e)) return;
+  if (e.code === 'Space') { e.preventDefault(); hold(true); }
+  else if (e.code === 'KeyM') mute();
 });
-document.addEventListener('keyup', (e) => { if (e.code === 'Space') talk.holdUp(); });
-$('pace').addEventListener('change', () => speaker && speaker.setPace(+$('pace').value));
-$('who').addEventListener('change', () => speaker && speaker.setVoice($('who').value));
+document.addEventListener('keyup', (e) => { if (e.code === 'Space') hold(false); });
 const lacking = missing();
 // Start is off in the page until here, where everything it needs is wired:
 // a tap before this would do nothing.
 panel.startButton({ label: 'Start', disabled: !!lacking });
-panel.initSettings(() => talk.running || starting).then(() => {
+panel.initSettings().then(() => {
   if (!lacking) return;
   panel.startButton({ label: 'Start', disabled: true });
   panel.status('Voice does not work in this browser yet');
@@ -405,24 +663,30 @@ onMessage((m) => {
       if (typeof m.text !== 'string') break;
       const voice = typeof m.voice === 'string' && /^[a-z]{2}_[a-z]{2,20}$/.test(m.voice) ? m.voice : '';
       const pace = +m.pace >= 0.5 && +m.pace <= 2 ? +m.pace : 0;
-      talk.agentSaid(voice || pace ? talk.line(m.text, { voice, pace }) : m.text);
+      if (current && current.say) current.say(m.text, voice || pace ? { voice, pace } : null);
       break;
     }
     case 'notice': talk.notTyped(String(m.why || '')); break;
     case 'agent': talk.agentStateIs(String(m.state || '')); break;
     case 'session': talk.sessionSwitched(String(m.id || ''), String(m.name || '')); break;
     case 'name': if (typeof m.name === 'string') panel.setAgentName(m.name); break;
-    case 'stop': if (talk.running) stop(); break;
+    case 'stop': stopPressed(); break;
     // From the mic button's swipe-up dock: as the panel's own buttons.
     case 'cmd':
-      if (m.c === 'start') start();
-      else if (m.c === 'stop' && talk.running) stop();
-      else if (m.c === 'mute') talk.toggleMute();
-      else if (m.c === 'hold') (m.on ? talk.holdDown : talk.holdUp)();
+      if (m.c === 'start') { if (!isRunning()) startPressed(); }
+      else if (m.c === 'stop') stopPressed();
+      else if (m.c === 'mute') mute();
+      else if (m.c === 'hold') hold(!!m.on);
       break;
+    // Anything else is an add-on's (toAddons).
+    default: toAddons(m);
   }
 });
+
+// The modes, newest asked first: on-device voice last, chosen always; an
+// add-on's comes after.
+addMode(deviceMode);
 send('ready');
 
-// For the end-to-end tests.
-window.__voice = { stats: panel.stats, T, Speakable, recentLevels, get parts() { return talk.partsSent; } };
+// For the end-to-end tests (addMode: a mode of a test's own, as these are added).
+window.__voice = { T, Speakable, recentLevels, addMode, get parts() { return talk.partsSent; } };

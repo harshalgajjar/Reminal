@@ -4,13 +4,11 @@
 // Run: node --test voice/assets/speakable.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { scratchDir, copyFrame } from './testkit.mjs';
+import { frameDir } from './testkit.mjs';
 
-const tmp = scratchDir('voice-speakable-');
-copyFrame(tmp, 'speakable.js');
-const { Speakable } = await import(pathToFileURL(path.join(tmp, 'speakable.mjs')));
+const { copy, load } = frameDir('speakable');
+copy('speakable.js');
+const { Speakable } = await load('speakable.mjs');
 const say = (text) => new Speakable().take(text);
 
 test('a temperature is said as degrees; Celsius is named, Fahrenheit is plain degrees', () => {
