@@ -42,8 +42,14 @@ export const T = {
   backchannelMaxMs: 1500,     // a "yeah" that runs on this long is talking after all
   backchannelQuietMs: 300,    // quiet this long after a backchannel: its voice comes back up
   overlapWordsMs: 300,        // words count as talking over it once this much speech is in them
-  echoRecentMs: 4000,         // its words said within this long, heard back through the mic, are its own echo
   duckGain: 0.12,             // its voice while you talk over it
+  duckRampS: 0.02,            // how fast it dips and comes back up: the gain ramp's time constant, in seconds
+  // Words heard over its voice that are its own words whose audio ended this
+  // long ago or less (or has not ended yet) are its echo (barge.js bargeOf).
+  // Every mode measures it from the end of what was played, not from when a
+  // line's text came. The echo match also needs most of the heard line to be
+  // the agent's own recent words (the overlap ratio), not just its time.
+  echoRecentMs: 4000,
 
   // The agent cutting in on long talk: a cue, then you have a moment to stop for it.
   // Timed from when "Sorry," is heard, not from when the agent's line arrived.

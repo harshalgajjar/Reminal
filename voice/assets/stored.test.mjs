@@ -3,16 +3,14 @@
 // Run: node --test voice/assets/stored.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { scratchDir, copyFrame } from './testkit.mjs';
+import { frameDir } from './testkit.mjs';
 
-const tmp = scratchDir('voice-stored-');
-for (const f of ['hashes', 'integrity', 'stored']) copyFrame(tmp, f + '.js');
+const { copy, load } = frameDir('stored');
+for (const f of ['hashes', 'integrity', 'stored']) copy(f + '.js');
 globalThis.self = globalThis;
 self.location = new URL('http://127.0.0.1/voice/voice.html'); // integrity.js reads it as it loads
 globalThis.caches = { has: async () => true };
-const stored = await import(pathToFileURL(path.join(tmp, 'stored.mjs')).href);
+const stored = await load('stored.mjs');
 
 const shelf = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)) }; };
 

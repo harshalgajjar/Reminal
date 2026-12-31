@@ -8,7 +8,7 @@
 //   r.heard    the text heard so far
 import { T } from './tuning.js';
 import { Speakable } from './speakable.js';
-import { levelOf, rmsOf } from './level.js';
+import { rmsAt, rmsOf } from './level.js';
 
 // Short clips made once in the natural voice: a quick "Okay." before a slow
 // answer, an "mm-hm" while you talk at length, and the "Sorry," a cut-in
@@ -28,7 +28,7 @@ export function newReply(fields) {
 }
 
 export class Speaker {
-  // on: { started(r, what), heard(r), finished(r), failed(r, text, why) }
+  // on: { started(r), heard(r), finished(r), failed(r, text, why) }
   // failed: the device's voice could not say text (a browser with no speech
   // engine says "synthesis-failed" and makes no sound).
   constructor(on) { this.on = on; this.clipsBy = new Map(); this.ahead = new Map(); this.voice = ''; this.lastAck = ''; this.lastNodT = 0; this.nodUntil = 0; this.buf = ''; }
@@ -148,7 +148,7 @@ export class Speaker {
   words(r, s) { r.spoken = (r.spoken || '') + s; for (const w of s.match(/\s*\S+/g) || []) this.word(r, w); }
 
   // Kokoro gets a phrase as soon as there is one (the voice starts sooner);
-  // after the first, a fast voice gets whole sentences (better intonation),
+  // after the first, a voice gets whole sentences (better intonation),
   // a slow one keeps to phrases. The device's voice gets the first phrase at
   // once, then whole sentences, which it phrases better.
   word(r, w) {
@@ -170,7 +170,7 @@ export class Speaker {
   utter(r, s) {
     const u = new SpeechSynthesisUtterance(s);
     u.rate = this.pace;
-    u.onstart = () => { if (this.current !== r) return; r.playing = true; this.on.started(r, 'its answer'); };
+    u.onstart = () => { if (this.current !== r) return; r.playing = true; this.on.started(r); };
     let failed = false;
     u.onend = () => { if (!failed && this.current === r) { r.heard += s; this.on.heard(r); } };
     // Stopped on purpose (talked over, cancelled) is not a failure.
@@ -227,7 +227,7 @@ export class Speaker {
     r.playHead = at + buf.duration;
     r.sources.push(src); r.segs.push({ text, start: at, end: at + buf.duration, ack });
     r.playing = true;
-    setTimeout(() => { if (this.current === r) this.on.started(r, ack ? `"${text}" first` : 'its answer'); }, Math.max(0, (at - this.ctx.currentTime) * 1000));
+    setTimeout(() => { if (this.current === r) this.on.started(r); }, Math.max(0, (at - this.ctx.currentTime) * 1000));
   }
 
   // What has been heard of the current reply, and whether all of it has.
@@ -293,19 +293,20 @@ export class Speaker {
   answering(r) { return r.playing && (!this.natural || r.segs.some((s) => !s.ack)); }
   // What of r has been heard to its end (where "go on" picks up).
   heardWhole(r) { return this.natural ? r.segs.filter((s) => !s.ack && s.end <= this.ctx.currentTime).map((s) => s.text).join(' ') : r.heard; }
-  // How loud its voice is now, 0 to 1. The device's voice cannot be read from
-  // the page: while it is speaking, a stand-in that rises and falls.
+  // How loud its voice is now, raw: its RMS (voice.js curves it for the
+  // bars). The device's voice cannot be read from the page: while it is
+  // speaking, a stand-in whose bar rises and falls between 0.2 and 0.7.
   level(r) {
     if (!this.natural) {
       if (!r || !speechSynthesis.speaking) return 0;
       const s = performance.now() / 1000;
-      return 0.2 + 0.5 * Math.abs(Math.sin(s * 8.5 + 2 * Math.sin(s * 1.7))) * (0.65 + 0.35 * Math.random());
+      return rmsAt(0.2 + 0.5 * Math.abs(Math.sin(s * 8.5 + 2 * Math.sin(s * 1.7))) * (0.65 + 0.35 * Math.random()));
     }
     this.meter.getFloatTimeDomainData(this.meterBuf);
-    return levelOf(rmsOf(this.meterBuf));
+    return rmsOf(this.meterBuf);
   }
 
-  duck(on) { if (this.natural) this.out.gain.setTargetAtTime(on ? T.duckGain : 1, this.ctx.currentTime, 0.02); }
+  duck(on) { if (this.natural) this.out.gain.setTargetAtTime(on ? T.duckGain : 1, this.ctx.currentTime, T.duckRampS); }
 
   // Stopped at once, without a trace (a reply left behind).
   cancel(r) {

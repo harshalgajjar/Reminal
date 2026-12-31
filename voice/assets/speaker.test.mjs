@@ -8,16 +8,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { FRAME as frame, scratchDir, copyFrame, useFakeClock, advance } from './testkit.mjs';
+import { frame, frameDir, installClock, advance } from './testkit.mjs';
 
-useFakeClock({ performance: false });
+installClock();
 
-const tmp = scratchDir('voice-speaker-');
-for (const name of ['tuning', 'speakable', 'speaker']) copyFrame(tmp, name + '.js');
+const { copy, put, load } = frameDir('speaker');
+for (const name of ['tuning', 'speakable', 'speaker']) copy(name + '.js');
 // The loudness helpers, without the frame's messaging behind them.
-fs.writeFileSync(path.join(tmp, 'level.mjs'), 'export const levelOf = () => 0;\nexport const rmsOf = (x) => { let s = 0; for (const v of x) s += v * v; return Math.sqrt(s / Math.max(1, x.length)); };\n');
-const { Speaker, CLIPS } = await import(pathToFileURL(path.join(tmp, 'speaker.mjs')));
+put('level.mjs', 'export const rmsAt = () => 0;\nexport const rmsOf = (x) => { let s = 0; for (const v of x) s += v * v; return Math.sqrt(s / Math.max(1, x.length)); };\n');
+const { Speaker, CLIPS } = await load('speaker.mjs');
 const ALL = [...CLIPS.cue, ...CLIPS.ack, ...CLIPS.nod];
 
 // The audio context, as far as the speaker uses it here.
@@ -127,7 +126,7 @@ test('opened with no voice named: its clips are still its clips', async () => {
 // ---------- a reply made ahead ----------
 test('a reply with a voice of its own has every word sent to the voice with it', async () => {
   const { s, asked } = await open('a');
-  const r = { gen: 7, fmt: new (await import(pathToFileURL(path.join(tmp, 'speakable.mjs')))).Speakable(), segs: [], sources: [], playHead: 0, voice: 'b', pace: 1.3 };
+  const r = { gen: 7, fmt: new (await load('speakable.mjs')).Speakable(), segs: [], sources: [], playHead: 0, voice: 'b', pace: 1.3 };
   s.say(r, 'Hello there.');
   const pushes = asked.filter((m) => m.type === 'push');
   assert.ok(pushes.length >= 2 && pushes.every((m) => m.gen === 7 && m.voice === 'b' && m.speed === 1.3), JSON.stringify(pushes));

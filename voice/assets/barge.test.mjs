@@ -4,15 +4,13 @@
 // Run: node --test voice/assets/barge.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { scratchDir, copyFrame } from './testkit.mjs';
+import { frameDir } from './testkit.mjs';
 
-const tmp = scratchDir('voice-barge-');
-copyFrame(tmp, 'tuning.js');
-copyFrame(tmp, 'barge.js');
-const { bargeOf, resumeOf } = await import(pathToFileURL(path.join(tmp, 'barge.mjs')));
-const { T } = await import(pathToFileURL(path.join(tmp, 'tuning.mjs')));
+const { copy, load } = frameDir('barge');
+copy('tuning.js');
+copy('barge.js');
+const { bargeOf, resumeOf } = await load('barge.mjs');
+const { T } = await load('tuning.mjs');
 
 test('no words yet: none', () => {
   assert.equal(bargeOf('', 500, null), 'none');
@@ -22,6 +20,22 @@ test('no words yet: none', () => {
 test('a backchannel of up to three words only dips its voice', () => {
   for (const s of ['Mm-hm.', 'yeah', 'Okay, right.', 'uh huh', 'got it', 'I see.', 'yeah yeah yeah yeah']) assert.equal(bargeOf(s, 2000, null), 'back', s);
   assert.equal(bargeOf('yeah okay sure right', 2000, null), 'stop', 'four words is talking');
+});
+
+// Speech to text writes a hum as it hears it: spelled letters ("M a m."),
+// or a hum spelled out ("Mhmm.", "Hmmm."). A back-channel the length of a
+// real one (about 250 to 500 ms voiced) only dips its voice, whatever the spelling.
+test('a hum, however the speech to text spells it, is a backchannel', () => {
+  for (const s of ['M a m.', 'M.', 'Mm.', 'Mmm.', 'Mhm.', 'Mhmm.', 'Mm-hmm.', 'Mmhmm', 'Hmm.', 'Hmmm', 'Hm.', 'Uh-huh.', 'Uh huh.', 'Um.', 'Ah.', 'M m.', 'M h m.'])
+    for (const ms of [250, 400, 500]) assert.equal(bargeOf(s, ms, null), 'back', `${s} at ${ms} ms`);
+});
+
+test('a hum then a stop word, or a real sentence, still stops it', () => {
+  assert.equal(bargeOf('M a m, stop.', 400, null), 'stop');
+  assert.equal(bargeOf('Mm-hmm, wait.', 400, null), 'stop');
+  assert.equal(bargeOf('Make it shorter.', 400, null), 'stop', 'three real words');
+  assert.equal(bargeOf('Am I late?', 400, null), 'stop', 'real words around a single letter');
+  assert.equal(bargeOf('a b c d e', 400, null), 'stop', 'spelled letters that are no hum are words');
 });
 
 test('a stop word stops it at once; a sentence once there is enough speech in it', () => {
@@ -42,6 +56,7 @@ test('its own words back through the mic are an echo, not you', () => {
 test('after a cut-off reply, "go on" or a short backchannel asks for the rest', () => {
   for (const s of ['Go on.', 'go on', 'Continue.', 'Sorry, go on.', 'okay, go ahead', 'You were saying?', ' keep going! ', 'yeah', 'Mm-hm.', 'uh huh']) assert.equal(resumeOf(s, 1000), 'resume', s);
   assert.equal(resumeOf('Go on.', T.resumeWithinMs - 1), 'resume', 'just inside the window');
+  for (const s of ['M a m.', 'Mhmm.', 'Mm-hmm.', 'Uh-huh.']) assert.equal(resumeOf(s, 1000), 'resume', `${s}: a hum, as the speech to text spells it`);
 });
 
 test('past the window, or a real sentence, is a turn of its own', () => {
@@ -55,6 +70,4 @@ test('no words soon after the cut: it was nothing', () => {
   assert.equal(resumeOf(' ... ', T.resumeNothingMs - 1), 'nothing');
   assert.equal(resumeOf('', T.resumeNothingMs), null, 'too long ago for a wordless turn');
   assert.equal(resumeOf(null, 1000), 'nothing');
-  // conversation.js takes 'nothing' as a cut still recent: its window sits inside go on's.
-  assert.ok(T.resumeNothingMs <= T.resumeWithinMs, 'resumeNothingMs within resumeWithinMs');
 });

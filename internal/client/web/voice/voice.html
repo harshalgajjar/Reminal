@@ -50,7 +50,7 @@
   .turn { padding:7px 6px; border-radius:6px; }
   .turn + .turn { border-top:1px solid var(--row); border-radius:0; }
   .who { font:11px var(--mono); color:var(--dim); }
-  .txt { font-size:13px; }
+  .lines, .txt { font-size:13px; }
   .you .txt.partial { color:var(--dim); font-style:italic; }
   .agent .said { color:var(--fg); } .agent .unsaid { color:var(--dim); } .agent .cut { color:var(--bad); font-size:12px; }
   .t { color:var(--dim); font:11px var(--mono); margin-top:1px; }
@@ -74,6 +74,9 @@
   .grp { border:1px solid var(--row); border-radius:8px; background:rgba(255,255,255,.015); }
   .body label.set { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:9px 10px; }
   .body label.set[hidden] { display:none; }
+  /* Mode is the one choice shown: the other rows stay hidden, their values
+     still in use (panel.js settings). */
+  #settings .full { display:none; }
   .set + .set { border-top:1px solid var(--row); }
   .set > span { display:flex; flex-direction:column; min-width:0; }
   .set b { font-weight:500; font-size:13px; }
@@ -84,12 +87,6 @@
   input.sw:checked { background:var(--ok); }
   input.sw:checked::before { transform:translateX(16px); background:#fff; }
   input.sw:disabled, .set select:disabled { opacity:.45; cursor:default; }
-  .sethint { color:var(--dim); font-size:11px; margin:2px 2px 0; }
-  /* Timings: the same rows as the settings; a value may wrap, never squeeze its label. */
-  .trow { display:flex; justify-content:space-between; align-items:baseline; gap:12px; padding:8px 10px; font-size:12px; color:var(--dim); }
-  .trow + .trow { border-top:1px solid var(--row); }
-  .trow.sub { padding-left:22px; }
-  .trow .v { color:var(--fg); font:11px var(--mono); text-align:right; max-width:60%; overflow-wrap:anywhere; }
 
   @media (prefers-reduced-motion: reduce) { button, #state, details > summary::after, input.sw, input.sw::before { transition:none; } }
 </style>
@@ -108,7 +105,7 @@
     <button id="mute" hidden title="Mute (M): it hears nothing while you talk to someone else"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg><span>Mute</span></button>
     <button id="hold" hidden title="Hold (or Space) while you think: it waits until you let go"><svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><rect x="7" y="5" width="3.5" height="14" rx="1.2"/><rect x="13.5" y="5" width="3.5" height="14" rx="1.2"/></svg><span>Hold</span></button>
   </div>
-  <p class="hint" id="hint">Hearing and the voice run on this device; only text is sent.</p>
+  <p class="hint" id="hint" hidden>Talk over it to stop it. Hold (Space) while you think; Mute (M) to talk to someone else.</p>
 
   <div class="sec"><div id="log"><div class="note">The conversation shows here.</div></div></div>
 
@@ -116,19 +113,20 @@
     <div class="body sets">
       <div class="gh">Voice</div>
       <div class="grp">
-        <label class="set"><span><b>Engine</b><small>Natural sounds best; this device's starts at once</small></span>
+        <label class="set" id="modeset"><span><b id="modename"></b><small id="modesub"></small></span><select id="mode"><option value="device" id="modedevice"></option></select></label>
+        <label class="set full"><span><b>Engine</b><small>Natural sounds best; this device's starts at once</small></span>
           <select id="voice">
             <option value="auto">Auto</option>
             <option value="kokoro">Natural (90 MB once)</option>
             <option value="builtin">This device</option>
           </select></label>
-        <label class="set"><span><b>Voice</b><small>For the natural engine</small></span>
+        <label class="set full"><span><b>Voice</b><small>For the natural engine</small></span>
           <select id="who"><option value="af_heart" selected>Heart, warm</option><option value="af_bella">Bella, bright</option><option value="af_nicole">Nicole, soft</option><option value="am_michael">Michael</option><option value="am_fenrir">Fenrir, deep</option><option value="bf_emma">Emma, British</option><option value="bm_george">George, British</option></select></label>
-        <label class="set"><span><b>Pace</b></span>
+        <label class="set full"><span><b>Pace</b></span>
           <select id="pace"><option value="0.9">Relaxed</option><option value="1" selected>Normal</option><option value="1.15">Brisk</option><option value="1.3">Fast</option></select></label>
       </div>
-      <div class="gh">Hearing</div>
-      <div class="grp">
+      <div class="gh full">Hearing</div>
+      <div class="grp full">
         <label class="set"><span><b>Accuracy</b><small>How it turns your speech into text</small></span>
           <select id="stt">
             <option value="onnx-community/moonshine-tiny-ONNX">Faster</option>
@@ -136,28 +134,11 @@
           </select></label>
         <label class="set"><span><b>Echo guard</b><small>Use the speaker without it hearing itself</small></span><input type="checkbox" class="sw" id="guard" checked></label>
       </div>
-      <div class="gh">Behaviour</div>
-      <div class="grp">
+      <div class="gh full">Behaviour</div>
+      <div class="grp full">
         <label class="set"><span><b>Nods</b><small>A quiet "mm-hm" while you talk at length</small></span><input type="checkbox" class="sw" id="nod" checked></label>
         <label class="set"><span><b>Use the GPU</b><small>Faster hearing; a larger download once</small></span><input type="checkbox" class="sw" id="gpu"></label>
-        <label class="set"><span><b>Show timings</b><small>Response times, for tuning</small></span><input type="checkbox" class="sw" id="showtimes"></label>
       </div>
-      <div class="sethint" id="sethint" hidden>Engine, accuracy, echo guard and the GPU change on the next Start.</div>
-    </div>
-  </details>
-
-
-  <details class="sec" id="timings" hidden><summary>Timings</summary>
-    <div class="body sets">
-      <div class="grp tm">
-        <div class="trow"><span>Reply starts</span><span class="v" id="m-reply">-</span></div>
-        <div class="trow sub"><span>Knowing you had finished</span><span class="v" id="m-turn">-</span></div>
-        <div class="trow sub"><span>First words spoken</span><span class="v" id="m-tts">-</span></div>
-        <div class="trow"><span>Live text update</span><span class="v" id="m-live">-</span></div>
-        <div class="trow"><span>Goes quiet when talked over</span><span class="v" id="m-barge">-</span></div>
-        <div class="trow"><span>Models</span><span class="v" id="m-dev">-</span></div>
-      </div>
-      <div class="sethint" id="avg"></div>
     </div>
   </details>
 </main>

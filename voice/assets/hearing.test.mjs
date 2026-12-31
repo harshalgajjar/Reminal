@@ -12,33 +12,32 @@
 // Run: node --test voice/assets/hearing.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { scratchDir, copyFrame, useFakeClock, clock, advanceTo, dropTimers, settle } from './testkit.mjs';
+import { frameDir, BRIDGE_STUB, installClock, advanceTo, clock, clearTimers, settle } from './testkit.mjs';
 
-useFakeClock({ steps: 200000 });
+// A made-up clock; promises (a text model started again) settle between the test's steps.
+installClock({ performanceNow: true, settleLimit: 200000 });
 
 // ---------- the frame, with stand-ins for what it draws, sends and hears ----------
-const tmp = scratchDir('voice-hearing-');
-copyFrame(tmp, 'tuning.js');
-copyFrame(tmp, 'speakable.js');
-copyFrame(tmp, 'barge.js');
-copyFrame(tmp, 'conversation.js');
-fs.writeFileSync(path.join(tmp, 'level.mjs'), 'export function micFrame() {}\n');
-fs.writeFileSync(path.join(tmp, 'bridge.mjs'), 'export const sent = [];\nexport function send(t, d = {}) { sent.push({ t, ...d }); }\n');
-fs.writeFileSync(path.join(tmp, 'speaker.mjs'), `
+const { copy, put, load } = frameDir('hearing');
+copy('tuning.js');
+copy('speakable.js');
+copy('barge.js');
+copy('conversation.js');
+put('level.mjs', 'export function micFrame() {}\n');
+put('bridge.mjs', BRIDGE_STUB);
+put('speaker.mjs', `
 let gen = 0;
 export function newReply(f) { return { gen: ++gen, segs: [], sources: [], playHead: 0, playing: false, synthDone: false, heard: '', ...f }; }
 `);
 // Rows as panel.js draws them: a pending row is "(hearing)" in the partial
 // style, as live text is; a row still in that style is words not yet in.
-fs.writeFileSync(path.join(tmp, 'panel.mjs'), `
+put('panel.mjs', `
 export const rows = [];
 const row = (who) => { const r = { who, text: '', style: '', note: '', removed: false, remove() { r.removed = true; } }; rows.push(r); return r; };
 export function setRowText(r, t, style = '') { r.text = t; r.style = style; }
 export const addRow = row, pendingRow = () => { const r = row('you'); setRowText(r, '(hearing)', 'partial'); return r; };
 export function setRowNote(r, n) { r.note = n; }
+export function removeRow(r) { r.removed = true; }
 export function setRowHeard(r, a, b) { r.text = a + b; r.style = ''; }
 export function setRowCut() {}
 let cls = '', said = '';
@@ -46,12 +45,11 @@ export function status(t, c = '') { said = t; cls = c; }
 export const statusClass = () => cls, statusText = () => said;
 export const msText = (ms) => ms + ' ms';
 export function addDivider() {} export function setAgentName() {} export function showHolding() {} export function showMuted() {}
-export function timeDuck() {} export function timeStop() {} export function timeLiveText() {} export function timeReply() {}
 `);
-const talk = await import(pathToFileURL(path.join(tmp, 'conversation.mjs')));
-const { sent } = await import(pathToFileURL(path.join(tmp, 'bridge.mjs')));
-const { rows, statusText } = await import(pathToFileURL(path.join(tmp, 'panel.mjs')));
-const { FRAME_MS } = await import(pathToFileURL(path.join(tmp, 'tuning.mjs')));
+const talk = await load('conversation.mjs');
+const { sent } = await load('bridge.mjs');
+const { rows, statusText } = await load('panel.mjs');
+const { FRAME_MS } = await load('tuning.mjs');
 
 // The agent's voice: it never gets to speak here; only what it is asked.
 const voice = {
@@ -151,7 +149,7 @@ function begin(isPaced, restartStt = async () => new Model()) {
   paced = isPaced; paceMs = 40;
   talk.start({ stt: new Model(), restartStt, speaker: voice, turnModel: { slow: true, finished: async () => 0.9 }, nods: () => false });
 }
-const end = (t) => t.after(() => { (talk.close || talk.stop)(); dropTimers(); });
+const end = (t) => t.after(() => { (talk.close || talk.stop)(); clearTimers(); });
 
 test('talking faster than it hears: every "(hearing)" row ends once the answers come, late, with words or none', async (t) => {
   end(t);
